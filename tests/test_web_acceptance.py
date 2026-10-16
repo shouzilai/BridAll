@@ -238,7 +238,11 @@ def check_demo_pages() -> None:
 def check_live_without_bench() -> None:
     """**零配置路径**（没有 `bench.local.json`、没有任何 Adapter）：系统枚举到的口就能用（需求 §6.10/§6.11）。"""
     print("\n[2] 零配置：只靠系统串口枚举也能选、连、收发")
-    bench_setup.install_from(root=Path(tempfile.mkdtemp()))  # 有台架文件，但一格都不填
+    # ⚠️ `environ={}`：这一条测的是"这台机器**什么都没配**"。台架层取值梯子的第二级是
+    #    环境变量，而它**不受台架文件影响** —— 不把它固定成空的话，一台按文档配好的机器
+    #    （例如设了 `PW_*`）会把真实串口漏进来，于是下面的「台架一格都没填」变红。
+    #    `environ=` 就是台架层为这件事留的口子（传了就只认那一份）。
+    bench_setup.install_from(root=Path(tempfile.mkdtemp()), environ={})
     work = Path(tempfile.mkdtemp())
     fake = FakeTransport({}, enumerated=(PORT_GENERIC,))
     assembled = console_server.build_live_assembly(
@@ -317,7 +321,9 @@ def check_live_lifecycle() -> None:
         ),
         encoding="utf-8",
     )
-    bench_setup.install_from(cli_path=str(bench_file))
+    # ⚠️ `environ={}`：同 [2] —— 台架层取值梯子里环境变量**不受台架文件影响**，
+    #    不固定的话开发机上的 `PW_*`（真实串口）会漏进这些合成台架里。
+    bench_setup.install_from(cli_path=str(bench_file), environ={})
     fake = FakeTransport(
         {PORT_ANSWERS: IDENTITY_LINE, PORT_SILENT: b""},
         # 第三个口**台架没点名**、只在系统枚举里 —— 走“通用串口”那条路（需求 §6.11）。
@@ -430,7 +436,7 @@ def check_serial_settings() -> None:
     """需求 §6.10：基础串口参数（波特率 / 数据位 / 校验位 / 停止位）能设、能生效、非法值当场拒。"""
     print("\n[4] 基础串口参数（设置 → 打开前应用 → 非法值拒绝）")
     work = Path(tempfile.mkdtemp())
-    bench_setup.install_from(root=work)
+    bench_setup.install_from(root=work, environ={})   # environ={}：同 [2]，别让开发机的 PW_* 漏进来
     fake = FakeTransport({PORT_GENERIC: b""}, enumerated=(PORT_GENERIC,))
     assembled = console_server.build_live_assembly(
         work / "runs", sessions_dir=work / "ses", imports_dir=work / "imp",
@@ -492,7 +498,7 @@ def check_sniff_transport_and_failure_modes() -> None:
     """
     print("\n[5] 嗅探的传输来源与失败面（公共 Transport / 不许 500）")
     work = Path(tempfile.mkdtemp())
-    bench_setup.install_from(root=work)
+    bench_setup.install_from(root=work, environ={})   # environ={}：同 [2]，别让开发机的 PW_* 漏进来
 
     # ---- 真实系统枚举的**形状**（不注入、不打开任何口）：零配置路径的基础候选源
     real = bench_target.system_ports()
