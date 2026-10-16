@@ -9,6 +9,7 @@
 core            平台核心：契约、编排、检查、脚手架、假工具、台架、体检（不认识任何芯片）
 target-stm32    STM32 参考适配（裸机 / RT-Thread：IAR + C-SPY + ST-LINK）
 target-esp32    ESP32 参考适配（PlatformIO + esptool + 串口）
+target-telink   Telink 参考适配（TL721X：GNU make + BDT 命令行 SWS 烧录 + shell 身份）
 ```
 
 依赖方向只能是 core ← target。core 里的模块**不许** import 目标层模块；唯一的例外是
@@ -34,9 +35,14 @@ import re
 LAYER_CORE = "core"
 LAYER_TARGET_STM32 = "target-stm32"
 LAYER_TARGET_ESP32 = "target-esp32"
-LAYERS: tuple[str, ...] = (LAYER_CORE, LAYER_TARGET_STM32, LAYER_TARGET_ESP32)
+LAYER_TARGET_TELINK = "target-telink"
+LAYERS: tuple[str, ...] = (
+    LAYER_CORE, LAYER_TARGET_STM32, LAYER_TARGET_ESP32, LAYER_TARGET_TELINK,
+)
 #: 目标层（「这块板/这套工具链的知识住在这儿」）。
-TARGET_LAYERS: tuple[str, ...] = (LAYER_TARGET_STM32, LAYER_TARGET_ESP32)
+TARGET_LAYERS: tuple[str, ...] = (
+    LAYER_TARGET_STM32, LAYER_TARGET_ESP32, LAYER_TARGET_TELINK,
+)
 #: 非 core 的层 —— 「core 不许直接 import 目标模块」这条判据要盖住**全部**新增层。
 NON_CORE_LAYERS: tuple[str, ...] = tuple(layer for layer in LAYERS if layer != LAYER_CORE)
 
@@ -122,6 +128,7 @@ MODULE_LAYERS: dict[str, str] = {
     # --- target：随发布的参考适配（住在 <repo>/targets） --------------------
     "stm32_target": LAYER_TARGET_STM32,
     "esp32_target": LAYER_TARGET_ESP32,
+    "telink_target": LAYER_TARGET_TELINK,
 }
 
 #: **组合入口**：唯一允许 import 目标层模块的 core 模块（它们把目标的声明接进框架）。

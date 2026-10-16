@@ -2495,11 +2495,12 @@ def build_live_assembly(
 
     import esp32_target  # noqa: PLC0415  (目标层：随仓库发布的参考适配)
     import stm32_target  # noqa: PLC0415
+    import telink_target  # noqa: PLC0415
 
     skipped: list[str] = []
     chains: list[Any] = []
     # ⚠️ 顺序固定（STM32 在前 = 主装配）：页面的默认选中项与启动横幅都读它。
-    for module in (stm32_target, esp32_target):
+    for module in (stm32_target, esp32_target, telink_target):
         try:
             chains.append(
                 module.web_chain(

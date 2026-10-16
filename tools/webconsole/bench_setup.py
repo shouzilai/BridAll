@@ -71,19 +71,21 @@ ENTRY_MODULES: tuple[str, ...] = (
 _DECLARATION_FACTORIES: tuple[tuple[str, str], ...] = (
     ("stm32_target", "bench_declaration"),
     ("esp32_target", "bench_declaration"),
+    ("telink_target", "bench_declaration"),
 )
 
 
 def _target_modules() -> tuple[Any, ...]:
-    """已登记的目标模块（本仓库 = 两个参考适配；自己的硬件走 `--targets`）。
+    """已登记的目标模块（本仓库 = 三个参考适配；自己的硬件走 `--targets`）。
 
     要接自己的硬件，请用本机登记（`--targets <模块名或 .py 路径>` / `PW_HWOPS_TARGETS`）
     或按 `docs/adapter-guide.md` 随仓库发布。
     """
     import esp32_target  # noqa: PLC0415  (真实 import 语句：边界清单量得到这条边)
     import stm32_target  # noqa: PLC0415
+    import telink_target  # noqa: PLC0415
 
-    return (stm32_target, esp32_target)
+    return (stm32_target, esp32_target, telink_target)
 
 
 def declarations() -> tuple[bench_config.BenchDeclaration, ...]:

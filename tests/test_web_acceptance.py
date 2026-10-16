@@ -254,7 +254,9 @@ def check_live_without_bench() -> None:
         status, payload = running.call("GET", "/api/state")
         check("GET /api/state = 200", status == 200, str(status))
         ports = [str(spec.port) for row in assembled.assemblies for spec in row.pipeline.devices.specs()]
-        check("台架一格都没填", ports == ["", ""], str(ports))
+        # ⚠️ 条数 = **随仓库发布的参考观察链**各一条（stm32 / esp32 / telink）。
+        #    这是一条金丝雀：加了参考目标就必须跟着改这里，免得"多了一条链"没人发现。
+        check("台架一格都没填", ports == ["", "", ""], str(ports))
 
         status, payload = running.call("POST", "/api/sniff", {})
         check("POST /api/sniff = 202（不是 503）", status == 202, str(status))
