@@ -452,11 +452,13 @@ class SniffExecutor:
         evidence: SniffEvidence | None = None,
         limit: int = DEFAULT_MAX_PORTS,
     ) -> None:
-        self._candidates = (
-            candidates
-            if isinstance(candidates, Candidates)
-            else candidate_ports(candidates, limit=limit)
-        )
+        self._limit = int(limit)
+        # ⚠️ 候选口允许是**一个函数**：那样每次嗅探前都会重新问一遍。
+        #    以前只在构造时算一次就固定了 —— 服务起来之后再插的串口永远进不了清单
+        #    （真机量到的：系统枚举得到 7 个口，页面只列出启动那一刻的 3 个）。
+        #    仍允许直接传 `Candidates` / 口名序列（夹具与旧调用方不用改）。
+        self._candidates_source: Any = candidates
+        self._candidates: Candidates = self._resolve_candidates()
         self._probes = tuple(probes)
         #: 项目自带的身份解析器（按声明里的 `parser_id` 选）—— core 不认识它们的语法。
         self._parsers = {
@@ -490,6 +492,14 @@ class SniffExecutor:
         self.last_evidence_dir: Path | None = None
 
     # ------------------------------------------------------------- 只读问答
+    def _resolve_candidates(self) -> Candidates:
+        """把候选口归一成 `Candidates`（来源是函数就现在问一次）。"""
+        source = self._candidates_source
+        value = source() if callable(source) else source
+        if isinstance(value, Candidates):
+            return value
+        return candidate_ports(value, limit=self._limit)
+
     @property
     def candidates(self) -> Candidates:
         """候选口（**只读**：连状态都不探，更不开口）。"""
@@ -529,6 +539,10 @@ class SniffExecutor:
         而这一抛发生在**任何端口访问之前** —— 所以第二轮一个字节都不发、也不会多探一次口。
         `finally` 里的 `settle()` 保证正常、零候选口、异常都退出 `running`。
         """
+        # ⚠️ **每轮开跑前重新枚举**（插拔之后不用重启服务）。
+        #    只在这里重算；`state()` 仍读上一次的结果 —— 页面每 2 s 轮询它，
+        #    不能因为一次状态读取就去枚举/探口（需求 §12.2）。
+        self._candidates = self._resolve_candidates()
         ports = self._candidates.ports
         if self._progress.begin(len(ports)) is None:
             raise SniffBusy(

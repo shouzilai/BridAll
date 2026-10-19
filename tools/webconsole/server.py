@@ -2607,17 +2607,28 @@ def build_live_assembly(
     #    嗅探的“怎么探占用 / 怎么发一句”从**它**拿，不从“某一条装配的插件”拿 ——
     #    通用口本来就不属于任何一条装配。
     common_transport = rows[0][0].transport
-    discovered = [
-        name for name, _description in bench_target.system_ports(common_transport)
-    ]
-    merged, note = bench_target.merge_candidates(declared, discovered)
-    listed = sniff_service.candidate_ports(merged)
-    if len(listed.ports) < len(merged):
-        note += f"；候选口超过上限 {len(listed.ports)} 个，后面的没列出来"
-    if not common_transport.ready:
-        note += "；⚠️ 这台机器上没有 pyserial：系统串口枚举不出来（先 pip install pyserial）"
+
+    def _live_candidates() -> sniff_service.Candidates:
+        """**每轮嗅探前**重新枚举（插拔之后不用重启服务）。
+
+        ⚠️ 以前这里是启动时算一次、把结果交给 `SniffExecutor` 固定住 —— 服务起来之后
+        再插的串口永远进不了候选清单（真机量到的：系统枚举得到 7 个口，页面只列出
+        启动那一刻的 3 个）。合并规则一字未改：台架点名的在前、系统枚举的在后，
+        去重保序；未适配、身份未知的口同样不许被藏掉。
+        """
+        discovered = [
+            name for name, _description in bench_target.system_ports(common_transport)
+        ]
+        merged, note = bench_target.merge_candidates(declared, discovered)
+        listed = sniff_service.candidate_ports(merged)
+        if len(listed.ports) < len(merged):
+            note += f"；候选口超过上限 {len(listed.ports)} 个，后面的没列出来"
+        if not common_transport.ready:
+            note += "；⚠️ 这台机器上没有 pyserial：系统串口枚举不出来（先 pip install pyserial）"
+        return sniff_service.Candidates(ports=listed.ports, note=note)
+
     assembled.sniff = sniff_service.SniffExecutor(
-        candidates=sniff_service.Candidates(ports=listed.ports, note=note),
+        candidates=_live_candidates,
         probes=_sniff_probes(assemblies),
         parsers=_sniff_parsers(assemblies),
         access=_sniff_access(assemblies, common_transport),
