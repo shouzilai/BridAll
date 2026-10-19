@@ -269,6 +269,60 @@ def test_the_shared_criteria() -> None:
     return reporter.finish()
 
 
+def test_page_level_chain_guards() -> None:
+    """页面级这条链上的三道刹车（都是真机上量出来的，见 dev-log §14）。
+
+    这三条都不是"风格问题"，每一条都对应一次真实误判：
+
+    1. **烧录判据**：认 SWS 下载工具自己的两行，而不是参考工具的 `Hash of data verified`
+       —— 否则一次成功的烧录会被判成 FAIL（日志里明明写着 `Download OK!`）；
+    2. **产物声明**：发现适配器要说得出"构建后必须有什么"以及本次的二进制
+       （证据里要记 sha256，才知道这一轮跑的是哪一份镜像）；
+    3. **烧录确认**：`Pipeline.start` 必须真的**接得住** `confirm_flash`
+       —— 以前 `server.py` 传了、编排里却没有这个形参，于是一个 `confirm_flash=false`
+       的请求照样把板子写了。
+    """
+    reporter = Reporter(title="泰凌（页面级这条链的刹车）")
+
+    flash = target.TelinkFlashAdapter(
+        adapter_id="telink.sws-flash", script="x.ps1", powershell="ps.exe", project_dir="."
+    )
+    good = (
+        "TC32 EVK: Swire ok\n"
+        "File download to flash at address 0x00000000: 446176 bytes successfully\n"
+        "Download OK!\n"
+    )
+    ok, note = flash.verify_upload(good)
+    reporter.check("SWS 工具自己那两行 ⇒ 写入已确认", bool(ok) and not note, f"{ok!r} {note!r}")
+    ok2, note2 = flash.verify_upload(
+        "File download to flash at address 0x0: 1 bytes successfully\n"
+    )
+    reporter.check(
+        "只出现半句 ⇒ 不确认（而且给得出理由）", (not ok2) and bool(note2), f"{ok2!r} {note2!r}"
+    )
+
+    found = target.TelinkDiscovery(adapter_id="telink.d", project_dir="C:/sdk").discovery()
+    reporter.check(
+        "发现适配器声明了固件镜像与构建产物",
+        found.binary is not None
+        and "__img_mesh_audio__.bin" in str(found.binary)
+        and len(found.required_artifacts) == 1,
+        f"binary={found.binary} required={found.required_artifacts}",
+    )
+
+    import inspect
+
+    import pipeline
+
+    params = inspect.signature(pipeline.Pipeline.start).parameters
+    reporter.check(
+        "Pipeline.start 接得住 confirm_flash（烧录确认不是装饰）",
+        "confirm_flash" in params,
+        f"参数表：{sorted(params)}",
+    )
+    return reporter.finish()
+
+
 TESTS = (
     test_declared_tools_and_registration,
     test_wirings_and_bench_keys,
@@ -277,6 +331,7 @@ TESTS = (
     test_failure_markers_do_not_false_trigger,
     test_read_only_port_does_not_touch_modem_lines,
     test_the_shared_criteria,
+    test_page_level_chain_guards,
 )
 
 
