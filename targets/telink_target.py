@@ -44,6 +44,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, replace
 from pathlib import Path
 import sys
 from typing import Any
@@ -56,9 +57,14 @@ for _directory in (str(CONSOLE_DIR), str(TOOLS_DIR)):
 
 import bench_config  # noqa: E402  (core：台架配置层)
 import bench_target  # noqa: E402  (core：公开运行装配的公共部分)
+import device_registry  # noqa: E402  (core：设备登记)
+import devices as devices_mod  # noqa: E402  (core：串口描述)
 import doctor_target  # noqa: E402  (core：体检目标扩展接口)
 import hwops_contract as contract_mod  # noqa: E402  (core：契约形状)
 import identity as identity_mod  # noqa: E402  (core：身份协议的纯函数)
+import project_package  # noqa: E402  (core：项目包)
+import target_adapters as adapter_mod  # noqa: E402  (core：适配器形状)
+import target_profile  # noqa: E402  (core：目标自述)
 
 # ============================================================ 它是谁
 LAYER = "target-telink"
@@ -528,6 +534,123 @@ WEB_PROJECT_KEY = "telink-observe"
 WEB_PROJECT_LABEL = "Telink TL721X 只读观察（JSON 身份行）"
 
 
+#: 这一路能跑的**套件**（页面上的「套件」下拉就读它）。
+#: ⚠️ 只有一个：这块板没有字典 ⇒ 不解码，也就没有"按业务断言"那一类套件。
+RUN_SUITES: tuple[str, ...] = ("smoke",)
+#: 适配器 ID —— 与 hwops 契约里登记的一致（一个 ID 就是一份实现）。
+BUILD_ADAPTER_ID = "telink.make-build"
+FLASH_ADAPTER_ID = "telink.sws-flash"
+
+
+@dataclass(frozen=True)
+class TelinkBuildAdapter:
+    """构建这一角色：调 SDK 侧的 `flash-sws.ps1 -BuildOnly`。
+
+    ⚠️ 为什么是"调脚本"而不是在这里拼 `make`：工具链 PATH（`-v5f` 硬浮点 + `cygwin\bin`）
+    与"整包由 postbuild 合并"这两件都属于**那套工具链**的知识，收在脚本一处；
+    这里只交出受控的 `CommandSpec`（argv 由代码生成，配置里进不来命令）。
+    """
+
+    adapter_id: str
+    script: str
+    powershell: str
+    project_dir: str
+
+    def default_env(self) -> str:
+        return BUILD_SUBDIR
+
+    def probe(self, request: adapter_mod.ToolProbeRequest) -> adapter_mod.CommandSpec:
+        return adapter_mod.CommandSpec(
+            adapter_id=self.adapter_id,
+            argv=(self.powershell, "-NoProfile", "-Command", "exit 0"),
+            cwd=Path(self.project_dir or request.project_dir or "."),
+            purpose="确认 PowerShell 起得来（构建的真正前置是脚本里的工具链路径）",
+            timeout_s=60.0,
+        )
+
+    def build(self, request: adapter_mod.BuildRequest) -> adapter_mod.CommandSpec:
+        return adapter_mod.CommandSpec(
+            adapter_id=self.adapter_id,
+            argv=(
+                self.powershell, "-NoProfile", "-ExecutionPolicy", "Bypass",
+                "-File", self.script,
+                "-SdkDir", self.project_dir,
+                "-BuildOnly",
+            ),
+            cwd=Path(self.project_dir or request.project_dir or "."),
+            purpose="构建整包（make all + postbuild 合并 boot/app）",
+            timeout_s=900.0,
+        )
+
+    def archive(self, discovery: Any, firmware: dict, env: str) -> dict | None:
+        """这一路没有「按构建号存档」那套东西 ⇒ 如实返回 None（证据里就没有这一项）。"""
+        del discovery, firmware, env
+        return None
+
+
+@dataclass(frozen=True)
+class TelinkFlashAdapter:
+    """烧录这一角色：调同一个脚本的默认模式（解锁 → 写入 → 复位）。"""
+
+    adapter_id: str
+    script: str
+    powershell: str
+    project_dir: str
+
+    def upload(self, request: adapter_mod.UploadRequest) -> adapter_mod.CommandSpec:
+        where = str(request.port or "台架配的口")
+        return adapter_mod.CommandSpec(
+            adapter_id=self.adapter_id,
+            argv=(
+                self.powershell, "-NoProfile", "-ExecutionPolicy", "Bypass",
+                "-File", self.script,
+                "-SdkDir", self.project_dir,
+            ),
+            cwd=Path(self.project_dir or request.project_dir or "."),
+            purpose=f"SWS 烧录到 {where}（lf 0 0 解锁 → wf 写入 → rst 复位）",
+            timeout_s=900.0,
+        )
+
+    def verify_upload(self, text: str) -> tuple[bool, str]:
+        """写入确认的判据是**这个工具的日志**（esptool 那句在这里永远不会出现）。
+
+        接缝是编排留的（`FlashAdapter.verify_upload`）：没有它的时候，编排会去
+        找参考工具的 `Hash of data verified` —— 真机量到的结果就是“烧录明明
+        成功了（`Download OK!`），报告却写 FAIL”。判据必须由目标自己说。
+        """
+        markers = ("File download to flash at address", "Download OK!")
+        if all(marker in text for marker in markers):
+            return True, ""
+        return False, (
+            "烧录日志里没有出现 SWS 工具的成功判据（`File download to flash at "
+            "address … successfully` + `Download OK!`）⇒ 写入未被确认，请看 tool.log"
+        )
+
+
+@dataclass(frozen=True)
+class TelinkDiscovery:
+    """发现这一角色：“构建后必须有什么”由**这个目标**说（不是参考工程的三样产物）。
+
+    ⚠️ 不给它的时候编排会向发现适配器要 `platformio.ini` —— 本工程的构建是
+    `make` + 厂商工具链，那东西不存在 ⇒ precheck 会把它当成“缺工程文件”。
+    """
+
+    adapter_id: str
+    project_dir: str
+
+    def discovery(self, project_dir: Any = None, pio_env: Any = None) -> adapter_mod.Discovery:
+        base = Path(self.project_dir or project_dir or ".")
+        build_dir = base / "__mesh_audio__"
+        image = build_dir / "__img_mesh_audio__.bin"
+        return adapter_mod.Discovery(
+            adapter_id=self.adapter_id,
+            build_dir=build_dir,
+            # 证据里要记“这次到底烧的是哪一份二进制”（哈希/尺寸都在这里）。
+            binary=image,
+            required_artifacts=((image, "mesh-audio 整包镜像（boot+app 已拼好）"),),
+        )
+
+
 def _declared_project_names() -> tuple[str, ...]:
     """设备**自称**的项目名（从本模块的声明里读：一处事实、一处来源）。"""
     expectation = declaration().identity_expectation
@@ -570,13 +693,87 @@ def web_facts() -> bench_target.Facts:
 
 
 def web_chain(*, runs_dir, repository, bus=None, transport=None) -> bench_target.Chain:
-    """把这块板装成 Web 的一条只读观察链（传输可注入 ⇒ 没有硬件也能测同一份装配）。"""
-    return bench_target.build(
-        web_facts(),
-        runs_dir=runs_dir,
-        repository=repository,
-        bus=bus,
-        transport=transport,
+    """把这块板装成 Web 的一条链：**能观察，也能构建 + 烧录**（页面上的「启动验证」走这条）。
+
+    ⚠️ 两条分支都真实存在，而且都**按本机台架说话**：
+
+    - 台架把「脚本 / PowerShell / 工程根」都配上了 ⇒ 装上构建与烧录适配器、
+      `pipeline_allowed=True`、并给出一个套件 —— 页面上的固件与套件下拉才选得到东西；
+    - 没配全 ⇒ 退回只读观察链（不编一条假命令，也不假装能烧；页面会如实说没有可用的固件）。
+
+    ⚠️ 这一路为什么敢开流水线：构建/烧录**不是 core 替我们做的**，而是本模块交出的
+    `build` / `flash` 适配器（受控 `CommandSpec`，argv 由代码生成）。参考链仍是只读观察，
+    要不要发运构建链是**目标自己的声明**。
+    """
+    facts = web_facts()
+    base = bench_target.build(
+        facts, runs_dir=runs_dir, repository=repository, bus=bus, transport=transport
+    )
+    machine = bench_config.active()
+    script = machine.tool("telink_script", env_var=ENV_VARS["telink_script"]).value
+    powershell = machine.tool("powershell", env_var=ENV_VARS["powershell"]).value
+    project_dir = machine.project(FIRMWARE_ID, env_var=ENV_VARS[FIRMWARE_ID]).value
+    if not (script and powershell and project_dir):
+        return base
+
+    declared = dict(base.profile.capabilities.declared)
+    declared["build"] = "supported"
+    declared["flash"] = "supported"
+    caps = target_profile.Capabilities(declared=declared)
+
+    spec = replace(
+        base.registry.specs()[0],
+        pipeline_allowed=True,
+        role="observe+run",
+        capabilities=caps,
+    )
+    registry = device_registry.DeviceRegistry(
+        (spec,), probe=base.transport.port_probe, describe=devices_mod.port_description
+    )
+    plugins = bench_target.plugins_for(
+        facts, registry=registry, transport=base.transport, caps=caps
+    )
+    project = project_package.ProjectPackage(
+        key=facts.project_key,
+        label=facts.project_label,
+        token_domain="",
+        suites=RUN_SUITES,
+        identity_query=IDENTITY_QUERY,
+        default_observe_seconds=float(facts.observe_seconds or 0.0),
+        # 这一路没有字典 ⇒ 断言不依赖解码（别让它因为"没解码"而判不了）
+        assertions_require_decode=False,
+    )
+    profile = replace(
+        base.profile,
+        capabilities=caps,
+        suites=RUN_SUITES,
+        pipeline_allowed=True,
+        build_adapter=BUILD_ADAPTER_ID,
+        flash_adapter=FLASH_ADAPTER_ID,
+        notes=tuple(facts.notes) + (
+            "构建与烧录由这一路自己的适配器执行（调用 SDK 侧的 flash-sws.ps1）："
+            "三条 BDT 命令与工具链 PATH 都留在那份脚本里，core 只拿受控的 CommandSpec。",
+        ),
+    )
+    return replace(
+        base,
+        profile=profile,
+        project=project,
+        registry=registry,
+        plugins=plugins,
+        adapters={
+            "build": TelinkBuildAdapter(
+                adapter_id=BUILD_ADAPTER_ID, script=script,
+                powershell=powershell, project_dir=project_dir,
+            ),
+            "flash": TelinkFlashAdapter(
+                adapter_id=FLASH_ADAPTER_ID, script=script,
+                powershell=powershell, project_dir=project_dir,
+            ),
+            "discovery": TelinkDiscovery(
+                adapter_id=f"{TARGET_ID}.make-discovery", project_dir=project_dir,
+            ),
+        },
     )
 
 

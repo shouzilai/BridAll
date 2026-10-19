@@ -27,6 +27,16 @@ from pathlib import Path
 import subprocess
 import sys
 
+# ⚠️ Windows 控制台默认是 GBK（cp936）：子进程输出按 UTF-8 解出来以后，再 `print`
+#    回去会因为 `⇒` / `—` 这类字符抛 UnicodeEncodeError。真机量到的后果是
+#    **一次"检查失败"变成一段 traceback** —— 真正的那几行结论全被吞了。
+#    所以这里把两个流显式换成 UTF-8（替换式解码，绝不因为一个字符中断汇总）。
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, OSError):  # pragma: no cover - 老解释器 / 被重定向到不支持的对象
+        pass
+
 ROOT = Path(__file__).resolve().parent.parent
 TOOLS_DIR = ROOT / "tools"
 

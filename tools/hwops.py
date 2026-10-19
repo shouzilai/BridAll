@@ -908,6 +908,13 @@ def _gather(patterns: Iterable[str], *, include_tests: bool = False) -> list[tup
                 continue
             if any(part in SKIPPED_DIR_PARTS for part in path.parts):
                 continue
+            # ⚠️ **本机台架文件按设计就装着机器事实**（厂商工具绝对路径、串口名），
+            #    它也被 .gitignore 挡在仓库之外。把它当"要发布的内容"审，等于把
+            #    "这台机器怎么接线"当成"仓库泄密了" —— 真机量到的：一份
+            #    `bench.local.json` 报出 6 条 absolute_path / serial_port。
+            #    名字只从 `bench_config` 取（那里是唯一一处定义）。
+            if path.name == bench_config.FILE_NAME:
+                continue
             if not include_tests and path.name.startswith("test_"):
                 continue
             seen.add(path)

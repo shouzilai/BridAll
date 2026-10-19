@@ -144,3 +144,28 @@ excluded=("verify：这一路没有独立读回通道……",)
 2. **台架文件逐键校验会让"只配了自己那块板"的机器变红**（见 §2 的坑 1）。
 3. **环境变量会漏进测试的环境隔离**（见 §2 的坑 2）。测试要的是"这台机器什么都没配"那个
    状态，而环境变量绕过了台架文件的安装/清空。
+
+## 7. Web 自动验证页上怎么点（编译 + 烧录）
+
+这一路**真的能跑构建与烧录**：装上台架（§2）之后，`web_catalog` 里这条固件是
+`pipeline_allowed=True`、套件是 `smoke`、并且 **`requires_flash_confirmation=True`**。
+
+页面上的顺序：
+
+1. 固件选 `telink-tl721x/default`，套件选 `smoke`；
+2. **勾上「我确认要覆盖设备 Flash」** —— 不勾的话页面会**拒绝开始**并说明原因
+   （catalog 说了这条固件会覆盖 Flash，装配也这么说，两处一致才有这一格）；
+3. 点「启动」→ `precheck → build → upload → observe`（`decode`/`assert` 仍是
+   `skipped`，理由留在证据里）。
+
+行为约定（都被真机量过）：
+
+- **没勾确认 = 不写芯片**。upload 会记成可审计的 `skipped`，然后仍按**板上现有镜像**
+  跑观察与断言 —— 那是可做的验证，"没烧"这件事必须留在证据里；
+- `-BuildOnly` 与烧录走同一个脚本（`tools/sws-flash/flash-sws.ps1`），所以
+  **构建成功判定与 CLI 完全一致**；
+- 烧录成功的判据由这一路自己给（`verify_upload`：`File download to flash at address …
+  successfully` + `Download OK!`），不去找参考工具的日志行。
+
+⚠️ 页面级编排**只管跑命令**：命令本身（三条 BDT 指令、工具链 PATH、解锁顺序）全部留在
+SDK 的脚本里。这是刻意分工 —— core 不认识 `TL721X`、`wf 0 -i`、`lf 0 0`。

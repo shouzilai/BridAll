@@ -2556,15 +2556,21 @@ def build_live_assembly(
             device_key=chain.facts.device_key,
             project_key=chain.facts.project_key,
             platform=chain.facts.platform,
-            # 这一路没有套件（只读观察）："可选但跑不了"比"一个套件都不列"更糟。
-            suites=(),
+            # 套件 = **目标自述 ∩ 项目包**（参考链两边都是空 ⇒ 空；实现了构建/烧录的那一路
+            # 才会真有东西）。公式必须与 `web_assembly` 的核对一致，否则它会当场报不一致。
+            suites=tuple(
+                name for name in (chain.profile.suites or ())
+                if name in (chain.project.suites or ())
+            ),
             pipeline=pipe,
             session=sessions[chain.firmware_id],
             plugins=chain.plugins,
             profile=chain.profile,
             project=chain.project,
-            pipeline_allowed=False,
-            requires_flash_confirmation=False,
+            # ⚠️ 这**不是** core 替目标做的决定：能不能被写，是那块板自己的声明
+            #    （`TargetProfile.pipeline_allowed`）；参考链是 False，本机这两条就不一样。
+            pipeline_allowed=bool(chain.profile.pipeline_allowed),
+            requires_flash_confirmation=bool(chain.profile.pipeline_allowed),
             token_domain="",
             capability_table=chain.profile.capabilities,
             notes=tuple(chain.facts.notes),

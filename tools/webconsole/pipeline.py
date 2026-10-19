@@ -851,6 +851,14 @@ class Pipeline:
                 return "没有装配字典库（拒绝猜字典）；raw.bin 保留，decoded.log 保持空"
             if self._decoder_or_none() is None:
                 return "没有装配解码器；raw.bin 保留，decoded.log 保持空"
+        if step == "upload" and not bool((self._run or {}).get("confirm_flash")):
+            # ：**没确认就不写芯片**。写成可审计的 skipped（而不是让整轮 FAIL）：
+            #    页面上不勾“确认烧录”时，这一轮仍然要在**板上现有镜像**上跑观察与断言
+            #    —— 那是可做的验证，而且“没烧”这件事必须留在证据里。
+            return (
+                "本轮没有显式的烧录确认（`confirm_flash=false`）⇒ 不写芯片："
+                "upload 记为可审计的 skipped，接着按**板上现有镜像**跑观察与断言"
+            )
         if step == "upload" and bool(
             self.project.run_default(
                 "skip_flash", False, suite=str((self._run or {}).get("suite") or "")
@@ -1232,6 +1240,11 @@ class Pipeline:
         test_selections: list[dict[str, Any]] | None = None,
         test_inputs: dict[str, bytes] | None = None,
         run_target: Any | None = None,
+        # ⚠️ ：**写芯片是一次收不回来的动作**，必须由调用方显式担责。
+        #    以前 `server.py` 已经把 `confirm_flash` 传进来了，而这里**没有**这个形参
+        #    —— 于是一个 `confirm_flash=false` 的请求照样把板子烧了（真机量到的：
+        #    日志里有 `Download OK!`，而请求说的是"不确认"）。
+        confirm_flash: bool = False,
     ) -> dict[str, Any]:
         suite = (suite or "smoke").strip()
         target = (target or "a").strip().lower()
@@ -1377,6 +1390,8 @@ class Pipeline:
                 "duration_ms": None,
                 "observe_seconds": observe_seconds,
                 "reset_pulse": bool(reset),
+                # ：烧录确认（`_step_upload` 拿它当刹车；缺省 False = 不写芯片）
+                "confirm_flash": bool(confirm_flash),
                 "set_clock": bool(set_clock),
                 "dump_records": bool(dump_records),
                 "clear_records": bool(clear_records),
@@ -2286,13 +2301,31 @@ class Pipeline:
         notes: list[str] = []
 
         discovery = self.discovery
-        if discovery.project_ini is None or not Path(discovery.project_ini).is_file():
-            problems.append(f"缺少 {discovery.project_ini or '工程文件'}")
-        tool = discovery.tool
-        if tool is None or not Path(tool).is_file():
-            problems.append(self._build_tool_problem(tool))
+        # ⚠️ ：这里以前按**参考目标的发现结果**判"缺工程文件 / 缺构建工具"
+        #    （即 `platformio.ini`、`pio`）。自带构建适配器的目标（厂商 make 工程）
+        #    的发现结果会如实说"我什么都没发现"，于是真机上被误判成
+        #    "缺少 工程文件；找不到构建工具"——功能全对，precheck 先把它判死了。
+        #    现在分三层，**没有一层是平台知识**：
+        #    ① 工程目录谁的构建都要；
+        #    ② 发现结果里**说了**的文件才检查（没说 = 这个目标不靠它）；
+        #    ③ 工具能不能用**问构建适配器**的 `probe()`，它的话原样转达。
+        if not Path(self.project_dir).is_dir():
+            problems.append(f"缺少工程目录 {self.project_dir}")
+        if discovery.project_ini is not None and not Path(discovery.project_ini).is_file():
+            problems.append(f"缺少 {discovery.project_ini}")
+        if discovery.tool is not None and not Path(discovery.tool).is_file():
+            problems.append(self._build_tool_problem(discovery.tool))
         if discovery.layout is not None and not Path(discovery.layout).is_file():
             problems.append(f"缺少存储布局文件 {discovery.layout}")
+        if "build" in self.adapters:
+            try:
+                self._adapter("build").probe(
+                    adapters_mod.ToolProbeRequest(project_dir=self.project_dir)
+                )
+            except adapters_mod.AdapterUnavailable as error:
+                problems.append(str(error))
+            except Exception as error:  # noqa: BLE001 - 适配器自己的毛病也要说清
+                problems.append(f"构建工具体检失败：{error!r}")
 
         # 串口实现（transport）与它的体检都由装配处经插件束交进来：
         # ⚠️  / R4：编排以前自己 `import serial` —— 那是把一种 transport 实现
@@ -2301,21 +2334,30 @@ class Pipeline:
             problems.append("没有装配串口实现（装配处没交 `port_factory`）：不能采集")
         else:
             probe = getattr(self.plugins, "transport_probe", None)
-            note_text = ""
-            if probe is not None:
+            # ⚠️ ：**「没给体检回调」不等于「实现装不起来」**。
+            #    `PlatformPlugins.transport_probe` 的默认值是 None（装配处可以不给），
+            #    而这里以前把"探针返回空"与"探针不存在"合成了同一个问题，
+            #    于是**任何**能走到 precheck 的链都会报"串口实现不可用"
+            #    ——真机量到的：功能全对，precheck 先把这一轮判死。
+            #    现在的规矩：`port_factory` 有就是装上了；探针只是**体检手段**，
+            #    没给就如实说"没体检过"，探针说了不好才报问题。
+            if probe is None:
+                notes.append("串口实现已装配（装配处未提供体检回调 ⇒ 本轮未做自检）")
+            else:
+                note_text = ""
                 try:
                     note_text = str(probe() or "")
                 except Exception as error:  # noqa: BLE001 - 体检本身炸了也是一条要说的事
                     problems.append(f"串口实现体检失败：{error!r}")
-            if note_text:
-                notes.append(note_text)
-            else:
-                hint = str(getattr(discovery, "tool_python", "") or "").strip()
-                problems.append(
-                    "本机的串口实现不可用（装配处交进来的那份说自己装不起来）；"
-                    "请用带 pyserial 的解释器启动本服务"
-                    + (f"（本次组合给的是 {hint}）" if hint else "")
-                )
+                if note_text:
+                    notes.append(note_text)
+                else:
+                    hint = str(getattr(discovery, "tool_python", "") or "").strip()
+                    problems.append(
+                        "本机的串口实现不可用（装配处交进来的那份说自己装不起来）；"
+                        "请用带 pyserial 的解释器启动本服务"
+                        + (f"（本次组合给的是 {hint}）" if hint else "")
+                    )
 
         if self._target_supports("decode"):
             try:
@@ -2637,6 +2679,14 @@ class Pipeline:
 
     def _step_upload(self) -> str:
         run = self._run  # type: ignore[assignment]
+        # ⚠️ ：**没显式确认就不写芯片。** 这一条必须在跑任何命令**之前**判：
+        #    烧录是一个出去就收不回来的动作（真机实测：绕过它时板子已经被写过了）。
+        #    拒绝时把责任说清 —— 是请求没确认，不是工具坏了。
+        if not bool(run.get("confirm_flash")):
+            raise StepFailure(
+                "没有显式的烧录确认（confirm_flash=false）⇒ 这一步没有执行，芯片**未被写入**；"
+                "要真烧请带 `confirm_flash: true` 重新发起"
+            )
         # esptool holds COM<n> for the duration of the upload, so mark ownership
         # explicitly; otherwise the port probe reports someone *else* is using it.
         self.devices.set_owner(run["target"], "webapp")
