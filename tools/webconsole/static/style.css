@@ -29,6 +29,26 @@
   --warn: #e2b341;
   --warn-border: #6b5723;
   --accent-line: #2c5a8c;
+  /* ---- 日志工作区（五窗正文、阶段卡、工具条按钮、滚动条）----
+     深色调试 = 现有取值（外观零变化）；暖色工作台在 `[data-theme="warm"]` 里覆盖同一批名字。
+     ⚠️ 规则里不再散落这批颜色：组件只消费令牌。 */
+  --log-surface: #12171f;
+  --log-surface-3: #1b2330;
+  --log-text: #cfe0f4;
+  --log-muted: #5f7086;
+  --log-row-hover: #1d2733;
+  --log-mark-bg: #33512c;
+  --log-mark-fg: #dff0d0;
+  --log-mark-current-bg: var(--warn);
+  --log-mark-current-fg: #201404;
+  --stage-line: #3d4a5c;
+  --stage-btn-bg: #223041;
+  --stage-btn-bg-hover: #2b3d52;
+  --stage-neutral: #6b7280;
+  --tool-on-bg: #1b2a3a;
+  --cmd-open-hover: #22303f;
+  --sb-thumb: #3a4a5e;
+  --sb-thumb-hover: #4d6a8a;
   --topbar-bg: #131922;
   --field-bg: #131922;
   --field-border: var(--line);
@@ -119,6 +139,28 @@
   /* “当前窗口”那一圈描边：暖色下跟着暖色走（深色主题那个蓝不许漏到浅底上来）。 */
   --pane-active-border: #c2762f;
   --pane-active-glow: 0 0 18px -6px rgba(217, 119, 42, .75);
+  /* 暖色日志工作区：与断言卡同源的浅暖表面（正文比卡片略深一档），语义色直接用暖色那一套。 */
+  --log-surface: #f7eee1;
+  --log-surface-3: #f5ebdc;
+  --log-text: #3b2b1e;
+  --log-muted: #6d584a;
+  --log-row-hover: #f0e4d2;
+  --log-mark-bg: #ffe7ad;
+  --log-mark-fg: #40300f;
+  --log-mark-current-bg: #a35712;
+  --log-mark-current-fg: #fffdf9;
+  --stage-line: #dcc9b0;
+  --stage-btn-bg: #fdf7ee;
+  --stage-btn-bg-hover: #f0e3cf;
+  --stage-neutral: #8a7466;
+  --tool-on-bg: #f3e6d3;
+  --cmd-open-hover: #f3e6d3;
+  --sb-thumb: #d9c8b0;
+  --sb-thumb-hover: #bfa88a;
+  /* 浅底上不再用“更亮/更暗”区分当前窗口：那会把正文对比度拉低。
+     当前窗口仍靠描边、标题栏底色与加粗标题表达。 */
+  --pane-active-brightness: 1;
+  --pane-dim: 1;
   --topbar-bg: #f8efe4;
   --field-bg: #fffaf5;
   --field-border: #e4d3bb;
@@ -136,10 +178,10 @@
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-corner { background: transparent; }
 ::-webkit-scrollbar-thumb {
-  background: #3a4a5e;
+  background: var(--sb-thumb);
   border-radius: calc(var(--scrollbar-w) / 2);
 }
-::-webkit-scrollbar-thumb:hover { background: #4d6a8a; }
+::-webkit-scrollbar-thumb:hover { background: var(--sb-thumb-hover); }
 
 * { box-sizing: border-box; }
 
@@ -353,6 +395,28 @@ h1, h2 { margin: 0; font-weight: 600; }
 /* 减小动态：取消旋转（“正在嗅探”仍然能从文字与禁用态看出来）。 */
 @media (prefers-reduced-motion: reduce) {
   #sniffBtn[data-state="busy"] .sniff-spin { animation: none; }
+}
+
+/* 需求 §12.3：逐通信口进度那一行。
+   ⚠️ **常驻占着这一行的高度**：显隐由 JS 切 `visibility`，**不用** `hidden` / `display` ——
+   用户实测：这一行出现/消失会把下面的卡片行与四窗整体推一下（每次开始嗅探跳 22 px）。
+   ⚠️ 高度固定、**不换行**（换行就会改高度）：文字过长只省略，进度条宽度定死。
+   ⚠️ 它是夹在工作台栏与四窗之间的一行 ⇒ 必须登记进 `PANE_GAP_NODES`（否则四窗预算少算它）。 */
+.sniff-progress {
+  display: flex; align-items: center; flex-wrap: nowrap; gap: 4px 8px;
+  min-width: 0; height: 19px;
+  font-size: 12px; color: var(--muted);
+}
+.sniff-progress[data-kind="warn"] { color: var(--warn); }
+.sniff-progress[data-kind="fail"] { color: var(--fail); }
+.sniff-progress-text {
+  flex: 1 1 auto;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--mono);
+}
+.sniff-progress progress {
+  flex: 0 0 140px; width: 140px; max-width: 100%; height: 8px;
+  accent-color: var(--accent);   /* 原生进度条也用主题色，不自己画一根 */
 }
 
 /* 每张卡片是一个原生 radio（`<label><input type=radio>`）⇒ 高亮/勾选/方向键/读屏器
@@ -882,29 +946,36 @@ button.primary:hover:not(:disabled) { background: #63adfb; }
   background: var(--panel);
 }
 :root[data-theme="warm"] .pane-head { border-color: var(--line); }
-:root[data-theme="warm"] .log-pane { background: #12171f; }
+/* 暖色下日志窗**不再**保留深色工作区：五窗正文、阶段卡、工具条与输入区都用 `--log-*`
+   令牌的浅暖表面，语义色直接用暖色那一套（上一版为了让深色正文里的绿/红站得住而
+   另立的深底取值已删：浅底上那套反而看不清）。 */
+:root[data-theme="warm"] .log-pane { background: var(--log-surface); }
+:root[data-theme="warm"] .log-lines { color: var(--log-text); }
+:root[data-theme="warm"] .log-line::before { color: var(--log-muted); }
+:root[data-theme="warm"] .log-line mark { background: var(--log-mark-bg); color: var(--log-mark-fg); }
+:root[data-theme="warm"] .log-line mark.current { background: var(--log-mark-current-bg); color: var(--log-mark-current-fg); }
+:root[data-theme="warm"] .log-line[data-current="1"] { background: var(--log-row-hover); }
+:root[data-theme="warm"] .log-pane[data-paused="1"] { border-color: var(--warn-border); }
+:root[data-theme="warm"] .stage > details { background: var(--log-surface-3); border-left-color: var(--stage-line); }
+:root[data-theme="warm"] .stage-bullet { background: var(--stage-line); }
+:root[data-theme="warm"] .stage-locate { background: var(--stage-btn-bg); border-color: var(--stage-line); }
+:root[data-theme="warm"] .stage-locate:hover:not(:disabled) { background: var(--stage-btn-bg-hover); }
+:root[data-theme="warm"] .steps li[data-status="pending"] { border-left-color: var(--stage-line); }
+:root[data-theme="warm"] .assert-domain,
+:root[data-theme="warm"] .run-progress,
+:root[data-theme="warm"] .run-preview { background: var(--log-surface-3); }
+:root[data-theme="warm"] .pane-notice,
+:root[data-theme="warm"] .pane-why,
+:root[data-theme="warm"] .pending-pill { background: var(--tool-on-bg); }
+:root[data-theme="warm"] .tool-ico[aria-pressed="true"],
+:root[data-theme="warm"] .tool-ico[aria-expanded="true"],
+:root[data-theme="warm"] .tool-ico:hover,
+:root[data-theme="warm"] .tool-ico:focus-visible { background: var(--tool-on-bg); }
+:root[data-theme="warm"] .cmd-open:hover { background: var(--cmd-open-hover); }
 :root[data-theme="warm"] .log-pane[data-active="1"] { box-shadow: 0 0 0 2px rgba(217, 119, 42, .18), 0 12px 24px rgba(122, 89, 60, .18); }
 :root[data-theme="warm"] .log-pane[data-active="1"] .pane-head { background: #fdf1de; }
 :root[data-theme="warm"] .log-pane[data-active="1"] .pane-title { color: var(--text); }
-/* ⚠️ 暖色主题下**日志窗口仍是深色工作区**（既定设计，见下面的 `.log-pane` 背景）⇒
-   这一格里的“成功 / 定位”按**深底**取值：浅底那一套（深绿 / 淡绿）在黑底上根本看不见，
-   而且日志窗口在两种主题下必须是**同一套颜色语义**（用户口径 2026-10-13）。 */
-:root[data-theme="warm"] .log-pane {
-  --ok: #46c07a;
-  --pass: var(--ok);
-  --ok-border: #2f8a58;
-  --loc: #46c07a;
-  --loc-bg: rgba(70, 192, 122, .14);
-  --loc-bg-strong: rgba(70, 192, 122, .24);
-}
-:root[data-theme="warm"] .log-pane .stage {
-  --text: #dde4ee;
-  --muted: #8d9aab;
-  --accent: #4c9ef8;
-  --fail: #f0605f;
-  --warn: #e2b341;
-}
-:root[data-theme="warm"] .log-pane .stage-empty { color: #8d9aab; }
+:root[data-theme="warm"] .log-pane .stage-empty { color: var(--log-muted); }
 :root[data-theme="warm"] .log-pane .stage .stage-locate { color: var(--control-text); }
 :root[data-theme="warm"] .find-input,
 :root[data-theme="warm"] .cmd-input,
@@ -1593,6 +1664,45 @@ button.danger:hover:not(:disabled) { border-color: #a34b4b; color: #ffd0d0; }
 }
 /* 空行也是证据里的一行，不能塌成 0 高度。 */
 .log-line { min-height: var(--log-line-h); }
+
+/* 原始串口的终端视图（O14B）：按设备字节重放的显示层。
+   ⚠️ 只是**另一种画法**：行模型、筛选、搜索与下载都不受影响；
+   关掉时（默认）这一窗与从前完全一样。 */
+.term-view { display: none; flex-direction: column; flex: 1 1 0px; min-width: 0;
+  min-height: var(--pane-body-min); max-height: var(--pane-body-max); }
+#pane-raw[data-terminal="1"] .term-view { display: flex; }
+#pane-raw[data-terminal="1"] > .log-lines { display: none; }
+.term-lines {
+  flex: 1 1 0px;
+  min-height: 0;
+  overflow-y: scroll;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  padding: 3px 8px;
+  font-family: var(--log-font-family);
+  font-size: var(--log-font-size);
+  line-height: var(--log-line-h);
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--log-text);
+}
+.term-row { min-height: var(--log-line-h); white-space: pre-wrap; }
+/* 行号/时间戳前缀：与行视图同一个做法（伪元素 + attr，复制与全选不带上）。 */
+.term-lines .term-row::before { color: var(--log-muted); }
+.term-lines[data-prefix="ln"] .term-row::before { content: attr(data-ln); }
+.term-lines[data-prefix="time"] .term-row::before { content: attr(data-time); }
+.term-lines[data-prefix="both"] .term-row::before { content: attr(data-ln) attr(data-time); }
+/* 自动换行关掉时横向滚动（而不是把长行截断）。 */
+.term-lines[data-wrap="0"] { white-space: pre; overflow-x: auto; }
+.term-lines[data-wrap="0"] .term-row { white-space: pre; }
+/* 折叠重复：露出一个 ×N，与行视图同一个徽标口径。 */
+.term-row[data-repeat]::after { content: " ×" attr(data-repeat); color: var(--warn); }
+/* 搜索命中：当前那一处再用主题的“当前命中”色（不只靠颜色：它是 mark 元素本身）。 */
+.term-row mark { background: var(--log-mark-bg); color: var(--log-mark-fg); border-radius: 2px; }
+.term-row mark.current { background: var(--log-mark-current-bg); color: var(--log-mark-current-fg); }
+/* 光标块：与正文反色（两套主题各自成立，不另立一个颜色）。 */
+.term-cursor { background: var(--log-text); color: var(--log-surface); border-radius: 2px; }
+
 /* 滚轮到顶/到底时的轻微晃动：告诉用户“已经到头了”。
    同时前端会把滚动拦在这一个窗口里 —— 日志到底了不应该把整个页面一起带走。 */
 @keyframes edge-nudge-up { 0% { transform: translateY(0); } 45% { transform: translateY(2px); } 100% { transform: translateY(0); } }

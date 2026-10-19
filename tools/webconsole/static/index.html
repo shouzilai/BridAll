@@ -103,6 +103,18 @@
                 title="向本机台架点名的通信口逐条发一次只读身份查询：不烧录、不复位、不清设备数据"><span class="sniff-spin" aria-hidden="true"></span><span id="sniffLabel">嗅探</span></button>
         <span id="sniffHint" class="hint" data-kind="" hidden></span>
       </div>
+      <!-- 需求 §12.3：**逐通信口**的进度就摆在这一格里。
+           ⚠️ 它说的是“**本轮**走到哪”（服务端的进度快照），与下面卡片里那份“上一轮的完整
+              结果”是两类事实 —— 本轮还没完成的卡片不许盖掉上一轮的结果。
+           文本给辅助技术读（role=status + aria-live），原生 <progress> 带可访问名称；
+           ⚠️ 它**常驻占着这一行的高度**（显隐由 JS 切 `visibility`，不参与 `hidden`/`display`）——
+              否则它一出现就把下面的卡片行与四窗整体推一下（用户实测高 22 px）。 -->
+      <div class="sniff-progress" id="sniffProgress" role="status" aria-live="polite"
+           style="visibility:hidden">
+        <span class="sniff-progress-text" id="sniffProgressText"></span>
+        <progress id="sniffProgressBar" max="100" value="0"
+                  aria-label="设备嗅探进度"></progress>
+      </div>
       <!-- 每张卡片一个原生 radio ⇒ “高亮加勾选”用得上浏览器自带的可访问性：方向键切换、
            读屏器报选中状态、Tab 进得去。没嗅探过就什么都不显示 —— 本页绝不自作主张去嗅。
            ⚠️ 卡片只常驻**两层**：`通信口 + 设备名称` 与 `身份状态 + 软件版本`；
@@ -301,21 +313,10 @@
     <div class="ws-head">
       <span class="ws-title">统一日志工作台</span>
       <div class="ws-tools">
-        <div class="split-menu" id="splitMenu">
-          <button type="button" id="splitToggle" class="tool-ico" aria-pressed="false" aria-haspopup="true" aria-expanded="false" title="分栏：鼠标移到按钮上选五窗/1～5 栏；拖动分隔条改窗口宽度，拖到最窄会收成一个竖排标签（Esc 回到五窗）" aria-label="分栏：选 1 到 5 栏">分栏 <span class="split-count" id="splitCount">2 栏</span></button>
-          <div class="split-pop" id="splitPop" hidden>
-            <p class="split-pop-title">显示几栏？<span class="muted">（其余窗口收成右侧标签，点一下就能换；临时形态，刷新后回到五窗）</span></p>
-            <div class="split-cols" role="group" aria-label="栏数">
-              <button type="button" class="tool-ico split-col" data-n="0" aria-pressed="false" title="五个窗口全展开（宽屏一行 / 中等 2×2 + 1 / 窄屏纵向）">五窗</button>
-              <button type="button" class="tool-ico split-col" data-n="1" aria-pressed="false" title="只展开一个窗口，其余收成标签">1 栏</button>
-              <button type="button" class="tool-ico split-col" data-n="2" aria-pressed="false" title="展开两个窗口，其余收成标签；中间一根可拖动的分隔条">2 栏</button>
-              <button type="button" class="tool-ico split-col" data-n="3" aria-pressed="false" title="展开三个窗口，其余收成标签；两根可拖动的分隔条">3 栏</button>
-              <button type="button" class="tool-ico split-col" data-n="4" aria-pressed="false" title="展开四个窗口，其余收成标签；三根可拖动的分隔条">4 栏</button>
-              <button type="button" class="tool-ico split-col" data-n="5" aria-pressed="false" title="五个窗口全展开（四根可拖动的分隔条）">5 栏</button>
-            </div>
-            <p class="split-pop-hint">窗口宽度记在本机；拖分隔条只重分相邻两个窗口，←/→ 微调；双击标签恢复等宽</p>
-          </div>
-        </div>
+        <!-- 用户口径（2026-10-17）：「阅读位」旁边的「分栏」按钮与它的弹出菜单已删。
+             它看上去像能决定“硬件按几个窗口跑”，实际只改页面的排法 —— 留着就是让人误会。
+             收/展一个窗口现在只有两条手势：双击窗口头收成竖排标签、双击标签全部展开；
+             宽度靠拖那 4 根分隔条（拖到最窄也收成标签）。 -->
         <!-- 实时收发计数：`TX 348 B | RX 12.6 KiB`（用户口径 2026-10-12：搬到“分栏 N 栏”旁边，
              **只在实时观察那一屏显示** —— 另外两屏没有会话在收数，摆着只会让人多问一句）。
              宽度由 CSS **定死**（等宽数字 + 固定 `width`，不是 `min-width`）：数值从 `0 B`
@@ -449,6 +450,7 @@
             <button type="button" id="fold-raw" class="fold-ico" aria-expanded="true" aria-controls="find-raw" title="收起这一窗的搜索与筛选行（Alt+F）：搜索条件仍然生效，省下的高度会分给日志区（四窗等高，所以是一起变高）" aria-label="收起或展开搜索与筛选行">▾</button>
             <button type="button" id="full-raw" class="fold-ico" aria-pressed="false" title="只看这一个窗口（全屏）：Esc 退出，其他窗口的阅读位置会记住" aria-label="只看这一个窗口">全屏</button>
             <div class="pane-tools">
+              <button type="button" id="terminal-raw" class="tool-ico" aria-pressed="false" title="终端视图：按设备字节重放回车、退格与光标位置（只换显示，不改原始字节与证据）" aria-label="切换终端视图">终端</button>
               <button type="button" id="pause-raw" data-action="pause" aria-pressed="false">暂停</button>
               <button type="button" id="tail-raw" data-action="tail" title="补齐暂停期间到达的内容并跳到这个窗口的最新一行（Alt+L 作用于最近操作过的窗口）">跳尾</button>
               <button type="button" id="older-raw" class="pane-mini" hidden title="向前加载更早的一段字节（这份证据超过内联阈值、只装了尾部一段时才出现）">向前加载</button>
@@ -467,6 +469,9 @@
             <button type="button" id="menu-raw" class="tool-ico" aria-expanded="false" title="更多阅读选项：级别/模块过滤、行号、时间戳、重复折叠、换行、复制、全选" aria-label="更多阅读选项">选项</button>
             <div class="pane-menu" id="panel-raw" hidden></div>
           </div>
+        </div>
+        <div class="term-view" id="term-raw">
+          <div class="term-lines" id="termLines" role="region" aria-label="原始串口的终端视图" tabindex="0"></div>
         </div>
         <div class="log-lines" id="lines-raw" role="region" aria-label="原始串口日志" tabindex="0"></div>
         <div class="pane-notice" id="notice-raw" role="status" aria-live="polite" hidden></div>

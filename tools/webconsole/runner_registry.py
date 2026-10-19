@@ -90,6 +90,29 @@ class RunnerRegistry:
                 return runner
         return None
 
+    @staticmethod
+    def _choose_snapshot(snapshots: list[dict[str, Any]]) -> dict[str, Any]:
+        """哪一份快照代表“现在”：**在跑的那条链**，否则**最近跑过的那条链**。
+
+        ⚠️ 用户实测（2026-10-17）：以前这里是 `active or snapshots[0]` —— 跑完的那一瞬
+        `busy` 变假，于是状态**立刻跳回第一条注册的链**（ESP32 那一路的空闲快照）。
+        页面上看到的就是：六个阶段永远“等待”、结果行停在开跑前的占位（`INCOMPLETE`）、
+        PASS/FAIL 都没有提示 —— 而那轮 run 其实每一步都通过了（证据在 run 目录里）。
+        刷新页面反而正常（`/api/runs` 从磁盘读），所以这个错法特别难认。
+        判据只有一条：`last_run` 的 `finished_utc`/`started_utc` 谁更新就是谁；
+        谁都没跑过（都为空）时仍退回第一条 —— 与以前的读法一致。
+        """
+        active = next((row for row in snapshots if row.get("busy")), None)
+        if active is not None:
+            return active
+
+        def recency(row: dict[str, Any]) -> str:
+            run = row.get("last_run") or {}
+            return str(run.get("finished_utc") or run.get("started_utc") or "")
+
+        newest = max(snapshots, key=recency)
+        return newest if recency(newest) else snapshots[0]
+
     def start(
         self, firmware_id: str, *, confirm_flash: bool = False, **kwargs: Any
     ) -> dict[str, Any]:
@@ -130,9 +153,13 @@ class RunnerRegistry:
 
     def snapshot(self) -> dict[str, Any]:
         snapshots = [runner.snapshot() for runner in self._runners.values()]
-        active = next((row for row in snapshots if row.get("busy")), None)
-        chosen = active or snapshots[0]
+        chosen = self._choose_snapshot(snapshots)
         result = dict(chosen)
+        # ⚠️ `server` 那一块说的是**这台服务**（进程 / 工作区锁 / 证据目录），不是"哪条链"：
+        #    让它跟着选中的链走，会出现"跑过 STM32 之后，工作区锁与项目目录都换成了另一份" ——
+        #    实测后果：页面页脚那句"工作区被 xxx 占着"整条消失（那条链的锁文件在自己的工程
+        #    目录里，本来就没有），浏览器套件的"状态已经到位"判据因此超时。
+        result["server"] = dict(snapshots[list(self._runners).index(self.primary_id)].get("server") or {})
         # ⚠️ 同一个物理设备可以出现在**不止一条链**上（STM32 那块板同时承载裸机与 RT-Thread
         # 两份固件 profile，设备键都是 `stm32a`）。以前这里是"后写覆盖" ⇒ 页面显示的是
         # **最后注册那条链**的卡片：裸机刚跑完 PASS，卡片却还写着 RT-Thread 那条链在服务启动时
