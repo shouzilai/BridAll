@@ -138,7 +138,15 @@ class RunnerRegistry:
                     raise RequestError(
                         "此固件会覆盖设备 Flash；必须逐次明确确认后才能启动", status=403
                     )
-            return runner.start(**kwargs)
+            # ⚠️ **必须把确认位转发下去**。这里以前只把 `**kwargs` 交给 `runner.start`，
+        #    `confirm_flash` 被这一层吃掉了 —— 于是两道门槛各说各话：登记处认为
+        #    "已确认、放行"，编排拿到自己的默认值 False，又在 `_skip_reason("upload")`
+        #    里记一条"未确认 ⇒ 不烧"。真机现象就是：页面上勾了"我确认覆盖设备 Flash"，
+        #    仍然**必定跳过**烧录。只在为真时补进去：False 与编排的默认值等价，
+        #    不去打搅只收固定参数的测试替身。
+        if confirm_flash:
+            kwargs.setdefault("confirm_flash", True)
+        return runner.start(**kwargs)
 
     def recorded_digests(self, run_id: str) -> dict[str, str]:
         """run 报告里**已经记下来**的产物哈希（L4 的稀疏索引拿它当指纹用）。
