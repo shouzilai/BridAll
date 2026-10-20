@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""提交信息门禁：单行中文、整行不超过 60 个 Unicode 字符、结尾不加句号。
+r"""提交信息门禁：单行中文、整行不超过 60 个 Unicode 字符、结尾不加句号。
 
 ```powershell
 python tools\check_commit_message.py <message-file>        # 单条（commit-msg 钩子用它）
