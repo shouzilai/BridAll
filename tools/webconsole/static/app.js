@@ -962,9 +962,51 @@ function olderMergePlan(modelLines, modelBaseIndex, chunkText, startByte) {
 
 const stripAnsi = (text) => String(text ?? "").replace(/\u001b\[[0-9;]*[A-Za-z]/g, "");
 
+/* 行视图里的退格 = **终端语义**：吃掉前一个字符，不留任何记号。
+ *
+ * 设备 console 回显一次退格是 `\b \b`（`0x08 0x20 0x08`，见固件 `shell.c:473`）：
+ *   `\b` 删掉上一个字符 → 写入一个空格 → 再 `\b` 删掉这个空格
+ * 净效果就是"少一个字"：`trial` 连按两次退格显示成 `tri`。
+ * `0x7F`(DEL) 同样按退格处理（本 SDK 的 shell 两者是同一个处理函数）。
+ *
+ * `base` 用来承接**跨 chunk** 的退格：续行时从已经累积的那一行往前删。
+ * 只改行文本（展示层）：`raw.bin` 里的字节一字不动。 */
+function applyBackspaces(text, base = "") {
+  const chunk = String(text ?? "");
+  if (!chunk) return base;
+  if (chunk.indexOf("\b") < 0 && chunk.indexOf("\u007f") < 0) return base + chunk;
+  const out = Array.from(base);
+  for (const ch of chunk) {
+    if (ch === "\b" || ch === "\u007f") out.pop();
+    else out.push(ch);
+  }
+  return out.join("");
+}
+
+/* 兜底：模型里如果还剩下控制字节（TAB 除外），换成一个可见的圆点。
+ * 退格已经在 `applyBackspaces()` 里消费掉了，这里不该再见到 0x08。
+ *
+ * ⚠️ 映射是**一个 UTF-16 码元换一个码元**（长度不变），所以命中区间 `ranges`、
+ *    折叠比较、行内搜索下标全都仍然对得上。
+ * ⚠️ 不用 Unicode "控制图形"（U+2408 ␈）：它在小字号下本身就是个小方框，
+ *    和"字体缺字"的豆腐块分不出来。 */
+const CONTROL_OTHER = "\u00b7";   // ·
+
+function visibleControls(text) {
+  const src = String(text ?? "");
+  let out = "";
+  for (let index = 0; index < src.length; index += 1) {
+    const code = src.charCodeAt(index);
+    const control = (code < 0x20 && code !== 0x09) || code === 0x7f;
+    out += control ? CONTROL_OTHER : src[index];
+  }
+  return out;
+}
+
 /* 文本 → 展示行。末尾的换行是行终止符，不是“一行空内容”。 */
 function toLines(text) {
-  const clean = stripAnsi(text);
+  // 先去掉 ANSI 序列，再按终端语义吃掉退格（设备回显的 `\b \b`）。
+  const clean = applyBackspaces(stripAnsi(text));
   if (!clean) return [];
   const lines = clean.replace(/\r\n?/g, "\n").split("\n");
   if (lines[lines.length - 1] === "") lines.pop();
@@ -1122,7 +1164,8 @@ function continueLine(store, id, text, ts, { lineNo = null } = {}) {
   }
   if (frame.base !== null) applyStreamFrame(source, frame);
   const last = source.lines.length - 1;
-  source.lines[last] += String(text ?? "");
+  // 续行：退格从**已累积的那一行**往前删（跨 chunk 的 `\b \b` 也能正确吃掉）。
+  source.lines[last] = applyBackspaces(text, source.lines[last]);
   const absolute = source.baseIndex + last;
   if (!source.times.has(absolute) && ts) source.times.set(absolute, ts);
   if (source.paused) {
@@ -1647,8 +1690,11 @@ function buildLineNode(source, item) {
   const time = lineTimeLabel(source, absolute, item.text);
   if (time) node.dataset.time = `${time} `;
   if (item.repeats > 1) node.dataset.repeat = String(item.repeats);
-  if (item.ranges.length) node.appendChild(highlighted(item.text, item.ranges));
-  else node.textContent = item.text;
+  /* 控制字节在**渲染这一步**才变成可见图形（模型文本不动，见 `visibleControls()`）：
+   * 长度不变 ⇒ 命中区间仍然落在原来的位置上。 */
+  const shown = visibleControls(item.text);
+  if (item.ranges.length) node.appendChild(highlighted(shown, item.ranges));
+  else node.textContent = shown;
   return node;
 }
 
@@ -11689,6 +11735,8 @@ globalThis.PWLogWorkspace = {
   contractVersion: HOOK_CONTRACT_VERSION,
   hookContract: HOOK_SURFACE,
   hookSurfaceGaps,
+  /* 文本层：控制字节 → 可见图形（纯函数，长度不变；宿主回归直接核对它）。 */
+  visibleControls,
   /* 指标趋势的**两个窗格**（每窗一个指标）的驱动口。模型回归直接驱动这几个
    * 纯函数 —— 页面里那两个下拉框选出来的 key，就是它们算出来的。 */
   metrics: {
