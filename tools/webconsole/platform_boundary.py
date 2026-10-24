@@ -131,6 +131,7 @@ MODULE_LAYERS: dict[str, str] = {
     "stm32_target": LAYER_TARGET_STM32,
     "esp32_target": LAYER_TARGET_ESP32,
     "telink_target": LAYER_TARGET_TELINK,
+    "telink_uart_tests": "target-telink",
 }
 
 #: **组合入口**：唯一允许 import 目标层模块的 core 模块（它们把目标的声明接进框架）。

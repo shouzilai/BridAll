@@ -536,7 +536,7 @@ WEB_PROJECT_LABEL = "Telink TL721X 只读观察（JSON 身份行）"
 
 #: 这一路能跑的**套件**（页面上的「套件」下拉就读它）。
 #: ⚠️ 只有一个：这块板没有字典 ⇒ 不解码，也就没有"按业务断言"那一类套件。
-RUN_SUITES: tuple[str, ...] = ("smoke",)
+RUN_SUITES: tuple[str, ...] = ("smoke", "stress")
 #: 适配器 ID —— 与 hwops 契约里登记的一致（一个 ID 就是一份实现）。
 BUILD_ADAPTER_ID = "telink.make-build"
 FLASH_ADAPTER_ID = "telink.sws-flash"
@@ -733,11 +733,14 @@ def web_chain(*, runs_dir, repository, bus=None, transport=None) -> bench_target
     plugins = bench_target.plugins_for(
         facts, registry=registry, transport=base.transport, caps=caps
     )
+    from telink_uart_tests import CATALOG, PROTOCOL
     project = project_package.ProjectPackage(
         key=facts.project_key,
         label=facts.project_label,
         token_domain="",
         suites=RUN_SUITES,
+        test_catalog=CATALOG,
+        test_protocol=PROTOCOL,
         identity_query=IDENTITY_QUERY,
         default_observe_seconds=float(facts.observe_seconds or 0.0),
         # 这一路没有字典 ⇒ 断言不依赖解码（别让它因为"没解码"而判不了）
