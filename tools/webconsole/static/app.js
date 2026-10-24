@@ -10908,6 +10908,9 @@ function renderRunProgress(run, steps) {
 }
 
 async function refreshState() {
+  // SSE may advance while this HTTP snapshot is in flight. Compare against
+  // the cursor at dispatch, never the newer cursor at response time.
+  const requestedSeq = app.lastSeq;
   try {
     const state = await getJson("/api/state");
     const buildMovedReason = noteBuild(state.build);
@@ -10917,7 +10920,7 @@ async function refreshState() {
      * （刷新一下又全对，所以特别难认）。两条判据任一条成立就当换了新总线：
      * ① 构建戳说进程换了；② 广播水位比我的游标还低（序号回退）。 */
     const watermarkSeq = Number((state.broadcast || {}).seq) || 0;
-    if (buildMovedReason === "restart" || app.lastSeq > watermarkSeq) rebaseEventCursor();
+    if (buildMovedReason === "restart" || requestedSeq > watermarkSeq) rebaseEventCursor();
     // 设备登记要在手上：`updateButtons()` 里判断"实时观察会不会挡住这次 run"要用它
     // （每个目标的 device_key → 那块板的口）。
     app.devices = Array.isArray(state.devices) ? state.devices : [];

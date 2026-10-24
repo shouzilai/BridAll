@@ -935,10 +935,17 @@ def check_case_surface_and_run_state_follow_the_truth() -> None:
 
     check("服务重启后页面自己复位事件游标并重连",
           "function rebaseEventCursor()" in app_js
-          and 'if (buildMovedReason === "restart" || app.lastSeq > watermarkSeq) rebaseEventCursor();'
+          and 'if (buildMovedReason === "restart" || requestedSeq > watermarkSeq) rebaseEventCursor();'
           in app_js
           and "const liveRun = state.active_run || state.last_run || null;" in app_js,
           "")
+
+    refresh = app_js.split("async function refreshState() {", 1)[1].split("\nasync function ", 1)[0]
+    check("HTTP状态在途时SSE前进不会误判总线回退",
+          refresh.index("const requestedSeq = app.lastSeq;") < refresh.index('await getJson("/api/state")')
+          and "requestedSeq > watermarkSeq" in refresh
+          and "app.lastSeq > watermarkSeq" not in refresh,
+          "请求时100、快照101、响应时SSE102：不得从0重放")
 
     # ⚠️ 用户实测（2026-10-17）：1～5 窗在窄一点的窗口上会**换行**（≤1044 px 的 2×2+1、
     #    ≤640 px 的单列），而「阅读位」只按一个窗格算高度 ⇒ 整块工作区变成 2～3 屏、
