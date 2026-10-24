@@ -189,7 +189,7 @@ class StressRun:
         except ValueError:
             self.fail(ctx, '压测结果JSON无效')
             return
-        expected_action = {'init': 1, 'stream': 2, 'verify': 2, 'stop': 0}[self.phase]
+        expected_action = {'init': 1, 'stream': 2, 'verify': 3, 'stop': 0}[self.phase]
         if result.get('action') != expected_action or result.get('pass') != 1:
             self.fail(ctx, '压测命令失败或响应编号不符')
             return
@@ -233,7 +233,7 @@ class StressRun:
                 self.phase = 'verify'
                 self.deadline = ctx.now() + 5
                 ctx.stage('uart.stress.verify', 'running', '读取设备最终统计')
-                ctx.send('uartstress 2')
+                ctx.send('uartstress 3')
             elif ctx.now() >= self.next_report:
                 self.next_report = ctx.now() + 10
                 ctx.send('uartstress 2')

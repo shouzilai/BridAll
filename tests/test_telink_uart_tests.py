@@ -26,7 +26,7 @@ class StressTests(unittest.TestCase):
         run, ctx = StressRun(), Context()
         run.phase = 'verify'
         run.transfer_state['packets'] = 10
-        self.response(run, ctx, received=259)
+        self.response(run, ctx, action=3, received=259)
         self.assertEqual(ctx.result[0], 'FAIL')
         self.assertEqual(ctx.sent[-1], 'uartstress 0')
     def test_error_counter_fails(self):
@@ -38,7 +38,7 @@ class StressTests(unittest.TestCase):
         run, ctx = StressRun(), Context()
         run.phase = 'verify'
         run.transfer_state['packets'] = 10
-        self.response(run, ctx)
+        self.response(run, ctx, action=3)
         self.assertIsNone(ctx.result)
         self.assertEqual(run.phase, 'stop')
         self.response(run, ctx, action=0)
