@@ -1,23 +1,175 @@
 /* 嵌入式实验与诊断工作台 — 前端只读展示 + 受控意图，不直接接触串口。 */
 "use strict";
 
+/* HTTP 与 SSE 只有一个出口：`static/js/transport/client.js`。取名字时沿用页面原来的叫法
+ * （`getJson` / `postJson` 就是它的 `jsonGet` / `jsonPost`），调用点一个字都不用改。 */
+const {
+  jsonGet: getJson, jsonPost: postJson, textGet, rangeGet, createStream,
+} = globalThis.PWTransport;
+
+/* 纯模型住在 `static/js/model/*.js`，由页面按固定顺序先装载（见 `index.html`），这里只
+ * 取它们的命名空间 —— 组合根不再保留这些函数的第二份实现。模型不读 DOM、不发请求、
+ * 不读写浏览器存储、不设定时器，只接收值、返回值。 */
+const {
+  BEIJING_OFFSET_MS, escapeRegExp, LEVEL_MODULE_RE, parseLine, isErrorLine, TIME_RE, lineTime,
+  toEpochMs, beijingParts, beijingClock, beijingStamp,
+  formatDuration, byteUnits, compactDuration, shortTime, shortSha, escapeHtml,
+} = globalThis.PWModelFormat;
+/* 五个窗口的清单是唯一出处：窗口顺序、偏好键、证据文件名都从这里来。 */
+const {
+  SOURCES, SOURCE_IDS, SOURCE_BY_ID, SOURCE_LABEL,
+} = globalThis.PWModelSources;
+/* 日志筛选的纯模型：查询/排除的编译与增量记账、重复折叠、可见项推进。 */
+const {
+  MAX_QUERY, MAX_MARKS_PER_LINE, compileQuery, matchRanges, compileExclude, excludeActive,
+  lineExcluded, hiddenReason, excludedCount, linePasses, visibleItem, viewItems, viewText,
+  totalHits, locateHit,
+} = globalThis.PWModelLogFilter;
+/* 设备与 run 的事实层：身份标签、会话状态/时长/设备、证据引用骨架（只读服务端事实）。 */
+const {
+  SNIFF_IDENTITY_LABEL, EVIDENCE_REF_ORDER, startReadiness, sessionStateOf, sessionDurationMs,
+  sessionDeviceText, recordedDeviceText, recordedDeviceBadge, mergeEvidenceRefs, liveDurationMs,
+  summarizeDomains, runDeviceLine, runPreviewLine,
+} = globalThis.PWModelRuns;
+/* 身份那一块的纯文案：chip 短结论、详情整段、悬停全量、能力提示。 */
+const {
+  IDENTITY_TEXT, SAY_SELF_METADATA_FIELDS, observeIdentityLine, identitySummary,
+  observeLimitsSay, observeLimits, identityHoverTitle, observeIdentitySay, identityDetailSay,
+} = globalThis.PWModelIdentity;
+
+/* 历史列表：工件清单、会话身份/流量/结束原因、行构造与模型（只读服务端事实）。 */
+const {
+  HISTORY_TITLES, HISTORY_HINTS, HISTORY_COLUMNS, SESSION_EVIDENCE_LINKS,
+  MANDATORY, TEST_EVIDENCE, HISTORY_SESSION_STATES, DERIVED_ARTIFACTS,
+  historyTitle, historyHint, historyColumns, sessionRowCounts, sessionTrafficText,
+  sessionEndReasonText, sessionOriginBadge, sessionEvidenceHtml, historyNote,
+  sessionOptionLabel, importNote, runHistoryRows, sessionHistoryRows, historyModel,
+  sessionRowText, sessionRowLine, sessionReviewText, sessionReviewLine,
+} = globalThis.PWModelHistory;
+/* 诊断包导入的纯文案（进度/阶段/成功/失败）。 */
+const {
+  importProgressModel, importStageText, importResultText, importFailureText,
+} = globalThis.PWModelImportPack;
+
+/* 状态句的三档机器（+ 键值/表格那几句）。 */
+const {
+  SAY_LEVELS, SAY_LEVEL_IDS, SAY_DEFAULT, SAY_RANK, SAY_ALWAYS, SAY_KEY_ITEM, SAY_RAW,
+  seg, say, sayText, sayTitle, sayBlock,
+} = globalThis.PWModelSay;
+/* 行模型：文本 → 展示行、追加/裁剪、行号基准、视图推进（不碰 DOM）。 */
+const {
+  MAX_LINES, stripAnsi, visibleControls, visibleLineText, toLines, isWatched, appendLineText, appendLineTime, appendMany,
+  appendText, setSourceLines, setSourceText, flushPlan, markRendered, trimSource, acceptItem,
+  advanceView, resetView, streamLineFrame, streamGapIssue, applyStreamFrame, paneFrameIssue,
+} = globalThis.PWModelLogSource;
+/* 证据定位与区间窗口的纯模型（行号换算、区间合并、窗口标注、拼接计划）。 */
+const {
+  FALLBACK_TAIL_BYTES, byteText, mergeByteRanges, tailByteRange, previousByteRange,
+  windowContract, parseContentRangeTotal, windowNote, prependPlan, olderMergePlan,
+  lineBaseFromHeader, lineBaseIndex, evidenceLineIndex, seqRowIndex, locatePlan,
+} = globalThis.PWModelLocate;
+
+/* 全文件搜索的纯函数（`js/model/search.js`）：文案、Range、找行都在那一份里。
+ * 三个与"现在在看什么"有关的入口用别名解构，下面再用同名薄包装补上那一件事。 */
+const {
+  SEARCH_JUMP_PAD_BYTES, searchHitLabel, searchJumpRange, searchRunningText,
+  searchDoneText, searchTextCandidates, findLineIndex,
+  paneFor: searchPaneIn,
+  evidenceChoices: searchEvidenceChoicesIn,
+  largestEvidence: largestSearchEvidenceIn,
+} = globalThis.PWModelSearch;
+
+/* 终端状态机（`js/model/terminal.js`）：CR/LF/BS/TAB、CSI 子集与分块 UTF-8 都在那一份里。
+ * 这个测试钩子的签名因此一个字都没变。 */
+const {
+  TERM_MAX_ROWS, TERM_MAX_COLS,
+  createTermState, termHexBytes, termSnapshotRows, terminalRowPlan, terminalCopyText,
+  termApplyBytes: termApplyBytesInto,
+} = globalThis.PWModelTerminal;
+
+/* 原始串口搜索命中的结果层（`js/model/raw-results.js`）：条件 → 行集合、行 → 行号/事件号。 */
+const {
+  resultCriteria, rawResultRows, rawResultSignature,
+  rawResultTitle, rawResultNote, rawResultWhere,
+} = globalThis.PWModelRawResults;
+
+/* 事件 → 窗口的唯一映射（不认得的 kind 不进任何窗口，计数并说明原因）。 */
+const {
+  EVENT_WINDOW_BY_KIND, eventToSource, stageEventMode,
+} = globalThis.PWModelEventRoute;
+/* 阅读位置与布局的纯计算（行高取整、按网格底边修正、滚轮边界）。 */
+const {
+  READING_MIN_BODY, READING_BOTTOM_GAP, sanitizeHeadHeight, layoutIsSane,
+  readingPlan, paneChromeGap, wheelEdge,
+} = globalThis.PWModelLayout;
+
+/* preferences：纯模型（不碰 DOM / 网络 / 存储 / 定时器）。 */
+const {
+  FONT_MIN, FONT_MAX, SPLIT_MIN, SPLIT_MAX, SPLIT_MIN_N, SPLIT_MAX_N, SPLIT_STEP, CMD_H_MIN,
+  CMD_H_DEFAULT, CMD_H_MAX, METRIC_PANE_COUNT, METRIC_PANE_DEFAULTS, METRIC_WINDOW_CHOICES,
+  METRIC_WINDOW_DEFAULT, METRIC_SCALE_CHOICES, METRIC_SCALE_DEFAULT, normalizeSplit,
+  normalizeWidths, equalWidths, equalizedWidths, normalizeCollapsed, clampCmdHeight,
+  loadMetricPanes, loadMetricWindows, loadMetricScales
+} = globalThis.PWModelPreferences;
+
+/* stream：纯模型（不碰 DOM / 网络 / 存储 / 定时器）。 */
+const {
+  SHED_FLUSH_MIN_MS, SHED_FLUSH_MAX_MS, SHED_BATCH_BUDGET_MS, SHED_QUEUE_MAX, SHED_SAMPLE_CAP,
+  EVENT_SEEN_MAX, SHED_QUEUED_KINDS, createShedState, shedAfterFlush, shedPush, shedDrain,
+  shedPercentile, shedText, shedVisible
+} = globalThis.PWModelStream;
+
+/* decode：纯模型（不碰 DOM / 网络 / 存储 / 定时器）。 */
+const {
+  DECODE_NOT_APPLICABLE, DECODE_NOT_READY, decodeNotApplicable, decodeWhyText, decodeWhySay,
+  decodeReadyToShow
+} = globalThis.PWModelDecode;
+
+/* metrics：纯模型（不碰 DOM / 网络 / 存储 / 定时器）。 */
+const {
+  HEAP_SCALE_KEYS, valueBounds, niceCeil, heapTotalOf, chartAxis, axisRange, mergeMetrics,
+  metricKeys, lastMetricPoint, resolvePaneMetric, paneMetricChoices, heapUsageReading,
+  heapUsageText, metricSeriesColor, taskStackDetail, windowSeconds, nowText, UNIT_TEXT,
+  METRIC_SERIES_COLORS, DIRECTION_TEXT, PANE_CHART_SIZE, drawChart, drawMultiChart
+} = globalThis.PWModelMetrics;
+
+/* offline：纯模型（不碰 DOM / 网络 / 存储 / 定时器）。 */
+const {
+  offlineSelectedId, omittedWindows, bundleLabel, bundleScopeNote
+} = globalThis.PWModelOffline;
+
+/* log-store：纯模型（不碰 DOM / 网络 / 存储 / 定时器）。 */
+const {
+  PANE_MIN_W, DRAG_SLOP, createViewState, createSourceState, createLogStore, setPaused,
+  setFollowState, paneView, nextExpandedForRail, visiblePanes, nextFocus, dragPaneWidths,
+  paneDragPlan
+} = globalThis.PWModelLogStore;
+
+/* command：纯模型（不碰 DOM / 网络 / 存储 / 定时器）。 */
+const {
+  TERMINAL_QUEUE_MAX, CAPTURE_PANES, CAPTURE_CLICK_SLOP, cmdRequest, utf8Length, parseHexText,
+  cmdHint, historyStep, keyDescriptor, shouldFlushTerminal, enqueueTerminalKey,
+  takeTerminalBatch, captureClickDecision, captureStateText, terminalSentText, capturingId
+} = globalThis.PWModelCommand;
+
+/* live-test：纯模型（不碰 DOM / 网络 / 存储 / 定时器）。 */
+const {
+  liveTestCaseMeta, liveTestStatusSay, liveTestStatusText, frozenLiveTestSteps, describeRawRef,
+  STEP_STATUS_TEXT
+} = globalThis.PWModelLiveTest;
+
+/* observe：纯模型（不碰 DOM / 网络 / 存储 / 定时器）。 */
+const {
+  SESSION_FILE_BY_SOURCE, sniffSkippedLine, observeStats, observeCounters, observeCombination,
+  sessionEvidenceLink, OBSERVE_TROUBLE_STATES, observeNotice, observeSelectionNote,
+  sniffCardKey, selectedSniffCard, sniffCardFirmwares, sniffCardFirmwareWhy,
+  runDeviceSelection, SNIFF_PROGRESS_STATES, sniffProgressModel
+} = globalThis.PWModelObserve;
+
 const $ = (id) => document.getElementById(id);
 const STATE_POLL_MS = 2000;
 
 const STEP_ORDER = ["precheck", "build", "upload", "observe", "decode", "assert"];
-const MANDATORY = [
-  ["manifest.json", "manifest"],
-  ["raw.bin", "raw"],
-  ["decoded.log", "decoded"],
-  ["report.json", "report"],
-  ["app_events.jsonl", "events"],
-  ["metrics.jsonl", "metrics"],
-];
-const TEST_EVIDENCE = [
-  ["test_results.jsonl", "tests"],
-  ["test_input.bin", "input"],
-  ["test_readback.bin", "readback"],
-];
 
 /* ------------------------------------------------------- 统一日志工作台 */
 /* 四份**流式**证据（工具输出 / 原始串口 / 解码日志 / 结构化事件）共处一个工作区，
@@ -42,30 +194,8 @@ const TEST_EVIDENCE = [
  *    已有文本节点 —— 整段文本自增赋值会替换文本节点，浏览器里的选区当场消失；
  *  - 暂停只冻结那一个窗口：SSE、串口采集与证据落盘继续跑，模型一行都不少；
  *  - 每个窗口高度固定（约 50 行），日志再多也只在自己内部滚动，不把整个页面撑长。 */
-const SOURCES = [
-  /* 工具输出：⚠️ 它是**派生视图**（`derived`）—— 内容是 `io_events.jsonl` 重画出来的，
-   * 而 RX 事件根本不画（只落索引）⇒ 它的行号与文件行号不同源。所以它的每一行带的是
-   * 它来自的那条 io 事件的**事件号**（`seq`），阶段卡要指到这一窗的某一行就用
-   * `{ source: "tool", event_seq: N }` 而不是行区间（）。
-   * 例外：自动验证 run 那一屏的「工具输出」看的是 tool.log 这份真文件 ⇒ 行号是真的，
-   * 那种装载不带 `tool_seqs`，这一窗就不是派生视图（按行号定位照旧）。 */
-  {
-    id: "tool", label: "工具输出", hint: "构建、烧录与采集的输出", file: "tool.log",
-    derived: true,
-  },
-  /* 阶段窗口（T6 迁入 + 2026-10-10 并排展示）：`file: ""` 是因为它**没有自己的证据文件**
-   * —— 它的来源是 run 事件流里的 `test_step`/`test_step_refs`（见 renderStepCards）。
-   * 没有证据文件 ⇒ 没有下载链接（不编一个指向别处的链接出来）。 */
-  {
-    id: "stage", label: "测试阶段", file: "", cards: true,
-    hint: "这一轮的阶段事件（卡片）",
-  },
-  { id: "raw", label: "原始串口", hint: "设备发出的原始字节（非 UTF-8 字节按替换字符显示）", file: "raw.bin" },
-  { id: "decoded", label: "解码日志", hint: "解码之后的日志", file: "decoded.log" },
-  { id: "events", label: "结构化事件", hint: "结构化事件，一行一条", file: "app_events.jsonl" },
-];
-const SOURCE_IDS = SOURCES.map((entry) => entry.id);
-const SOURCE_BY_ID = Object.fromEntries(SOURCES.map((entry) => [entry.id, entry]));
+/* 窗口清单（`SOURCES`）本身住在 `static/js/model/sources.js`：它是窗口顺序、偏好键与
+ * 证据文件名的唯一出处，这里只解构使用。 */
 
 /* 阅读偏好存在浏览器本地。
  * ⚠️ 这几个常量必须定义在 `app` 之前：`app.prefs = loadPrefs()` 在模块求值时就跑，
@@ -73,29 +203,51 @@ const SOURCE_BY_ID = Object.fromEntries(SOURCES.map((entry) => [entry.id, entry]
  * 会把它当成“读不到偏好”，于是一整类偏好（字号/字体/哪些窗口收起了筛选行）
  * 刷新后永远回到默认值，而且完全不报错（）。 */
 const PREFS_KEY = "pw.logPrefs";
-const FONT_MIN = 9;
-const FONT_MAX = 22;
+/* 本机偏好键是 `ba.*`（产品名 BridAll / BA），`pw.*` 保留为**兼容别名**：
+ * 读取时 ba 优先、读不到退回 pw；写入时两份都写（旧页面与旧书签仍读 pw）。
+ * ⚠️ 常量行本身仍是 `pw.*` 字面量：`PW.prefs.key` / `PW.modes.key` / `console.historyKey`
+ *    是已发布的调试契约，改名要按 hook 契约的升级约定单独处理。 */
+function prefAliasKey(key) {
+  return String(key || "").replace(/^pw\./, "ba.");
+}
+
+function readPref(key) {
+  try {
+    const next = localStorage.getItem(prefAliasKey(key));
+    if (next !== null) return next;
+  } catch (error) {
+    /* 读不到新键就退旧键 */
+  }
+  try {
+    return localStorage.getItem(key);
+  } catch (error) {
+    return null;
+  }
+}
+
+function writePref(key, value) {
+  try {
+    localStorage.setItem(prefAliasKey(key), value);
+  } catch (error) {
+    /* 存不下不影响使用 */
+  }
+  try {
+    localStorage.setItem(key, value);
+  } catch (error) {
+    /* 同上 */
+  }
+}
 /* 分栏宽度的上下限（比例）与最大栏数：初始化读偏好、以及 normalizeSplit 都会用到，
  * 所以必须声明在 `app` 之前（踩过  的 TDZ 坑）。 */
-const SPLIT_MIN = 0.15;
-const SPLIT_MAX = 0.85;
-const SPLIT_MIN_N = 1;
 /* 最大栏数 = 窗口数（2026-10-10 起是 5：测试阶段也是一个窗口）。
  * 加窗口就要一起改这里：不然“分成 5 栏”在界面上会静默少一栏。 */
-const SPLIT_MAX_N = 5;
-const SPLIT_STEP = 0.02;
 /* 窗口最小可用宽度：拖到比它还窄就“收成标签”（而不是挤成一条缝）。
    它远大于标签条本身（--rail-w: 26px）—— 收起是为了省地方。 */
-const PANE_MIN_W = 160;
 
 /* 命令输入行（W6-1）：它长在解码窗最底端，上沿可拖。
    拖到最上（≤ CMD_H_MIN）就收成一个 ▲；点 ▲ 回到 CMD_H_DEFAULT。 */
-const CMD_H_MIN = 26;
-const CMD_H_DEFAULT = 52;
-const CMD_H_MAX = 240;
 /* 拖动分隔条要先动过这么多像素才算“在拖”：否则单击一下就会把窗口挪半个条的宽度，
    而且双击的第一下先挪动第二下就换地方了 —— 双击很难触发（用户报过）。 */
-const DRAG_SLOP = 3;
 /* 分栏菜单鼠标移开后多久才收起：鼠标从按钮挪进菜单要跨过 6 px 的缝，
    太快收起会“还没来得及点就没了”（用户报过）。 */
 const SPLIT_MENU_CLOSE_MS = 450;
@@ -107,7 +259,6 @@ const RAIL_CLICK_MS = 260;
 const ROW_MIN_W = 1045;
 const isRowLayout = () => !globalThis.window || !globalThis.window.innerWidth
   || globalThis.window.innerWidth >= ROW_MIN_W;
-const SOURCE_LABEL = Object.fromEntries(SOURCES.map((entry) => [entry.id, entry.label]));
 
 /* --------------------------------------------------------------- 运行模式 */
 /* 三种模式共用一个调试台：自动验证（build→upload→observe→assert）、实时观察（连上设备
@@ -131,7 +282,7 @@ const CMD_HISTORY_MAX = 50;
 
 function loadCmdHistory() {
   try {
-    const raw = localStorage.getItem(CMD_HISTORY_KEY);
+    const raw = readPref(CMD_HISTORY_KEY);
     const parsed = raw ? JSON.parse(raw) : null;
     return parsed && typeof parsed === "object" ? parsed : {};
   } catch (error) {
@@ -141,7 +292,7 @@ function loadCmdHistory() {
 
 function loadMode() {
   try {
-    const stored = localStorage.getItem(MODE_KEY);
+    const stored = readPref(MODE_KEY);
     if (MODE_IDS.includes(stored)) return stored;
   } catch (error) {
     /* 本机读不到就用默认模式，不影响使用 */
@@ -152,56 +303,6 @@ function loadMode() {
 /* 页面状态。`log` 在这里初始化（不能写在文件开头：它依赖上面的 SOURCE_IDS）。 */
 /* 实时降载（L5）的**阈值**：`createShedState()` 在下面的 `app` 字面量里就被调用了，
  * 所以这几个数必须比它先初始化（`const` 不是 `function`：写在后面会掉进 TDZ）。 */
-const SHED_FLUSH_MIN_MS = 16;      // 一帧
-const SHED_FLUSH_MAX_MS = 250;     // 再慢也不许把界面拖成"卡死"
-const SHED_BATCH_BUDGET_MS = 16;   // 需求 §6：主线程单批 p95 < 16 ms
-const SHED_QUEUE_MAX = 4000;       // 队列上限（到了丢最旧的，并记账）
-const SHED_SAMPLE_CAP = 64;        // 留最近多少批的耗时（用来算 p95）
-
-/* 指标趋势的**两个窗格**（用户 2026-10-06 提）：每窗一个指标。
- * 每个窗格的高度 = 单个图表卡片的两倍（见 style.css 的 `--chart-card-h`）。
- * ⚠️ 这两个常量被 `loadPrefs()` 在**模块求值时**用到 ⇒ 必须声明在 `app` 之前（ 的 TDZ 坑）。 */
-const METRIC_PANE_COUNT = 2;
-const METRIC_PANE_DEFAULTS = [
-  // 左：堆。先看空闲量（曲线），`heap_total` 是占用读数的分母。
-  ["metric.sys.heap", "metric.sys.heap_total", "metric.sys.min_heap"],
-  // 右：默认看历史最低空闲堆（"是不是一直在往下走"）。梯子里把**左窗格的首选排到最后**：
-  // 数据稀疏时（比如只有 heap 与 heap_total 两条）两窗也尽量画不同的东西。
-  ["metric.sys.min_heap", "metric.sys.tx_stack", "metric.sys.tasks",
-   "metric.sys.heap_total", "metric.sys.heap"],
-];
-
-/** 读回两个窗格的选择：只认非空字符串，缺项补 null（旧版本没有这个字段 ⇒ 走默认梯子）。 */
-function loadMetricPanes(saved) {
-  const rows = Array.isArray(saved) ? saved : [];
-  return Array.from({ length: METRIC_PANE_COUNT }, (_, index) =>
-    typeof rows[index] === "string" && rows[index] ? rows[index] : null
-  );
-}
-
-/* 横轴的**时间窗**（用户 2026-10-07 指的"任务管理器那个效果"）：任务管理器固定画最近 60 s，
- * 新的在右边、旧的从左边掉出去。
- * ⚠️ 把整段捕获压进一格时，一次 20 s 的占用/释放只剩下十几个像素 —— 形状就糊成"锯齿纹理"了。 */
-const METRIC_WINDOW_CHOICES = [
-  { key: "60", label: "60 秒", seconds: 60 },
-  { key: "120", label: "2 分钟", seconds: 120 },
-  { key: "300", label: "5 分钟", seconds: 300 },
-  { key: "all", label: "全部", seconds: null },
-];
-const METRIC_WINDOW_DEFAULT = "60";
-
-/* 纵轴的**刻度**。任务管理器一眼能读，是因为**轴有绝对含义**（0–100%）：
- * 那条贴着底部的小尖刺才能读成"很闲"；换成"按数据自动缩放"，同一段数据会被拉满整格，
- * 大小就失去了参照。
- *   full = 0 … 满量程（堆类指标用固件报的**总量**；其余用整段捕获的最大值向上取整）
- *   auto = 按画出来的这一段缩放（看抖动形状方便，但轴每次重画都在变） */
-const METRIC_SCALE_CHOICES = [
-  { key: "full", label: "0–满量程" },
-  { key: "auto", label: "自动" },
-];
-const METRIC_SCALE_DEFAULT = "full";
-/* 这几个指标的"满量程"就是堆总量（它们的占用率才说得清）。 */
-const HEAP_SCALE_KEYS = ["metric.sys.heap", "metric.sys.min_heap"];
 
 /** 读回两个窗格的时间窗 / 刻度选择（认不出的 key ⇒ 默认值；旧版本没这两个字段也一样）。 */
 function loadPaneChoice(saved, choices, fallback) {
@@ -209,14 +310,6 @@ function loadPaneChoice(saved, choices, fallback) {
   return Array.from({ length: METRIC_PANE_COUNT }, (_, index) =>
     choices.some((row) => row.key === rows[index]) ? rows[index] : fallback
   );
-}
-
-function loadMetricWindows(saved) {
-  return loadPaneChoice(saved, METRIC_WINDOW_CHOICES, METRIC_WINDOW_DEFAULT);
-}
-
-function loadMetricScales(saved) {
-  return loadPaneChoice(saved, METRIC_SCALE_CHOICES, METRIC_SCALE_DEFAULT);
 }
 
 /* 开箱那一份阅读偏好：`app` 建好之前就要用（三份 store 在 `app` 的字面量求值期间就建好了）。
@@ -341,6 +434,8 @@ const app = {
   cmdHistory: loadCmdHistory(),  // 主机侧命令历史：{ 端口: [命令, …] }
   cmdCursor: null,    // 正在用 ↑/↓ 翻到哪一条（null = 还没翻）
   cmdEndingDevice: "",  // 已经套用过默认行结束符的那个设备（换设备才重新套用）
+  cmdBackspaceDevice: "",  // 已经套用过退格键声明的那个设备（同上：换设备才重新套用）
+  cmdTerminalDevice: "",  // 已经套用过终端视图声明的那个设备（换设备才重新套用）
   // 窗口内直敲（W6-4）：哪个窗口拿着键盘（"" / "raw" / "decoded"）。
   capture: "",
   // 页面加载时服务给的构建戳（）：轮询发现它变了就提示"页面是旧的"。
@@ -469,51 +564,9 @@ function receivingStore() {
  * ⚠️ “哪一**屏**”（自动验证 / 实时观察 / 离线诊断）是另一件事，由 `laneStore()` 回答。
  * ⚠️ `control` = 事件是真的、但它的正文不落任何窗（状态/消息/阶段卡由别的入口画）。
  */
-const EVENT_WINDOW_BY_KIND = Object.freeze({
-  // —— 落正文的五窗 ——
-  tool: "tool",
-  raw: "raw",
-  decoded: "decoded",
-  app_events: "events",
-  test_step: "stage",
-  test_step_refs: "stage",
-  // —— 控制类（正文不落窗） ——
-  run_started: "control",
-  run_finished: "control",
-  step: "control",
-  live_test: "control",
-  "live_test.device": "control",
-  replay: "control",
-  panic: "control",
-  assert: "control",
-  info: "control",
-  error: "control",
-  observe_state: "control",
-  request_rejected: "control",
-  // —— 服务端会发、但正文不落窗的记账类 ——
-  converge: "control",
-  "host.error": "control",
-  "autotest.chunk": "control",
-  "autotest.stage": "control",
-  "autotest.device": "control",
-  "autotest.error": "control",
-  "autotest.cancelled": "control",
-  tx: "control",
-});
 
 /* 一条事件属于哪一窗（纯函数）：`{ source, reason }`。
  * `source === null` ⇒ 未分类（不进任何窗）；`reason` 是给人看的原因。 */
-function eventToSource(event) {
-  const kind = String((event && event.kind) || "");
-  if (!kind) return { source: null, reason: "事件没有 kind，无法判断属于哪个窗口" };
-  if (Object.prototype.hasOwnProperty.call(EVENT_WINDOW_BY_KIND, kind)) {
-    return { source: EVENT_WINDOW_BY_KIND[kind], reason: "" };
-  }
-  return {
-    source: null,
-    reason: `kind=${kind} 没有映射到任何窗口（未分类：不进任何窗，也不兜底到工具输出）`,
-  };
-}
 
 /* 未分类事件：**计数 + 记原因**，每条原因只说一次（同一段积压会连着来几千条）。
  * 它不进任何窗口的正文 —— 工具输出里出现一句“未分类事件”仍然是“多出来的一行”，
@@ -793,7 +846,6 @@ const IMPORT_POLL_MAX = 300;
 
 /* 设备流是无限的，视图必须有上限；但截断必须**记账**，不然“看到的就是全部”
  * 会变成一句没人能核实的话。 */
-const MAX_LINES = 5000;
 
 /* --------------------------------------- 历史证据的区间窗口（ / L3） */
 /* 一份证据可能几百 MB，页面**不能**把整份装进来。所以历史装载改成"窗口"：
@@ -810,109 +862,26 @@ const MAX_LINES = 5000;
  * 3. **边界行只标记、不假装完整**：字节起点落在行中间时，顶上那一行标成不完整，
  *    绝不把它当成一条完整的证据行（需求 PERF-HIST-05）。
  */
-const FALLBACK_TAIL_BYTES = 2 * 1024 * 1024;
 
 /* 字节数 → 人话。证据用 1024 进制（写成 MiB 而不是 MB，免得和十进制混）。 */
-function byteText(bytes) {
-  const value = Number(bytes);
-  if (!Number.isFinite(value) || value < 0) return "—";
-  if (value < 1024) return `${Math.round(value)} B`;
-  const units = ["KiB", "MiB", "GiB", "TiB"];
-  let size = value / 1024;
-  let unit = 0;
-  while (size >= 1024 && unit < units.length - 1) {
-    size /= 1024;
-    unit += 1;
-  }
-  return `${size < 10 ? size.toFixed(1) : Math.round(size)} ${units[unit]}`;
-}
 
 /* 区间合并：**重叠或相接**都合并（连着就是同一段字节）。
  * ⚠️ 与 core 的 `large_evidence.merge_ranges()` 同一条规则：中间缺至少一个字节的两段
  * 绝不合并 —— 合并会把"这里没加载"说成"已加载"，而页面正是拿它告诉用户看的是哪一段。 */
-function mergeByteRanges(ranges) {
-  const rows = [];
-  for (const item of ranges || []) {
-    const start = Number(item && item[0]);
-    const end = Number(item && item[1]);
-    if (Number.isFinite(start) && Number.isFinite(end) && end >= start) rows.push([start, end]);
-  }
-  rows.sort((left, right) => left[0] - right[0]);
-  const merged = [];
-  for (const row of rows) {
-    const last = merged[merged.length - 1];
-    if (last && row[0] <= last[1] + 1) last[1] = Math.max(last[1], row[1]);
-    else merged.push([row[0], row[1]]);
-  }
-  return merged;
-}
 
 /* 尾部窗口：最后 `bytes` 字节（文件更小就整份）。0 字节 ⇒ null。 */
-function tailByteRange(totalBytes, bytes) {
-  const total = Number(totalBytes);
-  if (!Number.isFinite(total) || total <= 0) return null;
-  const width = Math.max(1, Math.min(Number(bytes) || 0, total));
-  return [total - width, total - 1];
-}
 
 /* 向前翻一页：已加载区间里**最靠前那一段之前**的一段。到头（已经在 0 字节）⇒ null。 */
-function previousByteRange(ranges, bytes) {
-  const merged = mergeByteRanges(ranges);
-  if (!merged.length || merged[0][0] <= 0) return null;
-  const end = merged[0][0] - 1;
-  const start = Math.max(0, end - Math.max(1, Number(bytes) || 0) + 1);
-  return [start, end];
-}
 
 /* 服务端给的契约：尾部窗口大小 + 它的**出处**。 */
-function windowContract(detail) {
-  const contract = (detail && detail.evidence_contract) || null;
-  const tail = Number(contract && contract.tail_window_bytes);
-  if (Number.isFinite(tail) && tail > 0) return { tailBytes: tail, from: "server", contract };
-  return { tailBytes: FALLBACK_TAIL_BYTES, from: "fallback", contract: null };
-}
 
 /* 从 `Content-Range` 里取文件总大小：正常形式是 `bytes a-b/total`；
  * 区间不可能满足时服务端发的是「星号 + 斜杠 + total」那一种 —— 两种都要认。
  * ⚠️ 这条注释里**不能**直接写出那两个字面字符：注释会在那里提前结束（踩过一次）。 */
-function parseContentRangeTotal(value) {
-  const match = /\/(\d+)\s*$/.exec(String(value || ""));
-  return match ? Number(match[1]) : null;
-}
 
 /* 区间窗口的**诚实标注**（纯函数，宿主回归直接核对文字）：
  * 总大小 / 已加载字节 / 省略方向 / 顶行是否不完整。
  * 一句也不许把"只加载了尾部一段"说成"完整日志"（需求 §3.3）。 */
-function windowNote(win) {
-  if (!win || !Number(win.totalBytes)) return null;
-  const merged = mergeByteRanges(win.ranges);
-  const loaded = merged.reduce((sum, row) => sum + (row[1] - row[0] + 1), 0);
-  const head = merged.length ? merged[0][0] : 0;
-  const last = merged.length ? merged[merged.length - 1][1] : 0;
-  const omittedBefore = head;
-  const omittedAfter = Math.max(0, win.totalBytes - 1 - last);
-  const whole = merged.length > 0 && omittedBefore === 0 && omittedAfter === 0;
-  const span = merged
-    .map((row) => (row[0] === row[1] ? `${row[0]}` : `${row[0]}–${row[1]}`))
-    .join(",");
-  const label = win.evidence || "这份证据";
-  const short = whole
-    ? `全部 ${byteText(win.totalBytes)}`
-    : [
-        `${byteText(loaded)}/${byteText(win.totalBytes)}`,
-        omittedBefore ? `省前 ${byteText(omittedBefore)}` : "",
-        omittedAfter ? `省后 ${byteText(omittedAfter)}` : "",
-        win.headPartial ? "顶行不完整" : "",
-      ].filter(Boolean).join(" · ");
-  const long = whole
-    ? `${label} 已全部加载（${byteText(win.totalBytes)}）`
-    : `${label} 共 ${byteText(win.totalBytes)}，当前只加载了 ${byteText(loaded)}`
-      + (omittedBefore ? `；前面还有 ${byteText(omittedBefore)} 没加载，点「向前加载」接着往上看` : "")
-      + (omittedAfter ? `；后面还有 ${byteText(omittedAfter)} 没加载` : "")
-      + (win.headPartial ? "；最上面那一行的开头在没加载的区间里，它不完整" : "")
-      + "。下载拿到的始终是完整文件。";
-  return { short, long, loaded, omittedBefore, omittedAfter, whole, ranges: merged };
-}
 
 /* 把"更早的一段"接到模型前面（纯函数：不碰 DOM，也不改传进来的数组）。
  *
@@ -923,21 +892,6 @@ function windowNote(win) {
  *
  * ⚠️ 拼接是**必须**的：相邻两段之间没有重叠，所以更早那一段的最后一个片段正好是
  * 模型第一行的开头 —— 不拼就是把同一行显示成两条，而且两条都不完整。 */
-function prependPlan(modelLines, chunkText, startByte) {
-  const lines = modelLines || [];
-  const text = String(chunkText ?? "").replace(/\r\n?/g, "\n");
-  if (!text) return { head: [], headPartial: false, stitchWith: -1, dangling: "" };
-  const pieces = text.split("\n");
-  let dangling = "";
-  if (pieces[pieces.length - 1] === "") pieces.pop();
-  else if (lines.length) dangling = pieces.pop();
-  return {
-    head: pieces,
-    headPartial: pieces.length > 0 && Number(startByte) > 0,
-    stitchWith: dangling ? 0 : -1,
-    dangling,
-  };
-}
 
 /* 决定"更早的一段"到底怎么接上去（纯函数，宿主回归直接驱动）。
  *
@@ -947,205 +901,18 @@ function prependPlan(modelLines, chunkText, startByte) {
  * 那时候再把尾部片段拼到"现在的第一行"上，就是给一行**凭空加一个它没有的开头**
  * （真机上看到的是 `[I][I][demo] line=…`）。拼不成时那个片段只能如实留着。
  */
-function olderMergePlan(modelLines, modelBaseIndex, chunkText, startByte) {
-  const plan = prependPlan(modelLines, chunkText, startByte);
-  const stitchable = plan.stitchWith === 0 && Number(modelBaseIndex) === 0;
-  const head = plan.head.slice();
-  if (plan.dangling && !stitchable) head.push(plan.dangling);
-  return {
-    head,
-    stitch: stitchable ? plan.dangling : "",
-    headPartial: plan.headPartial,
-    stitched: stitchable,
-  };
-}
 
-const stripAnsi = (text) => String(text ?? "").replace(/\u001b\[[0-9;]*[A-Za-z]/g, "");
-
-/* 行视图里的退格 = **终端语义**：吃掉前一个字符，不留任何记号。
- *
- * 设备 console 回显一次退格是 `\b \b`（`0x08 0x20 0x08`，见固件 `shell.c:473`）：
- *   `\b` 删掉上一个字符 → 写入一个空格 → 再 `\b` 删掉这个空格
- * 净效果就是"少一个字"：`trial` 连按两次退格显示成 `tri`。
- * `0x7F`(DEL) 同样按退格处理（本 SDK 的 shell 两者是同一个处理函数）。
- *
- * `base` 用来承接**跨 chunk** 的退格：续行时从已经累积的那一行往前删。
- * 只改行文本（展示层）：`raw.bin` 里的字节一字不动。 */
-function applyBackspaces(text, base = "") {
-  const chunk = String(text ?? "");
-  if (!chunk) return base;
-  if (chunk.indexOf("\b") < 0 && chunk.indexOf("\u007f") < 0) return base + chunk;
-  const out = Array.from(base);
-  for (const ch of chunk) {
-    if (ch === "\b" || ch === "\u007f") out.pop();
-    else out.push(ch);
-  }
-  return out.join("");
-}
-
-/* 兜底：模型里如果还剩下控制字节（TAB 除外），换成一个可见的圆点。
- * 退格已经在 `applyBackspaces()` 里消费掉了，这里不该再见到 0x08。
- *
- * ⚠️ 映射是**一个 UTF-16 码元换一个码元**（长度不变），所以命中区间 `ranges`、
- *    折叠比较、行内搜索下标全都仍然对得上。
- * ⚠️ 不用 Unicode "控制图形"（U+2408 ␈）：它在小字号下本身就是个小方框，
- *    和"字体缺字"的豆腐块分不出来。 */
-const CONTROL_OTHER = "\u00b7";   // ·
-
-function visibleControls(text) {
-  const src = String(text ?? "");
-  let out = "";
-  for (let index = 0; index < src.length; index += 1) {
-    const code = src.charCodeAt(index);
-    const control = (code < 0x20 && code !== 0x09) || code === 0x7f;
-    out += control ? CONTROL_OTHER : src[index];
-  }
-  return out;
-}
-
-/* 文本 → 展示行。末尾的换行是行终止符，不是“一行空内容”。 */
-function toLines(text) {
-  // 先去掉 ANSI 序列，再按终端语义吃掉退格（设备回显的 `\b \b`）。
-  const clean = applyBackspaces(stripAnsi(text));
-  if (!clean) return [];
-  const lines = clean.replace(/\r\n?/g, "\n").split("\n");
-  if (lines[lines.length - 1] === "") lines.pop();
-  return lines;
-}
-
-function createLogStore() {
-  const store = { sources: {} };
-  for (const id of SOURCE_IDS) {
-    const source = createSourceState(id);
-    /* 筛选行的开合是**阅读偏好**，而三个模式**各有一份 store** ⇒ 必须在这里（唯一的工厂）装。
-     * ⚠️ 从前只在 `buildWorkspace()` 里装 ⇒ 只有启动时那一屏吃到偏好，切到另两屏是展开的
-     *（）。开箱默认改成“收起”之后，那个不一致就看得见了：同一个页面里两屏不一样。
-     * ⚠️ 用 `BOOT_PREFS`（不是 `app.prefs`）：三份 store 是在 `app` 那个对象字面量**求值期间**
-     * 建好的，那时 `app` 还在 TDZ 里（ 的老坑）。 */
-    source.view.folded = BOOT_PREFS.folded[id] === true;
-    store.sources[id] = source;
-  }
-  return store;
-}
 
 /* 每个窗口一份完整状态：**没有**“当前源”这种全局概念，
  * 所以暂停/未读/跟随都不可能跨窗口连坐。 */
-function createSourceState(id) {
-  return {
-    id,
-    lines: [],       // 模型：这个来源收到的全部展示行（有上限）
-    baseIndex: 0,    // 已经被裁掉的行数：源行号 = baseIndex + 数组下标（裁剪后也不变）
-    /* 派生视图（工具输出）的**行身份**：与 `lines` 逐行对齐的事件号（`io_events.jsonl` 的
-     * `seq`），没有对应事件的行是 null。为什么单独一列而不是把行号当身份：这一窗的内容是
-     * 画出来的，行号与文件行号不同源（）。不是派生视图的窗（例如 run 的 tool.log、
-     * 原始串口）这一列是 null —— 它们按真行号定位，不需要也不该有事件号。 */
-    seqs: SOURCE_BY_ID[id] && SOURCE_BY_ID[id].derived ? [] : null,
-    /* 这次装载的内容是不是**派生视图**（与上面的静态声明分开：同一个窗口在三屏里
-     * 装的内容不一样 —— 回看/实时是派生视图，run 的 tool.log 不是）。 */
-    derived: SOURCE_BY_ID[id] ? SOURCE_BY_ID[id].derived === true : false,
-    /* 行号基准可与不可信、以及“这一窗根本不用行号定位”两件事要分开说（）。
-     * `derived` 的窗：`paneFrameIssue` 不再拿行号说事，而按行号给的坐标会被如实拒掉。 */
-    /* 这个基准**可信到什么程度**（）：行号列、`data-src` 与阶段定位都建立在它上面。
-     *   `exact`   = 真基准：证据装载带回了 `X-Line-Base`，或流式行事件带回了 `line_no`（已核对过）；
-     *   `assumed` = 假定 `lines[0]` 就是文件第 1 行 —— 行事件没带行号时的老行为；
-     *   `broken`  = 流里出现过缺口 ⇒ 这一窗的行号从此不再指向文件行（结论不再改）。 */
-    baseTrust: "assumed",
-    baseIssue: "",   // `broken` 时那句**人话原因**（屏幕上的拒绝理由抄它）
-    /* 这一窗的行是不是**从 SSE 接上来的**（）：证据装载/区间装载的窗不是 ——
-     * `assumed` 那条降级规则只适用于流式窗（否则"这一页曾经重放被截断"会连累
-     * 离线回看那一屏：它明明是按区间/整份装载的，行号基准随响应头回来）。 */
-    streamed: false,
-    /* L3：历史证据的**区间窗口**。非 null 时，`lines` 里装的不是整份证据，
-     * 而是 `window.ranges` 那几段字节 —— 所以统计行必须说清"看的是哪一段"。 */
-    window: null,
-    partialHead: false,   // L3：模型第 1 行的开头在没加载的区间里（不完整行，不假装完整）
-    /* 每行的**主机时刻**：键是源行号（= baseIndex + 数组下标），值是 UTC 毫秒/ISO 串。
-     * 为什么不塞进 `lines` 里：`lines` 是**纯文本**（复制、搜索、折叠、宿主回归都按字符串
-     * 对待它），往里塞对象会让那一整套逻辑悄悄换语义。
-     * 为什么用 Map 而不是第二个数组：行会被裁剪（`trimSource`），两个数组要一直对齐 ——
-     * 漏一处就会出现"时间戳串行"，而且看不出来。Map 里**没有键 = 不知道时刻**，
-     * 那种行就不显示时间（不猜、不借用上一行的时间）。 */
-    times: new Map(),
-    rendered: 0,     // 已经处理过的行数（暂停时它会落在模型后面）
-    pending: 0,      // “这个窗口里你还没看到的新行”
-    dropped: 0,      // 因上限丢弃的最旧行数
-    paused: false,   // 只冻结这一个窗口
-    followTail: true,
-    seen: new Set(), // 事件去重（SSE 重连会重发整批）
-    view: createViewState(),
-    el: null,
-    pane: null,
-    pauseBtn: null,
-    tailBtn: null,
-    pill: null,
-    pillCount: null,
-    stat: null,
-    link: null,
-    searchInput: null,
-    regexBtn: null,
-    prevBtn: null,
-    nextBtn: null,
-    hitsLabel: null,
-    errorsBtn: null,
-    // 文本排除（切片 6）：搜索行上的「排除」按钮（带已隐藏行数）+ 选项面板里的条件输入
-    excludeBtn: null,
-    excludeCount: null,
-    excludeInput: null,
-    excludeRegexBtn: null,
-    excludeHint: null,
-    menuBtn: null,
-    menu: null,
-    menuOpen: false,
-    moduleSelect: null,
-    levelButtons: [],
-    toggles: {},
-  };
-}
 
 /* “这个窗口正看着自己的尾巴” —— 只有这种情况，新行才不需要提示、才跟着滚。 */
-function isWatched(store, id) {
-  const source = store.sources[id];
-  return Boolean(source) && !source.paused && source.followTail;
-}
 
 /* 往模型里追加。`lines` 里元素可以是字符串，也可以是 `{ text, ts }`（一条一行自己的时刻）。
  * `ts` 是整个批次的时刻（一次串口读到的 N 行共享**到达那一刻**）——
  * 这不是偷懒：`io_events.jsonl` 里记的就是"这一次读到的这些字节"，同一批行本来就同时到达。
  * 两种都给时，行自己的 `ts` 优先。 */
-function appendLineText(entry) {
-  return entry !== null && typeof entry === "object" ? String(entry.text ?? "") : String(entry ?? "");
-}
 
-function appendLineTime(entry, batchTs) {
-  if (entry !== null && typeof entry === "object" && entry.ts !== undefined && entry.ts !== null) {
-    return entry.ts;
-  }
-  return batchTs;
-}
-
-function appendMany(store, id, lines, ts, eventSeq = null) {
-  const source = store.sources[id];
-  if (!source) return 0;
-  let added = 0;
-  for (const entry of lines) {
-    source.lines.push(appendLineText(entry));
-    /* 派生视图逐行记下“这一行来自哪条 io 事件”（`eventSeq`）：一条事件画出多行时只有第一行带
-     * 事件号（其余行是同一件事的续行，没有自己的事件）—— 不拿第一行的事件号冒充它们。 */
-    if (source.seqs) source.seqs.push(added === 0 ? eventSeq : null);
-    const when = appendLineTime(entry, ts);
-    // 源行号是**证据里的序号**：裁剪不会让它跳回去，时刻也就跟着它走。
-    if (when !== undefined && when !== null && when !== "") {
-      source.times.set(source.baseIndex + source.lines.length - 1, when);
-    }
-    added += 1;
-    if (!isWatched(store, id)) source.pending += 1;
-  }
-  return added;
-}
-
-function appendText(store, id, text, ts, eventSeq = null) {
-  return appendMany(store, id, toLines(text), ts, eventSeq);
-}
 
 /* 串口半行会为了低延迟分批到达：后续批次是上一条视觉行的续写，不是新行。
  * `lineNo`（可选）= 这一行在证据里的行号：接得上才接（见 `streamLineFrame`）。 */
@@ -1157,15 +924,17 @@ function continueLine(store, id, text, ts, { lineNo = null } = {}) {
   }
   const frame = streamLineFrame(source, lineNo, source.lines.length, true);
   if (frame.issue) {
-    /* ⚠️ 行号对不上 ⇒ 接上去就是给一行**凭空加一个它没有的尾巴**（屏幕上看起来像
-     *    `[I][I]…`）。这一截照实**另起一行**，并把这一窗标成"行号不可信"。 */
+    /* ⚠️ 行号对不上：**照样接在最后一行**，只把“行号不可信”这件事记下来。
+     *    以前这里“照实另起一行”—— 于是一次未成形的退格/回显就把后半段变成独立的一行，
+     *    接着每一截都判不中、每一截再各起一行，屏幕上就是一字符一行（真机实测）。
+     *    续行事件的含义是服务端给的：它是**这一行已经显示过的那截之后的尾巴**，
+     *    接在最后一行在语义上永远成立；行号只是标注，它不准就标注不准。 */
     applyStreamFrame(source, frame);
-    return feed(store, id, text, ts, { lineNo, continuation: false });
+  } else if (frame.base !== null) {
+    applyStreamFrame(source, frame);
   }
-  if (frame.base !== null) applyStreamFrame(source, frame);
   const last = source.lines.length - 1;
-  // 续行：退格从**已累积的那一行**往前删（跨 chunk 的 `\b \b` 也能正确吃掉）。
-  source.lines[last] = applyBackspaces(text, source.lines[last]);
+  source.lines[last] += String(text ?? "");
   const absolute = source.baseIndex + last;
   if (!source.times.has(absolute) && ts) source.times.set(absolute, ts);
   if (source.paused) {
@@ -1179,357 +948,55 @@ function continueLine(store, id, text, ts, { lineNo = null } = {}) {
   return 0;
 }
 
+
 /* --------------------------------------------- 派生视图：搜索、过滤、折叠 */
 /* 这一层的铁律：**只读模型**。搜索、过滤、折叠、高亮都只是“怎么显示”，
  * 不会改写 source.lines，更不会碰 runs/ 里的证据文件；源行号也不随过滤变化。
  *
  * 每个窗口一份视图状态：没有“全局搜索”，一个窗口的查询不会影响另三个。 */
-const MAX_QUERY = 200;
-const MAX_MARKS_PER_LINE = 200;
 
-function createViewState() {
-  return {
-    query: "",          // 关键字或正则
-    regex: false,       // 把 query 当正则
-    error: "",         // 非空 = 查询不生效（并给出原因）
-    /* 文本排除（切片 6，需求 §7）：只改**这一窗的显示**。
-     * `excludeOff` 就是“一键停用”：停用后条件留着，方便反复对照。
-     * 条件本身不落盘（与搜索词一样是临时的阅读状态）。 */
-    exclude: "",
-    excludeRegex: false,
-    excludeOff: false,
-    excache: null,      // 排除条件的编译缓存（搜索与排除各一个槽，互不顶掉）
-    excludeStat: null,  // 已隐藏行数的缓存（增量追加只扫新来的行）
-    level: "all",       // all | E | W | I | D
-    module: "all",      // all | 具体模块名
-    errorsOnly: false,
-    lineNumbers: false,
-    // 时间戳默认打开：现场联调第一件事就是"这行是什么时候来的"（北京时间、毫秒）。
-    timestamps: true,
-    dedupe: false,      // 连续重复行折叠成一行
-    wrap: true,
-    folded: false,      // 这一窗的搜索/筛选行收起（搜索条件仍然生效）。
-                        // ⚠️ 这里是**单窗视图对象**的初值；开箱默认由 `loadPrefs()` 定（现为收起）。
-    expanded: new Set(),// 被手动展开的折叠组（组首行号）
-    hits: [],           // 可见行上的命中（按行顺序）
-    hitCursor: -1,      // 当前命中（扁平的“第几处”）
-    visible: 0,         // 当前视图里有多少行
-    tail: null,         // 增量追加时的折叠组
-    cache: { key: "", re: null, error: "" },
-    notice: "",         // 一次性提示（重建清掉选区、复制结果等）
-  };
-}
-
-/* 设备日志的级别/模块写在行里，例如 "[I][dht] cycle …"。
- * 工具输出与裸串口没有这种标记，就如实返回 null —— 猜一个级别比不显示更糟。 */
-const LEVEL_MODULE_RE = /(?:^|\s)\[([EWIDV])\](?:\[([A-Za-z0-9_.\-]+)\])?/;
-
-function parseLine(text) {
-  const match = LEVEL_MODULE_RE.exec(String(text ?? ""));
-  if (!match) return { level: null, module: null };
-  return { level: match[1], module: match[2] || null };
-}
-
-/* “错误”= 设备标了 [E]，或者这条记录压根没被解析器认识（A17 会因为后者直接判 FAIL）。
- * 只看错误必须把两种都留下，否则“整洁的错误列表”会恰好漏掉最该看的那种。 */
-function isErrorLine(text) {
-  const value = String(text ?? "");
-  return parseLine(value).level === "E" || value.includes("record.unparsed");
-}
-
-/* 行上的时间只取证据里**真实存在**的字段（设备 uptime）。
- * 写成 `+12.345s` 的样子：它一眼能看出是**设备自报的用时**，不是墙钟 ——
- * 主机时刻（下面那套北京时间）用 `HH:MM:SS.mmm` 的样子，两者不混。 */
-const TIME_RE = /\bup_ms=(\d+)|\buptime_s=(\d+)/;
-
-function lineTime(text) {
-  const match = TIME_RE.exec(String(text ?? ""));
-  if (!match) return "";
-  if (match[1] !== undefined) return `+${(Number(match[1]) / 1000).toFixed(3)}s`;
-  return `+${match[2]}s`;
-}
-
-/* ---------------------------------------------------------------- 北京时间 */
-/* 时间戳一律按 **UTC+8** 渲染，与浏览器所在时区无关：
- * 现场是北京时间，而“页面显示的时间”和“手机上的时间”对不上会直接毁掉联调的效率。
- *
- * ⚠️ 实现上先把毫秒加 8 小时，再用 `getUTC*` 读字段 —— 这样**不看本机时区**：
- * 用 `getHours()` 的话，换一台 UTC 的机器（或 CI）就显示成另一个时间。
- *
- * 精度：服务端的 `utc_now()` 是毫秒（`…SS.mmmZ`），事件流每条都带它 ⇒ 毫秒级，
- * 满足“10 ms 以内”的要求。 */
-const BEIJING_OFFSET_MS = 8 * 3600 * 1000;
-
-function toEpochMs(value) {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  const text = String(value ?? "").trim();
-  if (!text) return null;
-  const ms = Date.parse(text);
-  return Number.isFinite(ms) ? ms : null;
-}
-
-function beijingParts(value) {
-  const ms = toEpochMs(value);
-  if (ms === null) return null;
-  const shifted = new Date(ms + BEIJING_OFFSET_MS);
-  const pad = (number, width = 2) => String(number).padStart(width, "0");
-  return {
-    date: `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())}`,
-    clock: `${pad(shifted.getUTCHours())}:${pad(shifted.getUTCMinutes())}:${pad(shifted.getUTCSeconds())}`,
-    ms: pad(shifted.getUTCMilliseconds(), 3),
-  };
-}
-
-/* 每行前缀用：`HH:MM:SS.mmm`（只有时间，够短；完整日期在元数据那一层）。 */
-function beijingClock(value) {
-  const parts = beijingParts(value);
-  return parts ? `${parts.clock}.${parts.ms}` : "";
-}
-
-/* 元数据用：`YYYY-MM-DD HH:MM:SS.mmm`。取不到就返回空串（调用方负责写“不知道”）。 */
-function beijingStamp(value) {
-  const parts = beijingParts(value);
-  return parts ? `${parts.date} ${parts.clock}.${parts.ms}` : "";
-}
-
-const escapeRegExp = (text) => String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /* 查询 → 正则。无效正则**当场**给出说明，而不是抛掉或悄悄当普通文本用：
  * 悄悄降级会让人以为“确实没有命中”。 */
-function compileQuery(view) {
-  const key = `${view.regex ? "re" : "lit"}:${view.query}`;
-  if (view.cache.key === key) return view.cache;
-  const result = { key, re: null, error: "" };
-  if (view.query) {
-    if (view.query.length > MAX_QUERY) {
-      result.error = `查询过长：${view.query.length} 字符（上限 ${MAX_QUERY}）`;
-    } else {
-      try {
-        result.re = new RegExp(view.regex ? view.query : escapeRegExp(view.query), "g");
-      } catch (error) {
-        result.error = `正则无效：${error.message}`;
-      }
-    }
-  }
-  view.cache = result;
-  return result;
-}
 
 /* 一行里的命中区间。每行设上限：一行里几千个命中只说明查询没意义，
  * 画出来只会把浏览器拖死（性能要求写在不卡死，而不是“能画出来”）。 */
-function matchRanges(re, text) {
-  if (!re) return [];
-  const ranges = [];
-  re.lastIndex = 0;
-  let match = re.exec(text);
-  while (match) {
-    if (match[0] === "") re.lastIndex += 1;
-    else {
-      ranges.push([match.index, match.index + match[0].length]);
-      if (ranges.length >= MAX_MARKS_PER_LINE) break;
-    }
-    match = re.exec(text);
-  }
-  return ranges;
-}
 
 /* 排除条件 → 正则。规则与搜索**完全一致**（无效正则当场说明，不悄悄降级）：
  * 悄悄把正则当普通文本用，会让人以为“确实没有命中”。
  * 单独一个缓存槽：搜索与排除各改各的，不能互相把对方的编译结果顶掉。 */
-function compileExclude(view) {
-  const key = `${view.excludeRegex ? "re" : "lit"}:${view.exclude}`;
-  if (view.excache && view.excache.key === key) return view.excache;
-  const result = { key, re: null, error: "" };
-  if (view.exclude) {
-    if (view.exclude.length > MAX_QUERY) {
-      result.error = `排除条件过长：${view.exclude.length} 字符（上限 ${MAX_QUERY}）`;
-    } else {
-      try {
-        result.re = new RegExp(view.excludeRegex ? view.exclude : escapeRegExp(view.exclude), "g");
-      } catch (error) {
-        result.error = `排除的正则无效：${error.message}`;
-      }
-    }
-  }
-  view.excache = result;
-  return result;
-}
 
 /* 排除是否在生效：填了条件、没有一键停用、而且条件本身是有效的。
  * ⚠️ 正则无效时**不生效**（既不是“全部隐藏”，也不是“偷偷当普通文本”）：
  * 那两种都会让人以为“确实没有匹配”，而真正的原因是一个写错的正则。 */
-function excludeActive(view) {
-  if (!view.exclude || view.excludeOff) return false;
-  return !compileExclude(view).error;
-}
 
 /* 这一行是不是被排除掉了（关键词或正则，规则与搜索一致）。 */
-function lineExcluded(view, text) {
-  const { re } = compileExclude(view);
-  if (!re) return false;
-  re.lastIndex = 0;
-  return re.test(String(text ?? ""));
-}
 
 /* 这一行为什么看不见：null = 显示；"filter" = 级别/模块/错误过滤；"exclude" = 文本排除。
  * 两种“看不见”**必须分开**：被排除的行要计数并说清楚（需求 §7），被过滤掉的行不用。 */
-function hiddenReason(view, text) {
-  if (!linePasses(view, text)) return "filter";
-  if (excludeActive(view) && lineExcluded(view, text)) return "exclude";
-  return null;
-}
 
 /* 被排除掉的行数（显示用）。它是**算出来**的，不是一个只增不减的计数器：
  * 增量追加只扫新来的行，条件变了或线被裁剪过（baseIndex 变了）才重扫。
  * 一个累加计数器在裁剪之后会永远偏高 —— 而这个数是要给人看的。 */
-function excludedCount(source) {
-  const view = source.view;
-  const active = excludeActive(view);
-  const signature = `${view.excludeRegex ? "re" : "lit"}:${view.exclude}`;
-  const cache = view.excludeStat;
-  const extend = Boolean(cache) && cache.baseIndex === source.baseIndex
-    && cache.signature === signature && cache.active === active
-    && cache.scanned <= source.lines.length;
-  let count = extend && active ? cache.count : 0;
-  let scanned = extend ? cache.scanned : 0;
-  if (active) {
-    for (let index = scanned; index < source.lines.length; index += 1) {
-      if (lineExcluded(view, source.lines[index])) count += 1;
-    }
-    scanned = source.lines.length;
-  } else {
-    count = 0;
-    scanned = 0;
-  }
-  view.excludeStat = { baseIndex: source.baseIndex, signature, active, count, scanned };
-  return count;
-}
 
-function linePasses(view, text) {
-  const value = String(text ?? "");
-  if (view.errorsOnly && !isErrorLine(value)) return false;
-  if (view.level !== "all" || view.module !== "all") {
-    const { level, module } = parseLine(value);
-    if (view.level !== "all" && level !== view.level) return false;
-    if (view.module !== "all" && module !== view.module) return false;
-  }
-  return true;
-}
 
 /* 下一个可见项 —— 增量追加与整体重建**共用这一条规则**，所以两条路径不可能走散。
  * 返回 null = 这一行被过滤掉；merged = 并进了上一条折叠组（重复内容不再画）。
  *
  * 展开状态要**沿整组传递**：只把组首标成“摊开”不够，否则组的第 2 行会重新把
  * 第 3 行并进去 —— 看起来就像“只展开了第一行”。 */
-function visibleItem(source, index, tail) {
-  const view = source.view;
-  const text = source.lines[index];
-  // 看不见的行一个节点也不建。**为什么**看不见由 `hiddenReason()` 说清楚
-  //（被排除掉的要计数、要能一键停用，需求 §7）。
-  if (hiddenReason(view, text)) return null;
-  const sameAsTail = Boolean(tail) && tail.text === text;
-  const expanded = sameAsTail ? tail.expanded : view.expanded.has(index);
-  if (view.dedupe && sameAsTail && !tail.expanded) {
-    return { index, text, ranges: [], repeats: tail.repeats + 1, merged: true };
-  }
-  const { re } = compileQuery(view);
-  return { index, text, ranges: matchRanges(re, text), repeats: 1, merged: false, expanded };
-}
 
 /* 整份派生视图（可见项清单）。复制与宿主回归都拿它当“视图应该长什么样”的参照。 */
-function viewItems(source) {
-  const items = [];
-  let tail = null;
-  for (let index = 0; index < source.lines.length; index += 1) {
-    const item = visibleItem(source, index, tail);
-    if (!item) continue;
-    if (item.merged) {
-      tail.repeats = item.repeats;
-      continue;
-    }
-    items.push(item);
-    tail = item;
-  }
-  return items;
-}
 
 /* 复制/导出用的文本 = **看得见的那些行**：没有 UI 标记，也没有隐藏行。
  * 折叠组只留代表行（重复的那些行确实没显示出来）。 */
-function viewText(source) {
-  return viewItems(source).map((item) => source.lines[item.index]).join("\n");
-}
 
-function totalHits(source) {
-  return source.view.hits.reduce((sum, hit) => sum + hit.ranges.length, 0);
-}
 
 /* 扁平的第 n 处命中 → 哪一行、这一行的第几个。 */
-function locateHit(hits, cursor) {
-  let remaining = cursor;
-  for (const hit of hits) {
-    if (remaining < hit.ranges.length) return { index: hit.index, slot: remaining };
-    remaining -= hit.ranges.length;
-  }
-  return null;
-}
 
 /* 整体装载（历史 run、切换 run、清空）：视图被权威证据替换，
  * 所以这一路不再处于“冻结”状态 —— “暂停着但显示最新”是自相矛盾的。 */
-function setSourceLines(store, id, lines, seqs = null) {
-  const source = store.sources[id];
-  if (!source) return 0;
-  const entries = Array.from(lines || []);
-  source.lines = entries.map(appendLineText);
-  /* 事件号列与 `lines` **同长**（没对应行的那一格是 null）。给了 `seqs` ⇒ 这一窗现在是
-   * 派生视图（内容是画出来的，行号不当行身份用）；没给 ⇒ 行号就是它的身份（run 的
-   * tool.log、原始串口…）。不是派生视图的窗没有这一列，不凭空造一个。 */
-  if (source.seqs) {
-    const column = Array.isArray(seqs) ? seqs : [];
-    source.seqs = entries.map((entry, index) => {
-      const value = column[index];
-      return value === undefined || value === null ? null : Number(value);
-    });
-    source.derived = Array.isArray(seqs);
-  }
-  // 整体装载：时刻也整体换掉（上一份证据的时刻绝不留到新证据上）。
-  source.times.clear();
-  entries.forEach((entry, index) => {
-    const when = appendLineTime(entry, null);
-    if (when !== undefined && when !== null && when !== "") source.times.set(index, when);
-  });
-  source.rendered = 0;   // DOM 必须整体重画
-  source.pending = 0;    // 这是权威证据，不是“你还没看到的新行”
-  source.dropped = 0;
-  // 行号基准回 0：整体装载 = 从文件开头开始的完整内容（）。
-  // 不归零的话，一个窗口装载过的证据再接整份装载时，左边那列会从上一个基准继续数。
-  source.baseIndex = 0;
-  // ⚠️ 基准的**可信度**也回默认（）：整体装载只是"这一窗现在从自己的第 1 行算"，
-  //    它**不**证明那一行就是文件第 1 行 —— 要不要升级成 `exact` 由装载/行事件那边说。
-  source.baseTrust = "assumed";
-  source.baseIssue = "";
-  source.streamed = false;   // 整体装载 = 不是从 SSE 接的（行号基准要么为 0、要么随响应头回来）
-  source.paused = false;
-  source.followTail = true;
-  source.seen.clear();
-  return source.lines.length;
-}
 
-function setSourceText(store, id, text) {
-  return setSourceLines(store, id, toLines(text));
-}
-
-function setPaused(store, id, paused) {
-  const source = store.sources[id];
-  if (source) source.paused = Boolean(paused);
-}
-
-function setFollowState(store, id, atBottom) {
-  const source = store.sources[id];
-  if (!source) return;
-  source.followTail = Boolean(atBottom);
-  // 暂停期间即使滚到底也不清零：视图停着，那些行仍然没被看过。
-  if (source.followTail && !source.paused) source.pending = 0;
-}
 
 /* 恢复某一个窗口：只清**这一个窗口**的未读。
  * 其他三个窗口里的新行是它们自己的事 —— 它们没被看过，计数就该留着。
@@ -1546,42 +1013,12 @@ function resumeSource(store, id) {
 }
 
 /* 视图落后模型多少行（暂停期间才会 > 0）。 */
-function flushPlan(store, id) {
-  const source = store.sources[id];
-  if (!source || source.rendered >= source.lines.length) return null;
-  return { from: source.rendered, to: source.lines.length };
-}
 
 /* 视图追上模型：`rendered` 是“已画进 DOM 的行数”，只有 DOM 层会推进它。
  * 暂停时它原地不动 —— 差距就是待显示的行数。 */
-function markRendered(store, id, count) {
-  const source = store.sources[id];
-  if (source) source.rendered = Math.max(0, Math.min(count, source.lines.length));
-}
 
 /* 有界缓冲：丢掉最旧的行并记账。DOM 里装的永远是模型的**前缀**，
  * 所以“丢最旧的行”= 同时删掉容器最前面的同数节点。 */
-function trimSource(store, id, maxLines = MAX_LINES) {
-  const source = store.sources[id];
-  if (!source) return 0;
-  const extra = source.lines.length - maxLines;
-  if (extra <= 0) return 0;
-  source.lines.splice(0, extra);
-  // 事件号列与 `lines` 逐行对齐 ⇒ 裁剪必须同步，否则它会把旧行的事件号配给新行。
-  if (source.seqs) source.seqs.splice(0, extra);
-  source.dropped += extra;
-  source.baseIndex += extra;   // 源行号从证据的开头算，裁剪不应该改变已经显示过的编号
-  source.rendered = Math.max(0, source.rendered - extra);
-  // 顶上那一行已经不是原来那一行了（被裁掉了）⇒ 它不再是"边界上那条不完整的行"。
-  if (source.partialHead) source.partialHead = false;
-  // 时刻表跟着裁：键是**递增插入**的，所以一遇到 >= baseIndex 就可以停
-  // （不能只增不减：长会话会把每一行的时刻都留在内存里）。
-  for (const key of source.times.keys()) {
-    if (key >= source.baseIndex) break;
-    source.times.delete(key);
-  }
-  return extra;
-}
 
 /* 结构化事件 → 一行文本。seq 与 offset 都留着：前者是事件流里的身份，
  * 后者本身就是一个“能回到 decoded.log 那一字节”的定位器。 */
@@ -1646,7 +1083,9 @@ function buildRunSources(detail, rawText) {
 }
 
 /* --------------------------------------------------------- 工作台 DOM 层 */
-/* 命中高亮用 mark 包住命中的片段：只改样式，不改文字，所以复制出来还是原始行。 */
+/* 命中高亮用 mark 包住命中的片段：只改样式，不改文字。
+ * ⚠️ `text` 必须是**要显示的那份文字**（已过 `visibleLineText`）：`ranges` 是它的下标。
+ *    带控制字符的行换不出对应下标，调用方就不高亮 —— 点位不准的高亮比没有高亮更坑。 */
 function highlighted(text, ranges) {
   const fragment = document.createDocumentFragment();
   let cursor = 0;
@@ -1660,6 +1099,16 @@ function highlighted(text, ranges) {
   }
   if (cursor < text.length) fragment.appendChild(document.createTextNode(text.slice(cursor)));
   return fragment;
+}
+
+/* 一行正文：先算出“这一行画出来是什么样”（终端语义），再决定能不能上高亮。
+ * 控制字符被消化掉之后，原来那份下标（`ranges`）就对不上了 ⇒ 这一行不高亮，
+ * 但**命中依旧存在**（计数、上/下一条、结果清单都还按它算）。 */
+function appendLineBody(node, text, ranges) {
+  const shown = visibleLineText(text);
+  if (ranges && ranges.length && shown === text) node.appendChild(highlighted(text, ranges));
+  else node.textContent = shown;
+  return shown;
 }
 
 /* 时间列的内容（纯函数，宿主回归直接核对它）：
@@ -1690,40 +1139,20 @@ function buildLineNode(source, item) {
   const time = lineTimeLabel(source, absolute, item.text);
   if (time) node.dataset.time = `${time} `;
   if (item.repeats > 1) node.dataset.repeat = String(item.repeats);
-  /* 控制字节在**渲染这一步**才变成可见图形（模型文本不动，见 `visibleControls()`）：
-   * 长度不变 ⇒ 命中区间仍然落在原来的位置上。 */
-  const shown = visibleControls(item.text);
-  if (item.ranges.length) node.appendChild(highlighted(shown, item.ranges));
-  else node.textContent = shown;
+
+  if (item.ranges.length) appendLineBody(node, item.text, item.ranges);
+  // ⚠️ 行正文按**终端语义**画（退格真的删字、回车回到行首）：设备回显的 `\x08 \x08`
+  //    照字节摆出来就是“奇怪字符”，而用户要的是“敲 trial 按一次退格就显 tria”。
+  //    模型与证据一个字都没改，字节仍然在 raw.bin 里。
+  else appendLineBody(node, item.text, null);
+
   return node;
 }
 
 /* 视图状态的记账：**两种渲染路径共用**（有 DOM 的与只推模型的宿主回归），
  * 所以“可见计数”“折叠组”“命中清单”不可能在两条路径里算出两个结果。 */
-function acceptItem(view, item, absoluteIndex) {
-  if (item.merged) {
-    view.tail.repeats = item.repeats;
-    return false;
-  }
-  view.tail = item;
-  view.visible += 1;
-  if (item.ranges.length) view.hits.push({ index: absoluteIndex, ranges: item.ranges });
-  return true;
-}
 
 /* 只推模型、不建 DOM：宿主回归用它驱动与浏览器完全相同的判定。 */
-function advanceView(store, id) {
-  const source = store.sources[id];
-  const view = source.view;
-  let appended = 0;
-  for (let index = source.rendered; index < source.lines.length; index += 1) {
-    const item = visibleItem(source, index, view.tail);
-    if (!item) continue;
-    if (acceptItem(view, item, source.baseIndex + index)) appended += 1;
-  }
-  markRendered(store, id, source.lines.length);
-  return appended;
-}
 
 /* 只追加：既有节点（连同其中的选区）一个都不碰。
  * 过滤与折叠也走这条路 —— 被过滤掉的行根本不生成节点。 */
@@ -1752,16 +1181,6 @@ function renderPending(store, id) {
 }
 
 /* 视图回到“什么都没画”的状态（重建或整体装载的第一步）。 */
-function resetView(store, id) {
-  const source = store.sources[id];
-  if (!source) return;
-  const view = source.view;
-  markRendered(store, id, 0);
-  view.visible = 0;
-  view.hits = [];
-  view.hitCursor = -1;
-  view.tail = null;
-}
 
 /* 裁剪后把视图状态也对齐：丢掉的命中不能再被“上一个/下一个”找到。
  * 可见计数按**真正删掉的节点数**减少 —— 被过滤掉的行本来就没节点，不能一条抵一个。 */
@@ -1882,28 +1301,8 @@ function settle(store, id, added) {
  *   · `issue` 非空 ⇒ 这一窗的行号**不可信**（含人话原因）；
  *   · 两者都没有 ⇒ 对得上，什么都不用改。
  * 没有行号（`lineNo` 不是正整数）时不改结论 —— 老服务/旧录音就是这一路。 */
-function streamLineFrame(source, lineNo, rowsBefore, continuation) {
-  const value = Math.floor(Number(lineNo));
-  if (!Number.isFinite(value) || value < 1) return { base: null, issue: "" };
-  const base = Number(source.baseIndex) || 0;
-  const rows = Math.max(0, Math.floor(Number(rowsBefore) || 0));
-  if (rows === 0) return { base: value - 1, issue: "" };   // 这一窗从这一行开始
-  if (continuation) {
-    // 续行只允许接在**它自己那一行**后面：那一行是文件第 `base + rows` 行。
-    if (value === base + rows) return { base: null, issue: "" };
-    // 一种是"第一行是没带行号的半行，现在接完了"：这一行自己就把基准说清了。
-    if (rows === 1 && source.baseTrust !== "exact") return { base: value - 1, issue: "" };
-    return { base: null, issue: streamGapIssue(base + rows, value) };
-  }
-  const expected = base + rows + 1;
-  if (value === expected) return { base: null, issue: "" };
-  return { base: null, issue: streamGapIssue(expected, value) };
-}
 
 /* 缺口那句话（纯函数）：说清"从哪里跳到了哪里"，不说"可能丢了几条"这种估算。 */
-function streamGapIssue(expected, actual) {
-  return `实时行有缺口（第 ${expected} 行之后直接到了第 ${actual} 行）`;
-}
 
 /* 把一条判定落到这一窗上：基准/可信度就位，缺口则记账（**只说一次原因**）。
  *
@@ -1912,23 +1311,6 @@ function streamGapIssue(expected, actual) {
  *    它们的不改结论 ≠ 核实过。真机上撞到过这条被架空 —— 老录音的窗被一路升级成 `exact`，
  *    于是"重放被截断时不拿这一窗去定位"这条护栏根本不触发（而且半行接完那条路也走不到了）。
  *    宁可不说错：没验证过的窗就停在"假定"上，截断时如实拒绝定位。 */
-function applyStreamFrame(source, frame) {
-  if (!source || !frame) return;
-  source.streamed = true;   // 走到这里 = 这一窗的行是流式接上来的（见 `paneFrameIssue`）
-  if (frame.issue) {
-    if (source.baseTrust !== "broken") {
-      source.baseTrust = "broken";
-      source.baseIssue = frame.issue;
-      // 窗头状态行会跟着写一句“行号不可信”（`statParts`）—— 不能只在点定位时才说。
-    }
-    return;
-  }
-  if (frame.base !== null && frame.base >= 0) {
-    source.baseIndex = frame.base;
-    // 这个边界被服务端的行号**验证过** ⇒ “假定第 1 行”的前提成立，可以升级。
-    if (source.baseTrust === "assumed") source.baseTrust = "exact";
-  }
-}
 
 /* 这一窗现在能不能按**文件行号**定位（纯函数：给现场，回答"不能的话为什么"）。
  *
@@ -1941,19 +1323,6 @@ function applyStreamFrame(source, frame) {
  *    （它的行身份是事件号）⇒ 重放被截断不影响它按事件号定位（那条路在
  *    `locatePaneLines` 里另算）。但**按行号**给它的坐标会被如实拒掉 —— 宁可说清楚。
  * ⚠️ 四条规则与"宁可不定位、不瞎跳"是同一条（需求 §8）：宁可明说定位不了。 */
-function paneFrameIssue(source, replayTruncated) {
-  if (!source) return "";
-  if (source.derived) return "";
-  if (source.baseTrust === "broken") {
-    return source.baseIssue || "这一窗的实时行有缺口，行号不可信";
-  }
-  // ⚠️ `streamed` 那一半不能少：证据装载/区间装载的窗**不是**从 SSE 接的，
-  //    它们的基准确来自响应头 —— 那一屏不该因为"这一页曾经重放被截断"而被降级。
-  if (source.baseTrust === "assumed" && source.streamed && replayTruncated) {
-    return "这一窗是刷新之后接上来的（积压被截断过），窗口行号不等于证据文件的行号";
-  }
-  return "";
-}
 
 /* `defer`：只进模型，**先不落 DOM**（批量写的那条路用它 —— 一批的事件攒够了
  * 再一次性 renderPending，而不是每条事件都走一遍 DOM + 四个窗口的状态行）。
@@ -1972,9 +1341,23 @@ function feed(
     // 这一窗的内容确实是画出来的（带着事件号到达）⇒ 按事件号定位就是它唯一可信的路。
     source.derived = true;
   }
-  const rowsBefore = source ? source.lines.length : 0;
+  let rowsBefore = source ? source.lines.length : 0;
   const rows = toLines(text);
   const numbered = Number.isFinite(Number(lineNo)) && Number(lineNo) >= 1;
+  if (source && numbered && !continuation && rowsBefore > 0
+    && Number(lineNo) < (Number(source.baseIndex) || 0) + rowsBefore) {
+    /* ⚠️ 行号**往回走**了：这不是“有缺口”，而是编号从头开始（新会话 / 重放从头来）。
+     *    硬接着写下去，这一窗的行号与证据就对不上，从此被判“行号不可信”（连定位一起废）。
+     *    所以照实从头跟：这一窗清空、基准落在服务端说的那一行前面，后面的行继续往下数。
+     *    屏幕上因此只留**这次编号**的内容 —— 更早的那一段在证据文件里，不在这一窗里冒充。 */
+    setSourceLines(store, id, []);
+    source.baseIndex = Math.max(0, Math.floor(Number(lineNo)) - 1);
+    source.baseTrust = "exact";
+    source.baseIssue = "";
+    source.streamed = true;
+    rebuildSource(store, id);
+    rowsBefore = 0;
+  }
   /* ⚠️ **一行就是一行**：服务端给了行号（`lineNo`）= 这一行在证据文件里**真实存在** ⇒
    * 哪怕它洗完是空串（裸 CR / 空行 —— STM32 裸机复位时真打过一个 `\r`）也必须占一行。
    * 不然这一窗的行号与文件的行号从此差 1，连续性检查会把它记成“缺口” ⇒ 那一窗
@@ -2494,9 +1877,33 @@ async function copyText(text) {
 }
 
 /* 复制的是**看得见的那些行**：过滤后的可见行，不含行号/时间戳/×N 这些界面标记，
- * 也不含被过滤掉或折叠掉的行（它们确实没显示出来）。 */
+ * 也不含被过滤掉或折叠掉的行（它们确实没显示出来）。
+ *
+ * ⚠️ 终端投影：那一窗此刻显示的是终端（行视图被它遮住），所以「复制」复制的是**终端里
+ * 看得见的那些行**（行尾空白去掉、末尾空行不带走）—— 与行流窗同一个口径：看得见什么就
+ * 复制什么，绝不悄悄复制被遮住的那一份。行号/时间戳是 CSS `::before`，不在 `textContent` 里。 */
+function terminalVisibleText() {
+  const host = $("termLines");
+  if (!host) return "";
+  return terminalCopyText(
+    [...host.querySelectorAll(".term-row")].map((row) => row.textContent || "")
+  );
+}
+
 async function copyView(id) {
   const source = app.log.sources[id];
+  if (id === "raw" && terminalOn()) {
+    const text = terminalVisibleText();
+    if (!text) {
+      paneNotice(source, "终端里还没有内容可复制");
+      return;
+    }
+    const ok = await copyText(text);
+    paneNotice(source, ok
+      ? `已复制终端 ${text.split("\n").length} 行（屏幕上那一份）`
+      : "复制失败：浏览器拒绝了剪贴板访问");
+    return;
+  }
   // 卡片窗：复制的是**当前筛出来的**那几张阶段卡的文字（与行流窗口同一个口径：
   // 可见的才复制，被收起来的不算）。
   if (SOURCE_BY_ID[id].cards) {
@@ -2806,33 +2213,9 @@ function buildMenu(store, meta) {
  * 折叠成标签只是把它变窄（内容仍在模型里），所以不会丢任何东西。 */
 
 /* 分栏状态规范化：栏数 1～4、来源去重并补齐（脏数据也不能把工作区弄空）。 */
-function normalizeSplit(split) {
-  const ids = [];
-  const raw = split && Array.isArray(split.ids) ? split.ids : [];
-  for (const id of raw) if (SOURCE_IDS.includes(id) && !ids.includes(id)) ids.push(id);
-  for (const id of SOURCE_IDS) {
-    if (ids.length >= SPLIT_MAX_N) break;
-    if (!ids.includes(id)) ids.push(id);
-  }
-  const n = Math.max(SPLIT_MIN_N, Math.min(SPLIT_MAX_N, Math.round(Number(split && split.n) || 2)));
-  // 栏位按**来源顺序**排（字典序就是屏幕上的左右顺序），所以 ids 只要是个集合。
-  const picked = SOURCE_IDS.filter((id) => ids.slice(0, n).includes(id));
-  // ⚠️ `on` 必须原样带回来：它是“现在是否处于分栏”，被 normalize 吃掉的话
-  // 点“分栏”就会变成 mode=grid（踩过：开关点了没反应）。
-  return { on: Boolean(split && split.on), n, ids: picked };
-}
 
 /* 窗口宽度权重：正数，脏数据当 1（等宽）。 */
-function normalizeWidths(widths) {
-  const out = {};
-  for (const id of SOURCE_IDS) {
-    const value = Number(widths && widths[id]);
-    out[id] = Number.isFinite(value) && value > 0 ? value : 1;
-  }
-  return out;
-}
 
-const equalWidths = () => normalizeWidths(null);
 
 /* 拖动分隔条的第一步：先看指针到底动没动。
  * ⚠️ 分两件事很重要：
@@ -2841,114 +2224,22 @@ const equalWidths = () => normalizeWidths(null);
  *   2) 不动就不算拖动 → 双击的第一下不会先挪一下（不然第二下可能已经落到别的元素上）；
  *      双击才能靠得住地触发。
  * 纯函数：宿主回归直接喂几个位移。 */
-function paneDragPlan({ startX, clientX, startLeftWidth, slop = DRAG_SLOP }) {
-  const dx = Number(clientX) - Number(startX);
-  return { moved: Number.isFinite(dx) && Math.abs(dx) >= slop, leftPx: Number(startLeftWidth) + dx };
-}
 
 /* 把指定窗口的宽度权重恢复成 1（= 均分剩余横向空间），其余窗口一点不动。
  * 双击分隔条用这个：**只均分当前展开的窗口**，收起来的标签不参与。 */
-function equalizedWidths(widths, ids) {
-  const out = normalizeWidths(widths);
-  for (const id of ids || []) if (SOURCE_IDS.includes(id)) out[id] = 1;
-  return out;
-}
 
 /* 折叠状态：布尔映射（脏数据当未折叠）。 */
-function normalizeCollapsed(collapsed) {
-  const out = {};
-  for (const id of SOURCE_IDS) out[id] = Boolean(collapsed && collapsed[id] === true);
-  return out;
-}
 
 /* 一行布局：每个窗口是“展开”还是“收成标签”。纯函数，宿主回归直接测。
  * rowMode = 宽到自己能排下四列（窄屏回到 2×2 / 单列，那时折叠与拖宽都不生效）。 */
-function paneView(layout, rowMode) {
-  const shown = {};
-  const collapsed = {};
-  for (const id of SOURCE_IDS) { shown[id] = true; collapsed[id] = false; }
-  if (!layout) return { shown, collapsed, expanded: SOURCE_IDS.slice(), rails: [] };
-  if (layout.mode === "focus" && SOURCE_IDS.includes(layout.focus)) {
-    for (const id of SOURCE_IDS) shown[id] = id === layout.focus;
-    return { shown, collapsed, expanded: [layout.focus], rails: [] };
-  }
-  if (layout.mode === "split") {
-    const chosen = normalizeSplit(layout.split).ids;
-    for (const id of SOURCE_IDS) {
-      if (rowMode) collapsed[id] = !chosen.includes(id);   // 一行：没选中的收成标签（还能点）
-      else shown[id] = chosen.includes(id);                // 窄屏：没选中的没法竖起来，直接不显示
-    }
-    return { shown, collapsed, expanded: chosen, rails: SOURCE_IDS.filter((id) => !chosen.includes(id)) };
-  }
-  // grid：四个都在，折叠是用户自己按的（但至少留一个展开）
-  if (rowMode) {
-    const map = normalizeCollapsed(layout.collapsed);
-    for (const id of SOURCE_IDS) collapsed[id] = map[id];
-    if (SOURCE_IDS.every((id) => collapsed[id])) collapsed[SOURCE_IDS[0]] = false;
-  }
-  return {
-    shown,
-    collapsed,
-    expanded: SOURCE_IDS.filter((id) => !collapsed[id]),
-    rails: SOURCE_IDS.filter((id) => collapsed[id]),
-  };
-}
 
 /* 点一个标签（把它展开）：
  * - grid：直接展开（其他窗口不动）；
  * - split：还有空位就补上；否则替换“来源顺序上最近”的那一栏（栏数不变）。 */
-function nextExpandedForRail({ mode, ids, clicked, n }) {
-  const current = SOURCE_IDS.filter((id) => (ids || []).includes(id));
-  if (!SOURCE_IDS.includes(clicked)) return current;
-  if (mode !== "split") {
-    return SOURCE_IDS.filter((id) => current.includes(id) || id === clicked);
-  }
-  const out = current.slice();
-  const want = Math.max(SPLIT_MIN_N, Math.min(SPLIT_MAX_N, Math.round(Number(n) || out.length || 2)));
-  if (out.includes(clicked)) return out;
-  if (out.length < want) out.push(clicked);
-  else {
-    const target = SOURCE_IDS.indexOf(clicked);
-    let victim = 0;
-    let best = Infinity;
-    out.forEach((id, index) => {
-      const distance = Math.abs(SOURCE_IDS.indexOf(id) - target);
-      if (distance < best) { best = distance; victim = index; }
-    });
-    out[victim] = clicked;
-  }
-  return SOURCE_IDS.filter((id) => out.includes(id));
-}
 
 /* 拖某一根分隔条：在**相邻两个窗口**之间重新分配宽度（别的窗口一点不动）。
  * 某一侧窄过 --pane-min-w（PANE_MIN_W）时不再挤它，而是判定“收成标签”。
  * 纯函数：宿主回归直接喂指针位置。 */
-function dragPaneWidths({ widths, leftId, rightId, leftPx, pairPx, minPx = PANE_MIN_W }) {
-  const out = normalizeWidths(widths);
-  if (!SOURCE_IDS.includes(leftId) || !SOURCE_IDS.includes(rightId) || leftId === rightId) {
-    return { widths: out, collapse: null };
-  }
-  if (!Number.isFinite(leftPx) || !(pairPx > 0)) return { widths: out, collapse: null };
-  if (leftPx < minPx) return { widths: out, collapse: leftId };
-  if (pairPx - leftPx < minPx) return { widths: out, collapse: rightId };
-  const total = out[leftId] + out[rightId];
-  const first = Math.max(total * 0.08, Math.min(total * 0.92, (leftPx / pairPx) * total));
-  out[leftId] = first;
-  out[rightId] = total - first;
-  return { widths: out, collapse: null };
-}
-
-function visiblePanes(layout) {
-  if (!layout) return SOURCE_IDS.slice();
-  if (layout.mode === "focus" && SOURCE_IDS.includes(layout.focus)) return [layout.focus];
-  if (layout.mode === "split") return normalizeSplit(layout.split).ids;
-  // 兜底：任何说不清的形态都回到四个窗口 —— 绝不能让工作区变成空的。
-  return SOURCE_IDS.slice();
-}
-
-function nextFocus(current, id) {
-  return current === id ? "" : id;
-}
 
 /* 这个窗口里当前的选区（不在窗口里/没有选区就返回 null）。 */
 function rangeIn(host) {
@@ -2983,19 +2274,11 @@ const WS_HEAD_MIN_SCROLL = 240;
  *    窗口头于是吸在屏幕中间、`阅读位` 把正文顶到 561px（上面空一大片）——
  *    用户报的“阅读位异常”就是这一路。所以两层保护：① 量出来的值先夹住；② 滚动时也重量一次
  *    （这个值的唯一用途就是滚动时的吸顶），错的值自己会好。 */
-function sanitizeHeadHeight(measured, innerHeight) {
-  const value = Math.max(0, Math.round(Number(measured) || 0));
-  const cap = Math.max(40, Math.round((Number(innerHeight) || 0) * 0.25));
-  return Math.min(value, cap);
-}
 
 /* 视口还没成形时（典型：在**后台标签页**里打开页面，`innerWidth`/`innerHeight` 是 0）
  * 量出来的几何值全是垃圾：那时窗口头会被折成 400 多 px（真值 101）。
  * ⚠️ 这种值一旦写进 CSS 变量就没人再重算 —— 用户看到的是一排矮得只剩 240 px 的窗口。
  * 所以：布局不像话时**不写**，等它成形（尺寸变化/滚动）再重量。 */
-function layoutIsSane(width, height) {
-  return Number(width) >= 200 && Number(height) >= 200;
-}
 
 /* 方便调用处：读的是当下的视口。 */
 function viewportIsLaidOut() {
@@ -3516,18 +2799,13 @@ function expandAllPanes(store) {
 
 /* ---------------------------------------------------------------- 阅读偏好 */
 /* 命令输入行的高度：脏数据/手改的 localStorage 都要能兜住（读不出或越界就回默认值）。 */
-function clampCmdHeight(value) {
-  const number = Number(value);
-  if (!Number.isFinite(number)) return CMD_H_DEFAULT;
-  return Math.min(CMD_H_MAX, Math.max(CMD_H_MIN, Math.round(number)));
-}
 
 /* 字号与字体是**阅读偏好**（存在浏览器本地），改的是 CSS 变量：
  * 既不重建视图，也不碰证据。常量定义在文件靠前的位置（见 PREFS_KEY 那里的说明）。 */
 function loadPrefs() {
   let saved = {};
   try {
-    const raw = globalThis.localStorage ? globalThis.localStorage.getItem(PREFS_KEY) : null;
+    const raw = globalThis.localStorage ? readPref(PREFS_KEY) : null;
     saved = JSON.parse(raw || "{}") || {};
   } catch (error) { saved = {}; }
   const size = Number(saved.fontSize);
@@ -3567,6 +2845,13 @@ function loadPrefs() {
       cmdHeight: clampCmdHeight(savedObserve.cmdHeight),
       cmdCollapsed: savedObserve.cmdCollapsed === true,
     },
+    // 退格键发 DEL(0x7F) 还是 BS(0x08)：刷新后保持用户选的那一个。
+    backspace: saved.backspace === "bs" ? "bs" : "del",
+    // 用户是否**亲手**换过退格键（没换过时要让设备声明有机会生效）。
+    backspaceSet: saved.backspaceSet === true,
+    // 原始窗口要不要显示**终端视图**：`""` = 没手选过（跟设备声明走）。
+    terminalChoice: saved.terminalChoice === "on" || saved.terminalChoice === "off"
+      ? saved.terminalChoice : "",
     // 两个指标窗格各选了哪个指标：刷新后还是自己选的那两个。
     metrics: loadMetricPanes(saved.metrics),
     // 时间窗与纵轴刻度也是阅读偏好（同一份数据，看整体还是看抖动）。
@@ -3583,7 +2868,7 @@ function tailSegment(path) {
 function savePrefs() {
   try {
     if (globalThis.localStorage) {
-      globalThis.localStorage.setItem(PREFS_KEY, JSON.stringify(app.prefs));
+      writePref(PREFS_KEY, JSON.stringify(app.prefs));
     }
   } catch (error) { /* 存不了就算了，不影响使用 */ }
 }
@@ -3661,30 +2946,8 @@ function togglePause(id) {
  *   `paneChrome` 窗口头 + 底栏 + 边框（占屏幕但不属于“正文”的那一截）
  *   `minBody`    正文的可读下限（再压下去就不是“读”了——退回降级模式）
  */
-function readingPlan({
-  wsTop, paneOffset = 0, paneChrome = 0, innerHeight, maxScroll, rows = 1,
-  minBody = READING_MIN_BODY, bottomGap = READING_BOTTOM_GAP,
-}) {
-  const limit = Math.max(0, Math.round(maxScroll));
-  const wanted = Math.round(wsTop);
-  const target = Math.max(0, Math.min(limit, wanted));
-  const topAligned = Math.abs(target - wanted) < 1;        // 顶部真的贴住了吗
-  // 滚到 target 之后，当前窗格顶边在视口里的位置：
-  const paneTop = paneOffset + (wanted - target);
-  const available = Math.round(innerHeight - paneTop - bottomGap);
-  const body = Math.round(available - paneChrome);
-  /* ⚠️ 用户实测（2026-10-17）：**多行**布局（≤1044 px 的 2×2+1、≤640 px 的单列）下，把一个窗格
-   * 的正文拉到"一屏高"，整块工作区就成了 2～3 屏 —— 一屏里永远只看得到第一行，其余各行
-   * 被压到屏幕外面（提示却还写着"已对齐"）。所以这里只认**一行**：多行一律走③诚实降级
-   * （只对齐顶部，正文高度不动，让页面照常往下滚）。 */
-  const rowCount = Math.max(1, Math.round(Number(rows) || 1));
-  const fit = rowCount === 1 && Number.isFinite(body) && body >= minBody;
-  return { target, topAligned, available, body, fit, rows: rowCount };
-}
 
 /* 正文的可读下限（与 CSS 那条 `max(240px, …)` 同一个数）与窗格底边留的那一点。 */
-const READING_MIN_BODY = 240;
-const READING_BOTTOM_GAP = 4;
 const READING_HEIGHT_VAR = "--pane-reading-h";
 
 /* 把上次“阅读位”写下的高度撤掉（回到 CSS 的预算公式）。
@@ -3737,15 +3000,6 @@ function paneChromeHeight(pane) {
 const PANE_GAP_NODES = ["sniffCards", "sniffProgress", "fullSearch", "staleBanner", "liveTestPanel"];
 
 /* 夹在中间那几行一共多高（纯函数：给一组 `{hidden, height}`）。 */
-function paneChromeGap(parts) {
-  let total = 0;
-  for (const part of parts || []) {
-    if (!part || part.hidden) continue;
-    const height = Number(part.height);
-    if (Number.isFinite(height) && height > 0) total += height;
-  }
-  return Math.round(total);
-}
 
 function paneGapParts() {
   return PANE_GAP_NODES.map((id) => {
@@ -3969,13 +3223,6 @@ function edgeNudge(el, up) {
 /* 滚轮在当前滚动位置上该不该被拦下？
  * 返回 1 = 已经到底（还在往下滚）、-1 = 已经到顶（还在往上滚）、null = 里面还能滚。
  * 故意做成纯函数：宿主回归能直接喂几个滚动位置把边界判定钉住。 */
-function wheelEdge(state, deltaY) {
-  if (!deltaY) return null;
-  const max = state.scrollHeight - state.clientHeight;
-  if (max <= 1) return deltaY > 0 ? 1 : -1;      // 根本滚不动，也算在边界上
-  if (deltaY < 0) return state.scrollTop <= 0 ? -1 : null;
-  return state.scrollTop >= max - 1 ? 1 : null;  // 容 1 px：子像素滚动位置不会差一点就穿过去
-}
 
 /* 让一个滚动容器“到边界就别把滚动链给主页面”（反倒轻轻晃一下说明到头了）。
  *
@@ -4306,65 +3553,6 @@ function buildWorkspace(store) {
   shareDomRefs(store);
 }
 
-const escapeHtml = (value) =>
-  String(value ?? "").replace(/[&<>"']/g, (c) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-  }[c]));
-
-function formatDuration(ms) {
-  if (ms === null || ms === undefined) return "—";
-  if (ms < 1000) return `${ms} ms`;
-  const seconds = ms / 1000;
-  if (seconds < 60) return `${seconds.toFixed(1)} s`;
-  const minutes = Math.floor(seconds / 60);
-  return `${minutes} m ${(seconds - minutes * 60).toFixed(0)} s`;
-}
-
-/* 字节数写成“人读得动”的紧凑形式（ / D8）：`B` / `KiB` / `MiB` / `GiB`。
- * ⚠️ 只换单位、**不重算**（数值仍是服务端数出来的那些）；1024 进位、最多一位小数 ⇒
- *    位数稳定，换单位时读数不会左右跳（D8 要的“稳定宽度”靠这个 + CSS 的等宽数字）。 */
-function byteUnits(bytes) {
-  const value = Number(bytes);
-  if (!Number.isFinite(value) || value < 0) return "—";
-  if (value < 1024) return `${Math.round(value)} B`;
-  const units = ["KiB", "MiB", "GiB", "TiB"];
-  let scaled = value / 1024;
-  let index = 0;
-  while (scaled >= 1024 && index < units.length - 1) {
-    scaled /= 1024;
-    index += 1;
-  }
-  return `${scaled.toFixed(1)} ${units[index]}`;
-}
-
-/* 持续时间的紧凑写法（ / D8）：`分:秒`、`时:分:秒`、`1天 02:03:04`。
- * ⚠️ 与 `formatDuration()` 分工不同（那个是给步骤耗时看的 `10.1 s` / `1 m 5 s`，判据钉着它）：
- *    这里要的是“一眼看出连了多久”，所以按时长自动选刻度，不写单位也能读懂。 */
-function compactDuration(ms) {
-  const total = Math.max(0, Math.round(Number(ms) || 0) / 1000);
-  const seconds = Math.floor(total % 60);
-  const minutes = Math.floor(total / 60) % 60;
-  const hours = Math.floor(total / 3600) % 24;
-  const days = Math.floor(total / 86400);
-  const two = (value) => String(value).padStart(2, "0");
-  if (days > 0) return `${days}天 ${two(hours)}:${two(minutes)}:${two(seconds)}`;
-  if (total >= 3600) return `${hours}:${two(minutes)}:${two(seconds)}`;
-  return `${minutes}:${two(seconds)}`;
-}
-
-/* 元数据里的时间一律**北京时间**（毫秒）。
- * ⚠️ 以前是把 ISO 的 `T`/`Z` 去掉直接显示 —— 那是 **UTC**，比现场时间早 8 小时，
- * 于是“设备卡上的最近活动”“run 开始时刻”全都对不上电脑上的表（真机验收提出）。
- * 认不出来的值写“—”（不知道就说不知道，不显示一个看着像时间的字符串）。 */
-function shortTime(iso) {
-  const stamp = beijingStamp(iso);
-  return stamp || "—";
-}
-
-function shortSha(sha) {
-  return sha ? String(sha).slice(0, 10) : "—";
-}
-
 /* 用户口径（2026-10-10）：顶栏那排“板 A / 板 B / STM32F103C8 …”设备芯片**整块删掉、不再使用**
  *（`renderDevices` / `DEVICE_LABEL` / `.chip` 一起走）。理由是它们与设备嗅探卡片说的是同一件事，
  * 而且“板 A / 板 B”是本机台架的名字 —— 设备事实一律以**本次嗅探的卡片**为准（口 + 身份 + 兼容性）。
@@ -4383,50 +3571,18 @@ function shortSha(sha) {
 
 /* 与 core 的 `IDENTITY_STATES` 一一对应。措辞说的是**这一次问到的结果**，
  * 不是“这块设备坏了” —— “没问到”是一类正常设备（空板/旧固件），首烧路径要从这里过。 */
-const SNIFF_IDENTITY_LABEL = {
-  confirmed: "已确认身份",
-  unknown: "没问到身份",
-  conflict: "与预期不符",
-  unqueryable: "问不了身份",
-};
 
-function sniffCardKey(card) {
-  return `${Number(card && card.num) || 0}|${String((card && card.port) || "")}`;
-}
 
 /* 本次嗅探里选中的那一张卡片（2 s 轮询会把 `app.sniff` 整块换掉，所以每次都按 key 重找）。 */
-function selectedSniffCard() {
-  const last = (app.sniff && app.sniff.last) || null;
-  const cards = last && Array.isArray(last.cards) ? last.cards : [];
-  const key = app.selectedCard ? app.selectedCard.key : "";
-  return cards.find((card) => sniffCardKey(card) === key) || null;
-}
 
 /* 服务端为这张卡片算好的**逐固件兼容性结论**（`/api/state.sniff.cards[].firmwares`）。
  * ⚠️ 它是**对象列表**（`{firmware_id, allowed, reason, first_flash, target_id, project}`），
  *    **不是** id 列表：服务端把每一份固件都列出来并给出结论与理由。
  *    页面只取 `allowed === true` 的那几份 —— 不自己比名字/协议（那是服务端的唯一判断）。 */
-function sniffCardFirmwares(card) {
-  const rows = card && Array.isArray(card.firmwares) ? card.firmwares : [];
-  // 只留 id：这个函数的用处就是"这台设备**能跑**哪几份固件"（给固件下拉框筛）。
-  return rows
-    .filter((row) => row && row.allowed === true)
-    .map((row) => String(row.firmware_id));
-}
 
 /* 这张卡片为什么不能跑：写**服务端给的理由**（不许自己编一个）。
  * 一份都不能用时，把第一条不适合的理由摆出来 —— 那是能行动的那一句
  * （“设备自报的项目是 rtthread，这份固件属于 示例项目”），“没有兼容固件”不是。 */
-function sniffCardFirmwareWhy(card) {
-  const rows = card && Array.isArray(card.firmwares) ? card.firmwares : [];
-  const ok = rows.filter((row) => row && row.allowed === true);
-  if (ok.length) {
-    const names = ok.slice(0, 2).map((row) => String(row.firmware_id));
-    return `可用固件：${names.join("、")}${ok.length > 2 ? " …" : ""}`;
-  }
-  const first = rows.find((row) => row && row.reason);
-  return first ? `不可用：${first.reason}` : "没有能用在它上面的固件";
-}
 
 function renderSniffCards() {
   const host = $("sniffCards");
@@ -4545,11 +3701,6 @@ function selectSniffCard(value) {
 }
 
 /* 这次 run 点名的设备（`{scan_seq, port}`）—— 没选就返回 null（走老路径：按目标声明的口）。 */
-function runDeviceSelection() {
-  const card = app.selectedCard;
-  if (!card) return null;
-  return { scan_seq: Number(card.scan_seq) || 0, port: String(card.port || "") };
-}
 
 /*  / D8：嗅探按钮的三态 —— 嗅探 / 正在嗅探 / 嗅探完成。
  * ⚠️ 三态**尺寸必须一样**（尺寸由 CSS 定死 min-width/height，不由文字长度决定）：
@@ -4585,52 +3736,7 @@ function setSniffButton(state) {
  *    钉住"两边算的是同一个数"。
  * ⚠️ 它只读进度快照，**不读 `last`**：上一轮的完整结果与"本轮走到哪"是两类事实。
  * ⚠️ 纯函数：喂它一个 `sniff` 块就行（模型回归与浏览器 E2E 都直接驱动它）。 */
-const SNIFF_PROGRESS_STATES = ["idle", "running", "completed", "failed"];
 
-function sniffProgressModel(sniff, busy) {
-  const block = sniff || {};
-  const row = block.progress || null;
-  const state = SNIFF_PROGRESS_STATES.includes(String(row && row.state))
-    ? String(row.state)
-    : "idle";
-  const total = Math.max(0, Number((row && row.total_ports) || 0));
-  const done = Math.min(total, Math.max(0, Number((row && row.completed_ports) || 0)));
-  const port = String((row && row.current_port) || "");
-  const percent = Math.min(100, Math.max(0, Number((row && row.percent) || 0)));
-  const reason = String((row && row.reason) || "");
-  const percentDerived = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
-  /* 点下去了、但服务端还没把那一轮摆到快照里（轮询 2 s 一拍）⇒ 先说“正在嗅探”，
-   * 否则用户点一下看不到任何反应。⚠️ 这不是自己编进度：它只在**本轮还没有数字**时说一句。 */
-  const waiting = state !== "running" && Boolean(busy);
-  /* 失败要有可操作的提示（不得永久停在“正在嗅探”，也不得默默回到“嗅探”）；
-   * 跑完但那句话里有事（例：结果没能落盘）**照样说出来** —— 不静默降级。 */
-  let text = "";
-  let kind = "";
-  if (state === "failed") {
-    text = reason ? `嗅探失败：${reason}` : "嗅探失败：这一轮没有正常收口";
-    kind = "fail";
-  } else if (state === "completed" && reason) {
-    text = `嗅探完成，但${reason}`;
-    kind = "warn";
-  } else if (state === "running") {
-    text = port ? `正在嗅探 ${port} · ${done}/${total}` : `正在嗅探 · ${done}/${total}`;
-  } else if (waiting) {
-    text = "正在嗅探…";
-  } else if (state === "completed") {
-    /* 跑完留一条**能看出「哪一次」**的记录：完成数 + 上一次完成时刻（北京时间，与时区无关）。
-     * ⚠️ 用户实测：连点两次嗅探，屏幕与上一轮逐字节相同 ⇒ 「看起来没重新启动」。 */
-    const parts = beijingParts(row && row.updated_utc);
-    text = [`嗅探完成 · ${done}/${total}`, parts ? parts.clock : ""].filter(Boolean).join(" · ");
-  }
-  /* ⚠️ 等待新快照时**不沿用上一轮的数字**（用户实测：刚跑完 100%，再点时条子仍然满着，
-   * 看着像「已经跑完了 / 没动」）。 */
-  const shownPercent = waiting ? 0 : percent;
-  const visible = state === "failed" || state === "running" || state === "completed" || waiting;
-  return {
-    state, total, done, port, percent: shownPercent, percentDerived,
-    reason, visible, text, kind, waiting,
-  };
-}
 
 /* 把模型画到那一行上。
  * ⚠️ 用 `visibility` 而**不是** `hidden`：这一行**常驻占着那一行的高度**（行高由 CSS 定死），
@@ -4656,11 +3762,6 @@ function renderSniffProgress() {
 /* 这一轮有没有“声明了但当前不存在”的口被跳过（用户口径 2026-10-10：不展示）。
  * 用服务端给的**结构化**字段（`last.skipped`）拼一句短话；完整那句话在证据与 `notes` 里。
  * ⚠️ 不靠解析 prose：那句长说明里有个括号与逗号，从里面抠端口号就是在自找麻烦。 */
-function sniffSkippedLine(last) {
-  const rows = (last && Array.isArray(last.skipped)) ? last.skipped.map(String).filter(Boolean) : [];
-  if (!rows.length) return "";
-  return `另有 ${rows.length} 个登记的口当前不存在：${rows.join("、")}`;
-}
 
 async function sniffDevices() {
   const button = $("sniffBtn");
@@ -5182,13 +4283,6 @@ function renderTestResults(tests, summary) {
  *
  * 下面三个文案函数是**纯函数**（宿主回归用 Node 直接驱动）：能力没实现的不许在文案里
  * 假装有 —— 一句"已连接"很容易被读成"已经在采证了"。 */
-const IDENTITY_TEXT = {
-  unknown: "未查询",
-  querying: "查询中",
-  ok: "已回应",
-  timeout: "无响应",
-  unsupported: "设备不支持",
-};
 
 /* ------------------------------------------------- 状态句的档位（用户口径 2026-10-10）
  * 用户提的：“平台有很多调试语句，加个按钮能选择性地展示”。
@@ -5218,23 +4312,12 @@ const THEME_ORDER = ["dark", "warm"];
  *
  * ⚠️ 2026-10-12（用户口径）：页面上那个「详情」下拉框**已删**（默认简洁）—— 所以三条定义
  * 与下面那套句子机器仍**只留一处**，但它们不再由页头控件驱动：模型回归直接喂三档。 */
-const SAY_LEVELS = [
-  { id: "brief", label: "简洁", sub: "详情里只留结论那一句" },
-  { id: "normal", label: "标准", sub: "详情给关键项" },
-  { id: "full", label: "详细", sub: "详情给全量原文：原始字段与机器元数据都摊开" },
-];
-const SAY_LEVEL_IDS = SAY_LEVELS.map((entry) => entry.id);
 /** 页面上**没有**档位控件（2026-10-12 起）：屏幕上固定用这一档。 */
-const SAY_DEFAULT = "brief";
-const SAY_RANK = { brief: 0, normal: 1, full: 2 };
 /* 一个片段要求的最低档位：结论 / 关键项 / 原始字段。 */
-const SAY_ALWAYS = 0;
-const SAY_KEY_ITEM = 1;
-const SAY_RAW = 2;
 
 function loadTheme() {
   try {
-    const stored = localStorage.getItem(THEME_KEY);
+    const stored = readPref(THEME_KEY);
     if (THEME_ORDER.includes(stored)) return stored;
   } catch (error) {
     /* 本机读不到就用默认主题 */
@@ -5247,7 +4330,7 @@ function setTheme(themeId) {
   document.documentElement.dataset.theme = next;
   document.documentElement.style.colorScheme = next === "warm" ? "light" : "dark";
   try {
-    localStorage.setItem(THEME_KEY, next);
+    writePref(THEME_KEY, next);
   } catch (error) {
     /* 保存失败时仍按当前选择渲染 */
   }
@@ -5286,37 +4369,12 @@ function sayLevelRow(level) {
 }
 
 /** 一个片段：`seg("文字")` = 结论（任何档位都显示）；`seg("文字", SAY_RAW)` = 只在详细档铺开。 */
-function seg(text, min = SAY_ALWAYS) {
-  const value = text === null || text === undefined ? "" : String(text);
-  return { text: value, min: Number(min) || 0 };
-}
 
 /* 按档位把一段段拼成一句。同时给出**没过筛的全文**与**被收起的条数**：
  * 调用方把 `full` 挂到 `title` 上 —— 档位只决定“要不要铺开”，决定不了
  * “这句话到底说了什么”（原文一个字都没改）。 */
-function say(level, segments) {
-  const rows = [];
-  for (const item of (segments || []).flat()) {
-    if (!item) continue;
-    const row = typeof item === "string" ? seg(item) : item;
-    if (!row.text) continue;
-    rows.push({ text: String(row.text), min: Number(row.min) || 0 });
-  }
-  const wanted = sayLevel(level);
-  const limit = SAY_RANK[wanted];
-  const shown = rows.filter((row) => row.min <= limit);
-  return {
-    text: shown.map((row) => row.text).join(" · "),
-    full: rows.map((row) => row.text).join(" · "),
-    hidden: rows.length - shown.length,
-    level: wanted,
-  };
-}
 
 /** 只要文字版（调用方不关心 title 时用它）。 */
-function sayText(level, segments) {
-  return say(level, segments).text;
-}
 
 /* title：被档位收起来的东西在这里交代清楚（悬停即见全量原文）。
  * `note` 是这一格本来就在 title 里说的那句话（会话号 / 证据目录…），原样保留。
@@ -5327,65 +4385,14 @@ function sayText(level, segments) {
  *    “收起了几项 + 完整原文在下面”，不再叫人去选另一档。
  * ⚠️ 档位从 `said.level` 取（不从当前偏好）：模型回归可以喂任意一档，
  *    那时 title 里说的必须是被喂的那一档。 */
-function sayTitle(said, note = "") {
-  const parts = [];
-  if (note) parts.push(note);
-  // 这一档没有收起任何东西（屏幕上那句就是全文）：不补一行重复同一句话的“完整原文”。
-  if (!said || !said.full || said.text === said.full) return parts.join("\n");
-  const folded = Number(said.hidden) || 0;
-  parts.push(folded
-    ? `收起了 ${folded} 项细节（完整原文就在下面）`
-    : `细节收起来了（完整原文就在下面）`);
-  parts.push(`完整原文：${said.full}`);
-  return parts.join("\n");
-}
 
 /** 把几句拼成一块（`text` 用当前档位，`full` 是没过筛的全文，`title` 给全量 + 收起了几项）。 */
-function sayBlock(saids) {
-  const rows = (saids || []).filter(Boolean);
-  const text = rows.map((row) => row.text).filter(Boolean).join(" · ");
-  const full = rows.map((row) => row.full).filter(Boolean).join(" · ");
-  const hidden = rows.reduce((sum, row) => sum + (Number(row.hidden) || 0), 0);
-  return { text, full, hidden, title: sayTitle({ text, full, hidden, level: sayLevel() }) };
-}
 
 /* 端口/波特率/状态/时长/RX/TX/最近一次收发 —— 全是服务端数出来的数，不在这里重算。
  * ⚠️ D8（2026-10-10）：这一行**不再是屏幕上那一行**（它太长，会把控制区撑成两行）；
  *    屏幕上显示的是 `observeStatCompact()` + `#observeCounters`，而这一行的全文改挂在
  *    `#observeStat` 的 `title` 上（悬停可看全：会话号 / 证据目录 / 最近收发 / io 事件）。
  *    它仍然是**唯一**那份实现（不另写一份“详细版”），宿主回归直接喂它。 */
-function observeStats(observe) {
-  if (!observe) return "—";
-  const parts = [];
-  const session = observe.session || null;
-  const port = session ? session.port : (observe.port || null);
-  // 没连过任何设备时不要编一个端口出来（“— @ 115200”看着像已经选中了什么）。
-  parts.push(port ? `${port} @ ${observe.baud}` : `波特率 ${observe.baud}`);
-  parts.push(`状态 ${observe.state_label || observe.state}`);
-  if (session) {
-    parts.push(`会话 ${session.session_id}`);
-    parts.push(`已连接 ${formatDuration(session.connected_ms)}`);
-    // 会话时长与“本次连接时长”分开写：重连之后这两个数不一样（需求 §3.2 里的
-    // “持续时间”说的是连接，而证据文件里那份是整次观察）。
-    if (session.uptime_ms !== undefined && session.uptime_ms !== null
-      && session.uptime_ms !== session.connected_ms) {
-      parts.push(`会话时长 ${formatDuration(session.uptime_ms)}`);
-    }
-    parts.push(`RX ${session.rx_bytes} B${session.rx_chunks ? ` / ${session.rx_chunks} 次` : ""}`);
-    parts.push(`TX ${session.tx_bytes} B`);
-    parts.push(`io 事件 ${session.io_events} 条`);
-    parts.push(`打开过 ${session.opens} 次`);
-    parts.push(`证据 ${session.evidence_dir}/`);
-    const last = session.last_rx_utc || session.last_tx_utc;
-    parts.push(`最近收发 ${last ? shortTime(last) : "—"}`);
-  } else if (observe.last) {
-    parts.push(`上次会话 ${observe.last.session_id || "?"}`);
-    parts.push(`RX ${observe.last.rx_bytes} B / TX ${observe.last.tx_bytes} B`);
-    if (observe.last.evidence_dir) parts.push(`证据 ${observe.last.evidence_dir}/`);
-  }
-  if (observe.rx_error) parts.push(`读取出错 ${observe.rx_error}`);
-  return parts.join(" · ");
-}
 
 /* 控制区那一行**紧凑**状态（ / D8）：波特率 · 已连接 `M:SS` · 会话时长 · io 事件数。
  * 端口与状态在左边的 `#observeState` 上（“已连接 · COM<n>”），收发计数在 `#observeCounters` 上
@@ -5412,33 +4419,11 @@ function observeStatCompact(observe) {
 
 /* 实时计数那一格：`TX 348 B | RX 12.6 KiB`（D8）。
  * ⚠️ 显示的是**换算过的单位**，而服务端的原始字节点数进 title（两个都要看得见）。 */
-function observeCounters(observe) {
-  const session = (observe && observe.session) || null;
-  if (!session) {
-    return { tx: "TX —", rx: "RX —", title: "还没连过设备：没有计数" };
-  }
-  const rx = Number(session.rx_bytes) || 0;
-  const tx = Number(session.tx_bytes) || 0;
-  return {
-    tx: `TX ${byteUnits(tx)}`,
-    rx: `RX ${byteUnits(rx)}`,
-    title: `本次会话：TX ${tx} B · RX ${rx} B`
-      + (session.rx_chunks ? `（RX 分 ${session.rx_chunks} 次到达）` : ""),
-  };
-}
 
 /*  / D8：换设备之后**不得沿用上一台设备的说法**。
  * 实时观察的身份/能力/计数说的都是**正握着串口的那一台**；用户刚在卡片里选了另一台时，
  * 界面必须把这件事说出来（否则那些字会被读成“我刚选的这台已经连上了”）。
  * 连着的那一台与选中的那一台一致 ⇒ 不说（正常情况不必赘言）。 */
-function observeSelectionNote(observe, selectedPort = (app.selectedCard && app.selectedCard.port) || null) {
-  const connected = (observe && observe.device && observe.device.port) || null;
-  const selected = selectedPort || null;
-  if (!connected) return "";
-  if (!selected) return `下面这些说的是${connected}（当前没在卡片里选设备）`;
-  if (selected === connected) return "";
-  return `连的是 ${connected}（不是你刚选的 ${selected}）：要换设备先断开`;
-}
 
 /* 身份：**设备自报**与**主机匹配**必须分开说（需求 §6.2）。
  * 没回应的字段写"未提供"，绝不为了好看编一个值。
@@ -5447,54 +4432,6 @@ function observeSelectionNote(observe, selectedPort = (app.selectedCard && app.s
  *   - 结论（“身份：已回应” / “拒绝解码，不猜” / “实时解码 N 行”）在任何档都显示；
  *   - 设备自报的字段属于“关键项”（标准及以上）——那是这一路最直接的证据；
  *   - `schema` / `protocols` 与字典的 ELF 指纹属于**机器对机器**的字段，只在详细档铺开。 */
-const SAY_SELF_METADATA_FIELDS = ["schema", "protocols"];
-
-function observeIdentitySay(observe, level) {
-  if (!observe) return say(level, []);
-  const identity = observe.identity || { state: "unknown", fields: {} };
-  const state = IDENTITY_TEXT[identity.state] || identity.state || "未知";
-  const rows = Object.entries(identity.fields || {})
-    .filter(([, value]) => value !== null && value !== undefined && value !== "");
-  const show = (pairs) => pairs
-    .map(([key, value]) => `${key}=${typeof value === "object" ? JSON.stringify(value) : value}`);
-  const mine = show(rows.filter(([key]) => !SAY_SELF_METADATA_FIELDS.includes(key)));
-  const meta = show(rows.filter(([key]) => SAY_SELF_METADATA_FIELDS.includes(key)));
-  const parts = [seg(`身份：${state}`)];
-  if (!rows.length) parts.push(seg("设备没有自报字段"));
-  if (mine.length) parts.push(seg(`设备自报 ${mine.join(" ")}`, SAY_KEY_ITEM));
-  if (meta.length) parts.push(seg(`握手元数据 ${meta.join(" ")}`, SAY_RAW));
-  const archive = identity.archive || null;
-  if (archive && archive.path) {
-    const hash = (archive.elf_sha256 || "").slice(0, 12);
-    // 命中的是哪份字典（名字/来源与条数）是结论；那串 ELF 指纹是核对用的原始字段。
-    parts.push(seg(
-      `主机匹配 字典 ${archive.origin || archive.path}（${archive.entries} 条）`,
-      SAY_KEY_ITEM));
-    if (hash) parts.push(seg(`字典指纹 ELF ${hash}`, SAY_RAW));
-  } else if (identity.build_id32 !== null && identity.build_id32 !== undefined) {
-    // 有 build id 但没命中：这是一个**结论**，不是"还没做"。
-    // ⚠️ 简洁档也要留住“拒绝解码”这四个字（那是结论）；具体是哪个号只在标准及以上铺开。
-    const hex = `0x${Number(identity.build_id32).toString(16).padStart(8, "0")}`;
-    parts.push(seg(sayLevel(level) === "brief"
-      ? "主机匹配 没有对应的字典（拒绝解码，不猜）"
-      : `主机匹配 没有 build ${hex} 对应的字典（拒绝解码，不猜）`));
-  } else if (identity.source !== "none") {
-    // ⚠️ 不能把这一种写成"没有对应字典"：我们连**可查的号**都没有，
-    // 那是两件不同的事实（一个说查过了没命中，一个说没得可查）。
-    parts.push(seg("主机匹配 设备没有报告 build id，没有可查的目标"));
-  }
-  const decode = observe.decode || {};
-  if (decode.ready) parts.push(seg(`实时解码 ${decode.lines} 行`));
-  // ⚠️ 服务端没给原因时不能自己编一条：只说“未解码”（简洁档连这一句也收短）。
-  else if (decode.reason) {
-    parts.push(seg(sayLevel(level) === "brief" ? "未解码" : `未解码：${decode.reason}`));
-  }
-  return say(level, parts);
-}
-
-function observeIdentityLine(observe, level) {
-  return observeIdentitySay(observe, level).text;
-}
 
 /* 身份**结论**（屏幕上那几枚 chip 的文字）—— 用户口径 2026-10-11 验收 P1：
  * 「主界面仅保留身份结论，例如“身份已确认 / 字典不匹配”；完整原因和字典清单移入悬停或详情入口」。
@@ -5507,74 +4444,13 @@ function observeIdentityLine(observe, level) {
  *   ② **主机**能不能拿这个 build 找到字典（命中 / 不匹配 / 连可查的号都没有）；
  *   ③ 这一刻在不在解码。
  * ⚠️ ②是“主机匹配”的结论，不是设备的能力：写“设备不支持字典”会把责任安错人。 */
-function identitySummary(observe) {
-  const identity = (observe && observe.identity) || {};
-  const archive = identity.archive || null;
-  const hasBuild = identity.build_id32 !== null && identity.build_id32 !== undefined;
-  let label = "身份未查询";
-  let kind = "";
-  if (identity.state === "ok") {
-    label = "身份已确认";
-    kind = "ok";
-  } else if (identity.state === "querying") {
-    label = "身份查询中";
-  } else if (identity.state === "timeout") {
-    label = "身份无响应";
-    kind = "fail";
-  } else if (identity.state === "unsupported") {
-    label = "设备不支持身份查询";
-    kind = "warn";
-  }
-  let dictLabel = "";
-  let dictKind = "";
-  if (identity.state === "ok") {
-    if (archive) {
-      dictLabel = "字典已命中";
-      dictKind = "ok";
-    } else if (hasBuild) {
-      dictLabel = "字典不匹配";
-      dictKind = "fail";
-    } else {
-      dictLabel = "没有可查的 build id";
-      dictKind = "warn";
-    }
-  }
-  const decode = (observe && observe.decode) || {};
-  let decodeLabel = "";
-  let decodeKind = "";
-  if (decode.ready) {
-    decodeLabel = `解码 ${decode.lines} 行`;
-    decodeKind = "ok";
-  } else if (decode.reason) {
-    // “未解码”是结论；**为什么**（含手上有哪些字典）在详情与悬停里。
-    decodeLabel = "未解码";
-    decodeKind = "warn";
-  }
-  return { label, kind, dictLabel, dictKind, decodeLabel, decodeKind };
-}
 
 /* 「详情」里那一整段（也是 `#identChip` 悬停里那一份）：自报字段 + 主机匹配 + 能力提示。
  * 档位只管**这里**铺开多少（屏幕上的 chip 永远只有结论）。返回 `sayBlock()` 的形状：
  * `text` = 当前档位下展开的那一段，`title` = 全量原文 + “这一档收起了几项”。 */
-function identityDetailSay(observe, level) {
-  return sayBlock([
-    observeIdentitySay(observe, level),
-    observeLimitsSay(observe, level),
-  ]);
-}
 
 /* 悬停里那一份：**永远**给全量原文（结论 chip 很小，悬停是它的详情入口之一；
  * 另一个是「详情」按钮 —— 两个入口给的是**同一句话**，逐字一致）。 */
-function identityHoverTitle(detail) {
-  if (!detail || !detail.full) return "";
-  const parts = [];
-  if (detail.text !== detail.full) {
-    // 页面上没有档位控件（2026-10-12）：只说“屏幕上那句是简化过的、全文就在下面”。
-    parts.push("屏幕上那句是简化过的（完整原文就在下面）");
-  }
-  parts.push(`完整原文：${detail.full}`);
-  return parts.join("\n");
-}
 
 /* 「详情」那一行：**只有用户点了才进 DOM**（不点就一点都不占高度 —— P1 说的
  * “控制区高度膨胀”就死在这一行 hidden 上）。 */
@@ -5639,68 +4515,14 @@ function assemblyForFirmware(firmwareId) {
  * 平台要声明 decode=supported、项目要有 token_domain、装配处要交进字典库与解码器，
  * 最后还要**精确命中字典**（知道设备是哪个 build：`INFO JSON` / `@PWINFO` 或明文横幅）。
  * 这里只转述服务端说的原因（+当前能不能触发），不自己编一套说法。 */
-function decodeWhyText(observe, level) {
-  if (!observe) return "";
-  const decode = observe.decode || {};
-  if (decode.ready) return "";   // 正在解码：这行本来就该消失
-  // 简洁档（用户口径 2026-10-10）：只留“空的 + 服务端给的原因”，那些“你可以怎么做”
-  // 的引导语属于读过一次就知道的东西，不必每时每刻占着屏。
-  const brief = sayLevel(level) === "brief";
-  // ⚠️ 服务端没给原因时**不能自己编一条**：`|| "没有匹配到字典"` 是猜的 ——
-  //    会话一空闲/断开，服务端就把原因清空（`observe.py` 里那位），于是这句凭空
-  //    断定了“没命中字典”（实测：空闲态 `reason=""`，页面却这么说）。空就只说空着。
-  const reason = decode.reason || "";
-  /* ：**先问“这一屏看的对象”要不要解码，再谈“为什么没内容”**。
-   * ⚠️ 实测（2026-10-08）：自动验证屏上写着“主机没有 build 0x93dafbcb 对应的字典” —— 那是
-   *    **实时观察**那次会话的设备，末尾还跟着“（先连接设备）”，而这一屏根本没有这个动作
-   *    ⇒ 不是措辞问题，是把别的对象的原因贴在了这一屏上。
-   * 修法：非实时观察屏**只说自己这一屏的事**；拿不到自己那份原因就不说，不借用别人的。 */
-  if (app.mode !== "live") {
-    if (screenDecodeCapability(observe) === false) {
-      // 需求 §2 点名的措词就是“当前固件未启用 Token Log”；
-      // ⚠️ 用户口径 2026-10-12：屏幕上只说「不适用」，这句完整的话与服务端给的原因进悬停。
-      return decodeNotApplicable(`当前固件未启用 Token Log`, reason, brief);
-    }
-    return "";
-  }
-  const caps = observe.capabilities || {};
-  /* 用户口径（2026-10-13）：身份未识别 ⇒ 这一条会话按**原始串口模式**工作，屏幕上说
-   * 「不适用」（服务端给的那句完整话在悬停里）。
-   * ⚠️ 只说在**还没在解码**的时候：万一连上之后身份查询回来了、字典也精确命中，
-   *    解码会自己跑起来 —— 那时 `decode.ready` 为真，上面那一行早把这句说明收掉了。 */
-  if (observe.transparent && !decode.ready) {
-    return decodeNotApplicable(
-      String(observe.transparent_reason || "身份未识别"), reason, brief);
-  }
-  if (!caps.decode) {
-    return decodeNotApplicable("这一路不做解码", reason, brief);
-  }
-  // 能力上支持解码、但字典还没到位：屏幕上只说「未就绪」（原因在悬停里）。
-  const ready = "解码：未就绪";
-  if (brief) return ready;
-  return `${ready}${reason ? `：${reason}` : ""}`
-    + (observe.state === "connected"
-      ? "（连接后会再查一次身份；命中字典之后才开始逐行解码）"
-      : "（先连接设备）");
-}
 
 /* 屏幕上的两个**状态词**（用户口径 2026-10-12：“将长篇前置条件压缩为「未就绪」或「不适用」；
  * 详细原因进入详情或后台证据”）。
  * ⚠️ 「不适用」与「未就绪」不能混：前者是**这条路本来就不做**，后者是**还没到位** ——
  *    混了就会把“不做”读成“等等就好”（这是  那一族错的老毛病）。 */
-const DECODE_NOT_APPLICABLE = "解码：不适用";
-function decodeNotApplicable(why, reason, brief) {
-  if (brief) return DECODE_NOT_APPLICABLE;
-  return `${DECODE_NOT_APPLICABLE}（${why}）${reason ? `：${reason}` : ""}`;
-}
 
 /* 解码窗底那一句的**两个版本**：屏幕上按当前档位，title 里给全量。
  * ⚠️ 两个版本走**同一个实现**（只是档位不同），不另写一份“详细版”文案。 */
-function decodeWhySay(observe, level) {
-  const text = decodeWhyText(observe, level);
-  const full = decodeWhyText(observe, "full");
-  return { text, full, level: sayLevel(level), hidden: text && full && text !== full ? 1 : 0 };
-}
 
 /* ：**当前这一屏看的固件**有没有解码能力（判据只有服务端的能力声明一条）。
  *
@@ -5727,11 +4549,6 @@ function currentRunFirmware() {
  *    （字典到位、正在解码）。页面**不自己推断**有没有字典。
  * ⚠️ 只在**翻转**时动手（`app.decodeRailFor` 记住上次那个布尔）：同一个状态下每轮轮询
  *    都施加的话，用户手动展开的窗会被反复收回去。 */
-function decodeReadyToShow(observe) {
-  if (!observe) return false;
-  return (observe.capabilities || {}).decode === true
-    && (observe.decode || {}).ready === true;
-}
 
 function applyDecodeRailDefault(observe) {
   const ready = decodeReadyToShow(observe);
@@ -5761,36 +4578,7 @@ function renderDecodeWhy(observe) {
 }
 
 /* 这一步还**没有**的能力，直接由服务端的能力声明派生（不是这里硬编码的承诺）。 */
-function observeLimitsSay(observe, level) {
-  if (!observe) return say(level, []);
-  const caps = observe.capabilities || {};
-  // 每一条都是“结论（任何档都在）+ 为什么/在你手上看到的样子（标准及以上）”。
-  const notes = [];
-  if (!caps.evidence) {
-    notes.push(seg("本切片只统计收发字节"));
-    notes.push(seg("尚未写成会话证据（raw.bin / io_events.jsonl 在下一步）", SAY_KEY_ITEM));
-  }
-  // ⚠️ 这句话过时了（实时解码早就实现了）：`decode=false` 现在**只有**一种含义 ——
-  //    这一路按能力声明就不做解码（ 的关闭 Token Log 构型）。说成"尚未实现"
-  //    是拿旧的进度当真话讲，与"不猜不编"冲突。
-  if (!caps.decode) {
-    notes.push(seg("这一路没有解码能力"));
-    notes.push(seg("会话里只有原始字节与事件记录", SAY_KEY_ITEM));
-  }
-  if (!caps.send) {
-    notes.push(seg("命令框与终端直输尚未实现"));
-    notes.push(seg("现在只收不发", SAY_KEY_ITEM));
-  }
-  if (!caps.identity) {
-    notes.push(seg("身份握手尚未实现"));
-    notes.push(seg("不会主动去问设备型号", SAY_KEY_ITEM));
-  }
-  return say(level, notes);
-}
 
-function observeLimits(observe, level) {
-  return observeLimitsSay(observe, level).text;
-}
 
 /* 当前（或最近一次）会话：下载链接与窗口内容都靠它。
  * 会话结束后回退到 `last`：刚采到的证据不应该因为点了“断开”就下载不了。 */
@@ -5804,12 +4592,6 @@ function evidenceSession(observe) {
 /* 会话里四个窗口各自对应哪个文件（tool / decoded 不是会话文件，见注释）。
  * ⚠️ 会话目录里没有 `tool.log`（主机侧说明不落盘），`decoded.log` 要等实时解码；
  * 所以这两个窗口指向最能解释自己的那一份，而不是留一个点不动的链接。 */
-const SESSION_FILE_BY_SOURCE = {
-  tool: "manifest.json",
-  raw: "raw.bin",
-  events: "app_events.jsonl",
-  decoded: "decoded.log",
-};
 
 /* 会话证据的下载目标（纯函数）。
  *
@@ -5822,36 +4604,6 @@ const SESSION_FILE_BY_SOURCE = {
  *  - `decoded.log` 不存在 ⇒ 不给下载，标题里说清原因（字典没命中 / 还没查身份）；
  *  - `app_events.jsonl` 不存在 ⇒ 「结构化事件」窗口改指 `io_events.jsonl`（那一定存在）。
  */
-function sessionEvidenceLink(sourceId, observe, session) {
-  const decode = (observe || {}).decode || {};
-  const current = (observe || {}).session || null;
-  const live = Boolean(current && session && current.session_id === session.session_id);
-  // 服务端没给原因时只能说**事实**（这次会话没有解码）：猜“没有匹配到字典”
-  // 会在空闲/断开时变成一句误诊 —— 原因由服务端清空的那一刻，页面没资格补一个。
-  const reason = decode.reason || "这次会话没有解码";
-  const decodedLines = live
-    ? (decode.ready ? 1 : 0) || (session && session.decoded_lines) || 0
-    : (session && session.decoded_lines) || 0;
-  const eventCount = live
-    ? (decode.ready ? 1 : 0) || (session && session.app_events) || 0
-    : (session && session.app_events) || 0;
-  if (sourceId === "decoded" && !decodedLines) {
-    return { file: "", title: `本次会话没有 decoded.log：${live ? reason : "这次会话没有解码"}` };
-  }
-  if (sourceId === "events" && !eventCount) {
-    return {
-      file: "io_events.jsonl",
-      title: `本次会话没有解码，就没有 app_events.jsonl：这里下载 io 时间线（${live ? reason : "这次会话没有解码"}）`,
-    };
-  }
-  const file = SESSION_FILE_BY_SOURCE[sourceId] || "";
-  return {
-    file,
-    title: file
-      ? `下载本会话的 ${file}（原始证据：不受视图截断、暂停或去重影响）`
-      : "本次会话还没有这个文件",
-  };
-}
 
 /* 实时观察开始：四个窗口清空成“这一次会话”的内容。
  * ⚠️ 必须清空：否则窗口里会留着上一次 run 的历史行，而新来的行是这次会话的 ——
@@ -5886,46 +4638,6 @@ function startLiveWindows() {
  * 但它**不是**“设备此刻跑的那一份” —— 观察组合、解码能力与受控用例目录都只能按
  * 真命中的那一份装配（ 就是拿错了这一份）。
  */
-function observeCombination(card, targets) {
-  const rows = Array.isArray(targets) ? targets : [];
-  if (!card) {
-    return {
-      state: "", firmware_id: "", rows: [], available: false, usable: false, note: "",
-      blocked: "还没选设备：先选一个通信口（没嗅探过就点一次「嗅探」）",
-    };
-  }
-  const match = card.match || null;
-  if (!match || !match.state) {
-    return {
-      state: "", firmware_id: "", rows: [], available: false, usable: false, note: "",
-      blocked: "还没拿到这台设备的身份结论：再点一次「嗅探」",
-    };
-  }
-  const firmwareId = String(match.firmware_id || "");
-  const row = rows.find((item) => String(item.firmware_id) === firmwareId) || null;
-  const usable = Boolean(match.usable);
-  const available = usable && Boolean(row);
-  return {
-    state: String(match.state),
-    firmware_id: available ? firmwareId : "",
-    rows: available ? [row] : [],
-    available,
-    // `usable` = 服务端的匹配结论本身（“这个身份能不能定到一份固件”）。
-    // ⚠️ 自动验证那一屏靠它判断“能不能替你决定烧哪一份”（身份未知 + 多份候选 ⇒ 不替使用者挑）。
-    usable,
-    /* 唯一命中就什么都不说（用户口径 2026-10-12：这一项不显示、也不留句子）。
-     * ⚠️ 用户口径（2026-10-13）：**身份未知 / 零匹配 / 多匹配不再拦连接** ⇒ 这里也不再
-     *    摆“为什么连不了”的理由 —— 服务端那句原文里带着「多匹配 / 首次烧录声明」这类
-     *    **平台内部术语**，而屏幕上要说的事已经有自己的说法（卡片写「没问到身份」，
-     *    连上之后状态行说「身份未识别，已进入原始串口模式」）。原句仍在 API 里
-     *    （`card.match.reason`），自动验证要用的也是它。
-     * 唯一还留在屏幕上的情况是“身份匹配到了、本机却没有这一路的观察会话” —— 那是本机
-     * 台架缺登记，跟身份没关系，得说出来。 */
-    note: !usable || available
-      ? ""
-      : `服务端按这次实测身份匹配到 ${firmwareId}，而本机没有登记这一路的观察会话`,
-  };
-}
 
 /* 实时观察的“选哪一份固件”（W5）：一个 firmware 一条链 —— 换了它，设备登记、字典、
  * 解码器、身份规则与能力表一起换（服务端按 firmware 分派会话）。
@@ -5996,7 +4708,6 @@ function renderObserveTargets(observe) {
  *
  * ⚠️ 一个事实都没删：服务端那句 `observe.detail`（含“打开时未写 dtr/rts，设备没有被复位”、
  * 断开时的会话小结）现在挂在状态行的悬停上（`#observeState.title`，见 `renderObserve`）。 */
-const OBSERVE_TROUBLE_STATES = ["open_failed", "port_missing", "owned_elsewhere"];
 
 /**
  * 「身份未识别，已进入原始串口模式」（用户口径 2026-10-13）。
@@ -6006,23 +4717,6 @@ const OBSERVE_TROUBLE_STATES = ["open_failed", "port_missing", "owned_elsewhere"
  * ⚠️ 它说的是**眼前这件事**（连上了、按原始串口工作），不是“故障”，所以走 warn。
  * ⚠️ 位置只此一处：受控用例那一格屏幕上只说「不适用」（完整那句在它的悬停里）。
  */
-function observeNotice(observe) {
-  if (!observe) return { text: "", kind: "" };
-  const state = String(observe.state || "");
-  if (state === "connected" && observe.transparent) {
-    return {
-      text: String(observe.transparent_reason || ""),
-      kind: "warn",
-    };
-  }
-  if (!OBSERVE_TROUBLE_STATES.includes(state)) return { text: "", kind: "" };
-  const label = observe.state_label || state;
-  const detail = String(observe.detail || "").trim();
-  return {
-    text: detail ? `实时观察：${label} —— ${detail}` : `实时观察：${label}`,
-    kind: "warn",
-  };
-}
 
 /* 写出那一句：**每次状态变化都写**（包括空串）—— 连接/断开都把上一轮留下的
  * “打开失败…”收掉，否则屏幕上会挂着一条已经不成立的话。 */
@@ -6041,16 +4735,6 @@ function liveTestRows() {
   return block && Array.isArray(block.cases) ? block.cases : [];
 }
 
-function liveTestCaseMeta(row) {
-  const bits = [];
-  if (Number(row.expected_duration_s) > 0) bits.push(`约 ${Number(row.expected_duration_s)} s`);
-  if (row.destructive) bits.push("破坏性：要服务端逐次确认");
-  /* 用户口径（2026-10-13）：用例不可用时屏幕上只有一句人话「当前设备不支持此用例」——
-   * 它由**服务端**给（`screen_reason`，能力类的原因统一收成那一句）；具体卡在哪条能力要求
-   * （某个 `cap.`/`device.` 键）留在 API / 证据里，**页面一个都不认识**、也不许出现在这里。 */
-  if (!row.selectable) bits.push(row.screen_reason || row.reason || "现在不能选");
-  return bits.join(" · ");
-}
 
 /* 这一批跑到哪了（纯函数：模型回归直接喂它）。
  *
@@ -6059,32 +4743,8 @@ function liveTestCaseMeta(row) {
  * 而“结果”已经在每张阶段卡上（PASS/FAIL + 耗时），那句总结挂到悬停里（`full`）。
  * ⚠️ 所以 `text` 是“屏幕上那一句”，`full` 是“完整那一句”（含收口总结）——
  * 调用方不能拿 `full` 当屏幕文案（那正是用户要去掉的那一类句子）。 */
-function liveTestStatusSay(snapshot) {
-  if (!snapshot || !snapshot.batch) return { text: "", full: "" };
-  const batch = snapshot.batch;
-  const rows = Array.isArray(batch.executions) ? batch.executions : [];
-  const running = rows.find((row) => row.status === "RUNNING");
-  if (String(batch.status) === "RUNNING" && running) {
-    const stage = (running.steps || []).find((step) => step.status === "running");
-    const where = stage ? ` · ${stage.label}（${(Number(stage.duration_ms) / 1000).toFixed(1)} s）` : "";
-    const text = `跑着：${running.case_id}${where}`;
-    return { text, full: text };
-  }
-  const counts = (batch.summary && batch.summary.counts) || {};
-  const said = Object.entries(counts).map(([key, value]) => `${key} ${value}`).join(" / ");
-  const tail = [];
-  if (said) tail.push(said);
-  if (batch.reason) tail.push(batch.reason);
-  return {
-    text: "",
-    full: `已收口：${batch.result || batch.status}${tail.length ? `（${tail.join(" · ")}）` : ""}`,
-  };
-}
 
 /** 完整那一句（给悬停与证据口径用；**不再上屏幕**）。 */
-function liveTestStatusText(snapshot) {
-  return liveTestStatusSay(snapshot).full;
-}
 
 function renderLiveTests() {
   const list = $("liveTestCases");
@@ -6320,6 +4980,8 @@ function renderObserve(observe) {
   renderObserveTargets(observe);
   renderLiveTests();
   applyLineEndingDefault(observe);
+  applyBackspaceDefault(observe);
+  applyTerminalProjection(observe);
   // 捕获状态跟“连没连上”有关：没连着就不把键盘给窗口（没设备可发字节）。
   // 平台不识别固件能力，所以这里不判断“支持不支持终端”。
   if (!captureConnected()) releaseCapture();
@@ -6369,165 +5031,24 @@ async function observeAction(path, body) {
  */
 
 // 派生产物（字典精确命中才存在）：缺它们不等于“会话不完整”。
-const DERIVED_ARTIFACTS = ["decoded.log", "app_events.jsonl"];
 
 /* 会话的计数口径（**纯函数**）：manifest 里的 `totals` 是**会话结束时**才写的，
  * 所以“正在写”的那一次它是空的 —— 那时候退回到文件大小（现成的、不用读内容）。
  * 两种来源必须说得出区别：它们不是同一个数，也不该被说成一个数。 */
-function sessionRowCounts(row) {
-  const totals = (row && row.totals) || {};
-  const sizes = (row && row.counts) || {};
-  const hasTotals = totals.rx_bytes !== undefined && totals.rx_bytes !== null;
-  const value = (fromTotals, fromFiles) => (fromTotals !== undefined && fromTotals !== null
-    ? fromTotals
-    : (fromFiles === undefined ? null : fromFiles));
-  return {
-    fromTotals: hasTotals,
-    rx: value(totals.rx_bytes, sizes.raw_bytes),
-    rxChunks: hasTotals ? (totals.rx_chunks ?? null) : null,
-    tx: hasTotals ? (totals.tx_bytes ?? 0) : null,
-    decodedLines: hasTotals ? (totals.decoded_lines ?? 0) : null,
-  };
-}
 
 /* 清单里的一行（纯函数：宿主回归直接驱动文案）。
  * ⚠️ 导入来的会话必须一眼就看出来：“别人给的包”与“自己在现场采的”不能长得一样。 */
-function sessionOptionLabel(row) {
-  const counts = sessionRowCounts(row);
-  const parts = [row.session_id + (row.origin === "import" ? "（导入）" : "")];
-  if (row.port) parts.push(row.port);
-  if (counts.rx !== null) {
-    parts.push(`RX ${counts.rx} B${counts.fromTotals ? "" : "（文件）"}`);
-  }
-  if (counts.tx) parts.push(`TX ${counts.tx} B`);
-  if (counts.decodedLines === null) parts.push("还没结束");
-  else parts.push(counts.decodedLines ? `解码 ${counts.decodedLines} 行` : "没有解码");
-  if (row.live) parts.push("进行中");
-  else if (!row.complete) parts.push("没有结束记录");
-  return parts.join(" · ");
-}
 
 /* 导入会话的核对结果（纯函数）：**核对过**与**没得核对**是两件事。 */
-function importNote(row) {
-  const record = row && row.import;
-  if (!record) return "";
-  const parts = [
-    `${record.imported_utc ? shortTime(record.imported_utc) : "时间未记录"} 从 `
-      + `${record.imported_from || "未知文件"} 导入`,
-  ];
-  if (record.verified) parts.push(`包内声明的 sha256 逐份核对通过（${(record.checks || []).length} 份）`);
-  else parts.push("包里没有可核对的 sha256：只能确认它是个结构合法的包");
-  if ((record.warnings || []).length) parts.push(`注意：${(record.warnings || []).join("；")}`);
-  return parts.join(" · ");
-}
 
 /* 还没装载时面板上的长说明。**缺什么就说缺什么**：不写"加载中"。 */
-function sessionRowText(row) {
-  if (!row) return "还没有选择会话";
-  const counts = sessionRowCounts(row);
-  const missing = row.missing || [];
-  const required = missing.filter((name) => !DERIVED_ARTIFACTS.includes(name));
-  const derived = missing.filter((name) => DERIVED_ARTIFACTS.includes(name));
-  const parts = [`会话 ${row.session_id}`];
-  if (row.broken) return `${parts[0]}：${row.broken}`;
-  if (row.origin === "import") {
-    // 导入的：先把“它是别人给的”放在最前面，再说内容。
-    const note = importNote(row);
-    parts.push(`**导入的包**${note ? `（${note}）` : ""}`);
-  }
-  if (row.port) parts.push(`${row.port}${row.baud ? ` @ ${row.baud}` : ""}`);
-  if (counts.rx !== null) {
-    parts.push(`RX ${counts.rx} B${counts.rxChunks ? ` / ${counts.rxChunks} 次` : ""}${counts.fromTotals ? "" : "（按文件大小算，会话还没结束）"}`);
-  }
-  if (counts.tx) parts.push(`TX ${counts.tx} B`);
-  if (required.length) parts.push(`⚠ 缺少 ${required.join("、")}：这次会话不完整`);
-  else if (derived.length) parts.push(`没有 ${derived.join("、")}（这次会话没有解码）`);
-  if (row.live) parts.push("正在写（回看会拿到当下的快照）");
-  else if (row.complete) parts.push(`结束 ${shortTime(row.closed_utc)}`);
-  else parts.push("没有结束记录：这次会话没有正常收尾，但已经落盘的字节仍然可回看");
-  return parts.join(" · ");
-}
 
 /* 屏幕上那一行（短）：只回答“**哪个会话 / 多少 / 有没有解码 / 结束得干不干净**”。
  * ⚠️ 完整那一行（`sessionRowText()`：含导入来源与逐条解释）挂在悬停上 ——
  * 这就是用户口径 2026-10-11 要的那种分法：**屏幕给决定，悬停给来龙去脉**。 */
-function sessionRowLine(row) {
-  if (!row) return "还没有选择会话";
-  if (row.broken) return `会话 ${row.session_id}：${row.broken}`;
-  const counts = sessionRowCounts(row);
-  const missing = (row.missing || []).filter((name) => !DERIVED_ARTIFACTS.includes(name));
-  const derived = (row.missing || []).filter((name) => DERIVED_ARTIFACTS.includes(name));
-  const parts = [`会话 ${row.session_id}`];
-  if (row.origin === "import") parts.push("**导入的包**");
-  if (counts.rx !== null) {
-    // “按文件大小算”是**这个数的性质**（清单里没有写侧的总数）：不能收了它，否则
-    // 会被读成精确值。
-    parts.push(`RX ${counts.rx} B${counts.fromTotals ? "" : "（按文件大小算）"}`);
-  }
-  if (counts.tx) parts.push(`TX ${counts.tx} B`);
-  if (missing.length) parts.push(`⚠ 缺少 ${missing.join("、")}`);
-  else if (derived.length) parts.push("没有解码");
-  if (row.live) parts.push("正在写");
-  else if (row.complete) parts.push(`结束 ${shortTime(row.closed_utc)}`);
-  else parts.push("没有结束记录");
-  return parts.join(" · ");
-}
 
 /* 已经装载时屏幕上那一行（短）：同上，只留“哪个会话 / 多少 / 有没有解码 / 身份 / 结束”。 */
-function sessionReviewLine(review) {
-  if (!review) return "还没有装载任何会话";
-  const counts = review.counts || {};
-  const manifest = review.manifest || {};
-  const identity = manifest.identity || {};
-  const parts = [`会话 ${review.session_id}`];
-  if (review.origin === "import") parts.push("**导入的包**");
-  parts.push(`RX ${counts.raw_bytes || 0} B`);
-  if (counts.tx_events) parts.push(`TX ${counts.tx_events} 条`);
-  parts.push(counts.decoded_lines || counts.app_events
-    ? `解码 ${counts.decoded_lines || 0} 行`
-    : "没有解码");
-  parts.push(`身份 ${IDENTITY_TEXT[identity.state] || identity.state || "未查询"}`);
-  parts.push(manifest.closed_utc ? `结束 ${shortTime(manifest.closed_utc)}` : "没有结束记录");
-  return parts.join(" · ");
-}
 
-function sessionReviewText(review) {
-  if (!review) return "还没有装载任何会话";
-  const counts = review.counts || {};
-  const manifest = review.manifest || {};
-  const totals = review.manifest_totals || {};
-  const identity = manifest.identity || {};
-  const parts = [
-    `会话 ${review.session_id}`,
-    `RX ${counts.raw_bytes || 0} B（${counts.raw_lines || 0} 行）`,
-    `TX ${counts.tx_events || 0} 条`,
-    `io 事件 ${counts.io_events || 0} 条`,
-  ];
-  if (review.origin === "import") {
-    // 屏幕上一句**结论**（这是导入的包）；来源（什么时候、从哪个 zip、核对了几份哈希）
-    // 是“当时怎么来的” ⇒ 后者归悬停（`#sessionStat.title`，用户口径 2026-10-11）。
-    parts.unshift("**导入的包**");
-  }
-  if (counts.decoded_lines || counts.app_events) {
-    parts.push(`解码 ${counts.decoded_lines || 0} 行 · 结构化事件 ${counts.app_events || 0} 条`);
-  } else {
-    parts.push("没有 decoded.log（这次会话没有解码）");
-  }
-  parts.push(
-    `身份 ${IDENTITY_TEXT[identity.state] || identity.state || "未查询"}`
-    + (identity.source && identity.source !== "none" ? `（${identity.source}）` : "")
-  );
-  if (manifest.closed_utc) {
-    parts.push(`结束 ${shortTime(manifest.closed_utc)} · ${manifest.end_reason || "未记录原因"}`);
-  } else {
-    parts.push("没有结束记录");
-  }
-  // 写侧记的数（manifest.totals）与读侧数出来的数对不上时**说出来**，不挑一个信。
-  if (totals.rx_bytes !== undefined && totals.rx_bytes !== null && totals.rx_bytes !== counts.raw_bytes) {
-    parts.push(`⚠ manifest 记的 RX ${totals.rx_bytes} B 与文件里数出来的 ${counts.raw_bytes} B 不一致`);
-  }
-  return parts.join(" · ");
-}
 
 /* 会话内容的装载（四窗内容 = 那一次会话的证据，与 run 的历史装载同一条路径）。
  * ⚠️ 会话的「工具输出」是**派生视图**：内容是 `io_events.jsonl` 重画出来的（RX 索引不画），
@@ -6568,23 +5089,8 @@ function bundleHref(session) {
 
 /* 按钮上写清"导的是谁的包"：只写「导出诊断包」时，看的人分不清它指的是不是屏幕上这一份。
  * 文案在  收口时定为 `导出诊断包 · <会话号>`（RUNTIME_MODES §9.4）。 */
-function bundleLabel(target) {
-  const id = target && target.sessionId;
-  return id ? `导出诊断包 · ${id}` : "导出诊断包";
-}
 
 /* 一句话说清这个包**是什么范围**，也顺带说清它**不含什么**。 */
-function bundleScopeNote(target, viewingRun) {
-  const rows = [];
-  if (target && target.session_id) {
-    rows.push(`⚠️ 这是**会话** ${target.session_id} 的整包（不是某一次 run 的）`);
-  }
-  rows.push("它不含某一次 run 自己的报告与证据文件");
-  if (viewingRun) {
-    rows.push(`现在打开的是 run ${viewingRun}，这个按钮给的仍然是会话包`);
-  }
-  return rows.join("；");
-}
 
 /* 诊断包指向（ 收口 / RUNTIME_MODES §9.4）：**只在离线诊断**里，指这一屏正在说的
  * 那个会话（已装载的那一份优先 —— 它与四个窗口显示的内容必然一致；其次才是下拉框选中的）。
@@ -6699,10 +5205,6 @@ function renderOffline() {
  * 一个 9 月的包夹在一堆 10 月的会话里就会被截掉）。真浏览器上撞到过：
  * 四个窗口明明是导入的那次会话，面板却说"还没有选择会话"。
  */
-function offlineSelectedId(review, pickerValue) {
-  if (review && review.session_id) return String(review.session_id);
-  return String(pickerValue || "");
-}
 
 /* 读一次会话清单。**只读目录**：不打开串口、不碰设备。失败时**不动**已有清单
  *（把清单清空会让人以为“会话都不见了”）。
@@ -6775,25 +5277,6 @@ function importBundle() {
  *
  * ⚠️ “用户取消了”与“服务端拒了”是两件事：前者是**用户意图的完成**（warn，并且
  * 要说清半包已删），后者才是 fail。取消**不是**错误。 */
-function importFailureText(error) {
-  const code = error && error.code ? String(error.code) : "";
-  // 两种“取消”都要认：服务端把结论写成了 409 `import_cancelled`，或者上传是被本地中断的。
-  const cancelled = code === "import_cancelled" || Boolean(error && error.cancelled);
-  if (cancelled) {
-    return {
-      text: "这次导入已取消（没收完的临时包已删掉）",
-      kind: "warn",
-      cancelled: true,
-      code: code || "import_cancelled",
-    };
-  }
-  return {
-    text: `导入被拒：${error && error.message ? error.message : error}`,
-    kind: "fail",
-    cancelled: false,
-    code: code,
-  };
-}
 
 /* 把一个 `File` 按块发给服务端，并**边传边报**。
  *
@@ -6937,59 +5420,12 @@ function importTaskId(hex) {
  * 三种情况才让服务端接手。
  *
  * `percent`：**总量未知就是 null**（不许画一个假的百分比）。 */
-function importProgressModel(state) {
-  const sent = Math.max(0, Number(state && state.sent) || 0);
-  const size = Number(state && state.size) || 0;
-  const task = (state && state.task) || null;
-  const known = size > 0;
-  const handedOver = Boolean(state && state.uploaded);
-  const serverish = Boolean(task)
-    && (handedOver || task.stage !== "upload" || task.state !== "running");
-  if (serverish) {
-    const share = task.percent === null || task.percent === undefined
-      ? null : Number(task.percent);
-    return {
-      percent: Number.isFinite(share) ? share : null,
-      text: importStageText(task),
-      canCancel: task.state === "running",
-      finished: task.state !== "running",
-      from: "server",
-    };
-  }
-  return {
-    percent: known ? Math.min(1, sent / size) : null,
-    text: known
-      ? `正在上传 ${byteText(sent)} / ${byteText(size)}`
-      : `正在上传 ${byteText(sent)}（大小未知）`,
-    canCancel: true,
-    finished: false,
-    from: "browser",
-  };
-}
 
 /* 纯函数：服务端任务自述 → 一句人话（阶段名 + 结果）。
  * ⚠️ 用户口径 2026-10-12：“上传、校验、解压、发布四段”这类内部流程不常驻 —— 屏幕上只留
  *    阶段名、进度与结果（成员计数也不上屏）。 */
-function importStageText(task) {
-  if (!task) return "";
-  const label = task.stage_label || task.stage || "";
-  const parts = [label];
-  if (task.state === "done" && task.result && task.result.session_id) {
-    parts.push(`已导入 ${task.result.session_id}`);
-  }
-  if (task.state === "failed" && task.error) parts.push(`失败：${task.error_why || task.error}`);
-  if (task.state === "cancelled") parts.push("已取消");
-  return parts.filter(Boolean).join(" · ");
-}
 
 /* 纯函数：导入成功那句总结（含“有没有核对过 sha256”这件事）。 */
-function importResultText(imported) {
-  const row = imported || {};
-  const check = row.verified
-    ? `已逐份核对（${(row.checks || []).length} 份）`
-    : "包里没有核对信息，只确认了结构合法";
-  return `已导入 ${row.session_id}（原包里的会话号 ${row.origin_session_id}；${check}）`;
-}
 
 /* 选好文件之前那颗按钮没意义；选好之后要说清“要传的是什么、多大”。
  *
@@ -7102,10 +5538,6 @@ function applySessionDetail(detail) {
  * - 实时观察：只认观察会话自己发的（`origin === "live"`）—— 普通串口观察不伪造阶段；
  * - 离线诊断：回放不走 SSE（直接按事件流喂 `applyTestStep`），这里不参与。
  */
-function stageEventMode(event) {
-  const origin = String((event && event.origin) || "run");
-  return origin === "live" ? "live" : "auto";
-}
 
 function applyMode() {
   const mode = app.mode;
@@ -7166,7 +5598,7 @@ function applyMode() {
 function setMode(mode) {
   app.mode = MODE_IDS.includes(mode) ? mode : "auto";
   try {
-    localStorage.setItem(MODE_KEY, app.mode);
+    writePref(MODE_KEY, app.mode);
   } catch (error) {
     /* 本机存不下也不影响使用 */
   }
@@ -7187,70 +5619,21 @@ function setMode(mode) {
 
 function saveCmdHistory() {
   try {
-    localStorage.setItem(CMD_HISTORY_KEY, JSON.stringify(app.cmdHistory));
+    writePref(CMD_HISTORY_KEY, JSON.stringify(app.cmdHistory));
   } catch (error) {
     /* 存不下也不影响本次使用 */
   }
 }
 
 /* 一次发送要带的字段（纯函数：宿主回归直接驱动）。 */
-function cmdRequest(mode, text, lineEnding) {
-  return {
-    mode: mode === "hex" ? "hex" : "text",
-    text: String(text ?? ""),
-    line_ending: lineEnding || "crlf",
-  };
-}
 
-function utf8Length(text) {
-  let bytes = 0;
-  for (const char of String(text ?? "")) {
-    const code = char.codePointAt(0);
-    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
-  }
-  return bytes;
-}
 
 /* 十六进制本地预检：与服务端同一套规则（服务端仍是权威）。
  * ⚠️ 只说"行不行 + 为什么"：绝不修正、绝不部分发送。 */
-function parseHexText(text) {
-  const raw = String(text ?? "").trim();
-  if (!raw) return { ok: false, error: "十六进制输入不能为空" };
-  const cleaned = raw.replace(/0[xX]/g, "").replace(/[\s,;:]+/g, "");
-  if (!cleaned) return { ok: false, error: "十六进制输入不能为空" };
-  const bad = [...new Set(cleaned.split("").filter((char) => !/[0-9a-fA-F]/.test(char)))];
-  if (bad.length) return { ok: false, error: `不是合法的十六进制字符：${bad.join(" ")}` };
-  if (cleaned.length % 2) {
-    return { ok: false, error: `十六进制必须是偶数个字符（现在 ${cleaned.length} 个）` };
-  }
-  const hex = (cleaned.toUpperCase().match(/../g) || []).join(" ");
-  return { ok: true, hex, bytes: cleaned.length / 2, error: "" };
-}
 
 /* 输入框下面的提示：HEX 模式给出字节预览或错误；文本模式只说会发多少字节。 */
-function cmdHint(mode, text, lineEnding) {
-  const body = String(text ?? "");
-  if (!body.trim()) return { text: "", kind: "" };
-  if (mode === "hex") {
-    const parsed = parseHexText(body);
-    if (!parsed.ok) return { text: parsed.error, kind: "fail" };
-    return { text: `${parsed.bytes} 字节 · ${parsed.hex}`, kind: "ok" };
-  }
-  const ending = { cr: 1, lf: 1, crlf: 2 }[lineEnding] || 1;
-  const endingName = { cr: "CR", lf: "LF", crlf: "CRLF" }[lineEnding] || "CRLF";
-  return { text: `${utf8Length(body) + ending} 字节（正文 + ${endingName}）`, kind: "" };
-}
 
 /* ↑/↓ 翻历史：`cursor=null` 表示"还没翻"，再往下翻回到空白（与 shell 一致）。 */
-function historyStep(history, cursor, direction) {
-  const items = Array.isArray(history) ? history : [];
-  if (!items.length) return { cursor: null, text: null };
-  const base = cursor === null || cursor === undefined ? items.length : cursor;
-  const next = base + direction;
-  if (next < 0) return { cursor: 0, text: items[0] };
-  if (next >= items.length) return { cursor: null, text: "" };
-  return { cursor: next, text: items[next] };
-}
 
 function commandPort() {
   const observe = app.observe || {};
@@ -7278,6 +5661,13 @@ function currentLineEnding() {
   return $("observeLineEnding") ? $("observeLineEnding").value : "crlf";
 }
 
+/* 退格键发哪个字节：`del` = 0x7F（现代终端），`bs` = 0x08（嵌入式 shell 常见）。
+ * ⚠️ 发错的那个既不删字符、设备还会回显一个方块 —— 所以这一项要**能当场切**。
+ * 设备声明过就用声明的；用户在页面上换过就记住他的选择。 */
+function currentBackspace() {
+  return $("observeBackspace") ? $("observeBackspace").value : "del";
+}
+
 function refreshCmdHint() {
   const hint = $("observeCmdHint");
   if (!hint) return;
@@ -7289,6 +5679,20 @@ function refreshCmdHint() {
 
 /* 设备/项目配置里的默认行结束符（需求 §8）：只在**换设备**时套用，
  * 不动用户当前的选择（他可能刚手动改成 LF）。 */
+function applyBackspaceDefault(observe) {
+  const select = $("observeBackspace");
+  if (!select || !observe || !observe.terminal) return;
+  const target = observe.device || observe.target;
+  const key = target ? target.key : "";
+  if (!key || app.cmdBackspaceDevice === key) return;
+  app.cmdBackspaceDevice = key;
+  // 顺序：**用户手选过的**（`backspaceSet`）> 设备声明 > 默认 DEL。
+  // ⚠️ 不能只看 `app.prefs.backspace` 有没有值 —— 解码时它总有个默认值，
+  //    那样设备声明的 BS 永远轮不到（用户第一次连上仍会看到方块）。
+  const picked = app.prefs && app.prefs.backspaceSet ? app.prefs.backspace : "";
+  select.value = picked || observe.terminal.backspace || "del";
+}
+
 function applyLineEndingDefault(observe) {
   const select = $("observeLineEnding");
   if (!select || !observe || !observe.commands) return;
@@ -7302,7 +5706,28 @@ function applyLineEndingDefault(observe) {
 async function consoleSend() {
   const mode = currentCmdMode();
   const text = $("observeCmdInput") ? $("observeCmdInput").value : "";
-  if (!text.trim()) return;
+  if (!text.trim()) {
+    // 空回车 = **只把行结束符发下去**（与在窗口里直接敲回车同一个效果）。
+    // 以前这里直接 `return`：用户按了回车，屏幕上什么都不会发生，也没有一句说明。
+    if (!captureConnected()) {
+      showMessage("没有连接设备：先选定设备并连接，再发字节", "warn", "observe");
+      refreshCmdHint();
+      return;
+    }
+    try {
+      const payload = await postJson("/api/observe/keys", {
+        keys: [{ key: "Enter", ctrl: false, alt: false, shift: false, meta: false }],
+        backspace: currentBackspace(),
+      });
+      if (payload.observe) renderObserve(payload.observe);
+      const sent = payload.sent || {};
+      showMessage(`已发送 ${sent.length} B：${sent.display}`, "pass", "observe");
+    } catch (error) {
+      showMessage(`发送失败：${error.message}`, "fail", "observe");
+    }
+    refreshCmdHint();
+    return;
+  }
   if (mode === "hex") {
     const parsed = parseHexText(text);
     if (!parsed.ok) {
@@ -7380,61 +5805,20 @@ function wireConsoleInput() {
  *
  * 你发出去的字节在「工具输出」窗口各占一行（TX），**不进 raw.bin**：那里只有设备说的话。 */
 
-const TERMINAL_QUEUE_MAX = 200;   // 防呆上限：打字再快也不会把队列堆到天上去
-const CAPTURE_PANES = ["raw", "decoded"];   // 哪两个窗口可以直接敲键
-const CAPTURE_CLICK_SLOP = 4;     // 按下→松开的位移超过它就算"拖选"，不捕获键盘
-
-/* 一次按键 → 描述（纯函数）。 */
-function keyDescriptor(event) {
-  return {
-    key: String((event && event.key) || ""),
-    ctrl: Boolean(event && event.ctrlKey),
-    alt: Boolean(event && event.altKey),
-    shift: Boolean(event && event.shiftKey),
-    meta: Boolean(event && event.metaKey),
-  };
-}
 
 /* 现在这一批该不该发：只有“没有在飞的请求”且“队列里有东西”时才发。
  * ⚠️ 少写一个 `!inFlight` 就会出现两个请求同时在飞 —— 那正是乱序的来源。 */
-function shouldFlushTerminal(state) {
-  return Boolean(state) && !state.inFlight && state.queue.length > 0;
-}
 
-function enqueueTerminalKey(state, descriptor) {
-  state.queue.push(descriptor);
-  if (state.queue.length > TERMINAL_QUEUE_MAX) {
-    const dropped = state.queue.length - TERMINAL_QUEUE_MAX;
-    state.queue.splice(0, dropped);
-    state.dropped += dropped;
-  }
-  return state;
-}
 
 /* 取走整批（一批 = 一次 write = 一个 tx 事件）。 */
-function takeTerminalBatch(state) {
-  const batch = state.queue.splice(0, state.queue.length);
-  state.batches += batch.length ? 1 : 0;
-  return batch;
-}
 
 /* 一次鼠标操作该不该让这个窗口拿到键盘（纯函数：宿主回归直接核对它）。
  *
  * “点空白处”与“拖选”必须分得开：拿这个区别来决定要不要把键盘交给设备，
  * 否则想复制一段日志的人会发现自己的拖拽变成了往设备敲键。 */
-function captureClickDecision(input) {
-  const moved = Number(input && input.movedPx) || 0;
-  if (!(input && input.connected)) return { capture: false, why: "没在观察：没有设备可以收字节" };
-  if (input && input.hasSelection) return { capture: false, why: "这是选区：那一下是要选字" };
-  if (moved > CAPTURE_CLICK_SLOP) return { capture: false, why: "这是拖选，不是点空白" };
-  return { capture: true, why: "" };
-}
 
 /* 捕获中的那一小条状态（纯函数）。它说的是“**此刻**键盘在往设备发”，
  * 不是“这个窗口支持终端” —— 平台不识别固件能力，也就不作任何支持性承诺。 */
-function captureStateText(id) {
-  return id ? `⌨ 键盘在发字节给设备（${id === "raw" ? "原始串口" : "解码日志"}）· Esc 放开` : "";
-}
 
 function terminalState() {
   if (!app.terminal) {
@@ -7444,16 +5828,8 @@ function terminalState() {
 }
 
 /* 一次真实发送的读法：字节是证据，按键名是说明书。 */
-function terminalSentText(sent) {
-  const parts = [`已发送 ${sent.length} B`, sent.display, sent.bytes_hex];
-  if (sent.keys && sent.keys.length) parts.push(`按键 ${sent.keys.join(" ")}`);
-  return parts.join(" · ");
-}
 
 /* 现在哪个窗口拿着键盘（一次只允许一个；不是两个直敲窗口的号就是空）。 */
-function capturingId() {
-  return CAPTURE_PANES.includes(app.capture) ? app.capture : "";
-}
 
 function captureConnected() {
   return (app.observe || {}).state === "connected";
@@ -7470,7 +5846,11 @@ function renderCapture() {
     if (pane) pane.dataset.capture = on ? "1" : "0";
     if (body) body.dataset.capture = on ? "1" : "0";
     if (chip) {
-      chip.textContent = on ? captureStateText(paneId) : "";
+      // 窗口头只留一个绿色实心圆点（CSS 画），含义放进 title 与 aria-label。
+  chip.textContent = "";
+  chip.title = on
+    ? "点这个圆点放开键盘：放开之后页面快捷键恢复，按键不再发给设备"
+    : captureStateText(paneId);
       chip.title = "点这里放开键盘（也可以按 Esc）：放开之后页面快捷键恢复，按键不再发给设备";
     }
   }
@@ -7480,8 +5860,13 @@ function renderCapture() {
 function setCapture(id) {
   if (!CAPTURE_PANES.includes(id)) return "";
   app.capture = id;
+  // 终端视图下 `lines-raw` 是隐藏的（点不到、也 focus 不了）：焦点落到终端正文上，
+  // 否则按键没有落点 —— “在原始串口里输入”就只能发生在行视图，退格那种控制字符
+  // 永远显示不出来。
   const body = $(`lines-${id}`);
-  if (body && body.focus) body.focus({ preventScroll: true });
+  const term = id === "raw" ? $("termLines") : null;
+  const target = body && body.offsetParent !== null ? body : (term || body);
+  if (target && target.focus) target.focus({ preventScroll: true });
   renderCapture();
   return id;
 }
@@ -7494,10 +5879,12 @@ function releaseCapture() {
 
 /* 这个事件该不该被拿到键盘的那个窗口接管（全局快捷键让位用；纯函数，正文可注入以便宿主回归）。 */
 function paneCaptureOwns(event, captureId, body = $(`lines-${captureId}`)) {
-  if (!captureId || !event || !body) return false;
+  if (!captureId || !event) return false;
   const target = event.target;
   if (!target) return false;
-  return target === body || Boolean(body.contains(target));
+  // 终端视图下正文是 `#termLines`：它也得算“这个窗口拿着键盘”。
+  const hosts = [body, captureId === "raw" ? $("termLines") : null].filter(Boolean);
+  return hosts.some((host) => target === host || Boolean(host.contains(target)));
 }
 
 /* 这次按键值不值得发出去（修饰键自己不发，由服务端给的名单决定）。 */
@@ -7535,7 +5922,7 @@ async function flushTerminal() {
   const batch = takeTerminalBatch(state);
   state.inFlight = true;
   try {
-    const payload = await postJson("/api/observe/keys", { keys: batch });
+    const payload = await postJson("/api/observe/keys", { keys: batch, backspace: currentBackspace() });
     if (payload.observe) renderObserve(payload.observe);
     const sent = payload.sent || {};
     state.bytes += sent.length || 0;
@@ -7567,11 +5954,14 @@ function wirePaneCapture() {
     const chip = $(`cap-${paneId}`);
     if (chip) chip.addEventListener("click", () => releaseCapture());
     if (!body) continue;
+    // 终端视图下正文是 `#termLines`（行视图被 CSS 藏起来）⇒ 两个容器都要能拿键盘。
+    const hosts = paneId === "raw" ? [body, $("termLines")].filter(Boolean) : [body];
     let down = null;
-    body.addEventListener("mousedown", (event) => {
+    for (const host of hosts) {
+    host.addEventListener("mousedown", (event) => {
       down = event.button === 0 ? { x: event.clientX, y: event.clientY } : null;
     });
-    body.addEventListener("mouseup", (event) => {
+    host.addEventListener("mouseup", (event) => {
       if (!down) return;
       const moved = Math.abs(event.clientX - down.x) + Math.abs(event.clientY - down.y);
       down = null;
@@ -7587,7 +5977,7 @@ function wirePaneCapture() {
       // 没捕获：只把“正拿着键盘的窗口被拖选了”这件事处理掉（那一下是要选字，不是要敲键）。
       if (hasSelection && capturingId() === paneId) releaseCapture();
     });
-    body.addEventListener("keydown", (event) => {
+    host.addEventListener("keydown", (event) => {
       if (capturingId() !== paneId) return;   // 没拿到键盘：一个键也不吞，页面快捷键照常
       if (event.key === "Escape") {
         // Esc = 放开键盘：Tab / 方向键都是要发给设备的字节，页面里需要一个不产生字节的"离开"入口。
@@ -7607,6 +5997,7 @@ function wirePaneCapture() {
       enqueueTerminalKey(terminalState(), descriptor);
       flushTerminal();
     });
+    }
   }
   // 焦点跑到这两个窗口外面（比如点进了命令输入框、点了别的面板）就放开键盘：
   // 否则“键盘归谁”会与实际情况不符，而那个不符很难被看出来。
@@ -7614,8 +6005,10 @@ function wirePaneCapture() {
     const id = capturingId();
     if (!id) return;
     const body = $(`lines-${id}`);
+    const term = id === "raw" ? $("termLines") : null;
     const target = event.target instanceof Element ? event.target : null;
-    if (body && target && (target === body || body.contains(target))) return;
+    const owns = (host) => Boolean(host && target && (target === host || host.contains(target)));
+    if (owns(body) || owns(term)) return;
     releaseCapture();
   });
 }
@@ -7752,10 +6145,6 @@ function renderSteps(steps) {
 /** 终态集合 —— 与后台 `step_lifecycle.TERMINAL_STATUSES` 一致（**不新增口径**）。 */
 const STEP_TERMINAL = new Set(["PASS", "FAIL", "ERROR", "SKIPPED", "CANCELLED"]);
 
-const STEP_STATUS_TEXT = {
-  pending: "等待", running: "进行中", PASS: "通过", FAIL: "失败",
-  ERROR: "出错", SKIPPED: "跳过", CANCELLED: "已取消",
-};
 
 function resetTestSteps(view = attachedView()) {
   stageBag(view).rows = new Map();
@@ -7804,28 +6193,9 @@ function applyTestStep(row, view = attachedView()) {
 
 /*: 四类证据的固定顺序（与 core 的 `EVIDENCE_SOURCES` 一致）。
  * 第四类叫 `app_events`（对应 `app_events.jsonl`）—— 与平台事件流 `events.jsonl` 不是一回事。 */
-const EVIDENCE_REF_ORDER = ["tool", "raw", "decoded", "app_events"];
 
 /** 合并两份坐标：同来源以 `patch`（补写）为准，补写没给的保留实时那一份。
  * 与 core 的 `step_lifecycle.merge_refs()` 同一套规矩 —— 顺序也固定。 */
-function mergeEvidenceRefs(base, patch) {
-  const bySource = new Map();
-  for (const item of [...(base || []), ...(patch || [])]) {
-    const source = String((item && item.source) || "");
-    if (!EVIDENCE_REF_ORDER.includes(source)) continue;
-    const anchor = Number(item.anchor_line);
-    bySource.set(source, {
-      source,
-      start_line: Number(item.start_line),
-      end_line: Number(item.end_line),
-      /* ⚠️ 中心锚点**合并时不能丢**（用户口径 2026-10-13）：丢了就退回“区间末行”，
-         而补写那一份正是带锚点的（`@TASKS` 这类决定性证据行）。旧记录本来就没有这个键
-         ⇒ 这里也不写，前端自己按末行回退。 */
-      ...(Number.isFinite(anchor) ? { anchor_line: anchor } : {}),
-    });
-  }
-  return EVIDENCE_REF_ORDER.filter((name) => bySource.has(name)).map((name) => bySource.get(name));
-}
 
 /** 收一条 `test_step_refs` 事件（T5 补写）：**只补坐标**。
  *
@@ -7849,28 +6219,6 @@ function applyTestRefs(row, view = attachedView()) {
  * 也**只需要**这一份：不接第二套回放器、不给会话包加成员。
  * 只有定义、还没收口（批次中途结束）的会话退回**定义**：卡片立起来、状态如实是“等待”。
  */
-function frozenLiveTestSteps(block) {
-  if (!block || typeof block !== "object") return [];
-  const rows = [];
-  for (const execution of (Array.isArray(block.executions) ? block.executions : [])) {
-    const steps = Array.isArray(execution && execution.steps) ? execution.steps : [];
-    for (const step of steps) {
-      if (step && step.case_id) rows.push(step);
-    }
-  }
-  if (rows.length) return rows;
-  for (const definition of (Array.isArray(block.definitions) ? block.definitions : [])) {
-    const steps = Array.isArray(definition && definition.steps) ? definition.steps : [];
-    for (const step of steps) {
-      if (!step || !step.stage_id) continue;
-      rows.push({
-        kind: "test_step", case_id: step.stage_id, version: step.version,
-        label: step.label, expected: step.expected, status: "pending",
-      });
-    }
-  }
-  return rows;
-}
 
 /** 把一份**冻结的阶段块**还原进某一屏的阶段窗。两个调用方共用它：
  *
@@ -7980,26 +6328,10 @@ function restoreLiveStagesFromState() {
 
 /** 卡片上只写 **raw** 的行号（需求 §8.2）：其余三类留在数据里，不上卡片（免得过载）。
  * 它们不是被丢掉 —— 定位与四窗同步会用完整的那份。 */
-function describeRawRef(row) {
-  const refs = row.evidence_refs || [];
-  const raw = refs.find((item) => item.source === "raw");
-  const others = refs.filter((item) => item.source !== "raw").length;
-  if (!raw) {
-    // 需求 §8.4：旧包/没补写的时候要说清“没有定位信息”，而不是留一个空位让人猜。
-    return others ? "定位：这一阶段没有原始串口行号" : "定位：这份证据里没有定位信息";
-  }
-  return `定位：原始串口第 ${raw.start_line}–${raw.end_line} 行`;
-}
 
 /** 一个阶段已经跑了多久（毫秒）。
  * 跑着的时候用**事件里的起点**与当前时刻现算（后台那条 `duration_ms` 是上次事件那一刻的，
  * 拿它当真会显示一条不动的数字）；定局之后就用后台给的那个定格值。 */
-function liveDurationMs(row, nowMs) {
-  if (row.status !== "running" || !row.started_utc) return row.duration_ms || 0;
-  const started = Date.parse(row.started_utc);
-  if (Number.isNaN(started)) return row.duration_ms || 0;
-  return Math.max(0, nowMs - started);
-}
 
 /* ------------------------------------------------- 阶段窗口（第 5 格）的渲染器 */
 /* 这一窗的正文不是“行”，是卡片（`<li class="stage">`）。所以行机制（renderPending /
@@ -8310,56 +6642,22 @@ function scheduleStepTicker(running) {
  * `--metric-pane-h`），所以这里的 viewBox 高度也跟着从 120 变成 240 —— 只把框放大
  * 而 viewBox 不动的话，`preserveAspectRatio="none"` 会把曲线拉平在更大的框里，
  * 纵向分辨率一点也没多出来。 */
-const PANE_CHART_SIZE = { width: 640, height: 240 };
 
-const DIRECTION_TEXT = { higher: "越大越安全", lower: "越小越好", neutral: "无方向" };
-const UNIT_TEXT = { count: "次" };
 
 /** 一次捕获里出现过的指标 key（顺序 = 后台 `by_key` 的插入顺序 = 项目包的指标表顺序）。 */
-function metricKeys(metrics) {
-  return Object.keys((metrics && metrics.by_key) || {});
-}
 
 /* 某个指标**最近**的一个点。堆占用读数要用"最近一次的空闲量与总量"：两者都是
  * 固件报的测量，同一次采样里读出来的，不在页面里另算一个基准。 */
-function lastMetricPoint(metrics, key) {
-  const entry = metrics && metrics.by_key ? metrics.by_key[key] : null;
-  const points = (entry && entry.points) || [];
-  return points.length ? points[points.length - 1] : null;
-}
 
 /** 一个窗格该画哪个指标：**用户选过的**这次还在就继续用它；否则按该窗格的首选梯子退；
  *  都没有就退到第一项；一个指标都没有 ⇒ null（空窗格是事实，不是错误，不编一个 key 出来）。 */
-function resolvePaneMetric(keys, preferred, current) {
-  if (current && keys.includes(current)) return current;
-  for (const key of preferred || []) {
-    if (keys.includes(key)) return key;
-  }
-  return keys.length ? keys[0] : null;
-}
 
 /** 两个窗格各自解析出来的 key（把 `app.metricPanes` 里用户选过的值当"当前值"）。 */
-function paneMetricChoices(keys, panes) {
-  return Array.from({ length: METRIC_PANE_COUNT }, (_, index) =>
-    resolvePaneMetric(keys, METRIC_PANE_DEFAULTS[index], panes ? panes[index] : null)
-  );
-}
 
 /* 堆占用读数：由固件报的**两个测量**现算（空闲堆 / 堆总量）。
  * ⚠️ 没有 `heap_total`（旧固件、或这一轮没打）就返回 null —— **不拿一个猜出来的分母**
  * 算出一个看起来像证据的百分比。它是**读数**：曲线画的仍然是固件报的字节。 */
-function heapUsageReading(metrics) {
-  const free = lastMetricPoint(metrics, "metric.sys.heap");
-  const total = lastMetricPoint(metrics, "metric.sys.heap_total");
-  if (!free || !total || !total.value) return null;
-  const used = total.value - free.value;
-  return { free: free.value, used, total: total.value, pct: (used / total.value) * 100, t_s: free.t_s };
-}
 
-function heapUsageText(reading) {
-  if (!reading) return "";
-  return `占用 ${reading.pct.toFixed(1)}%（= 1 − 空闲/总量；${reading.used} / ${reading.total} B，按最近一次的总量算）`;
-}
 
 /** 用户在某个窗格的下拉框里换了一个指标：只改**那一个**窗格，落盘并重画。 */
 function setPaneMetric(index, key) {
@@ -8422,43 +6720,7 @@ function wirePaneSelect(select, choices, current, onPick) {
  * O(n²)，页面被拖成逐行慢放，看起来像"未连接却一直在输出"。
  * 除 `by_key[*].points` 之外的字段都是服务端"到此刻为止"算出来的（比上一份新），
  * 所以直接采用 incoming 的；只把点接在底子上。 */
-function mergeMetrics(previous, incoming) {
-  if (!incoming) return previous || null;
-  if (!incoming.incremental) return incoming;
-  const base = previous && previous.schema === incoming.schema ? previous : null;
-  if (!base) return incoming;   // 没有底子：这一帧就是全部（图上从这一帧开始）
-  const byKey = {};
-  for (const [key, row] of Object.entries(incoming.by_key || {})) {
-    const before = (base.by_key || {})[key];
-    const points = before ? before.points.slice() : [];
-    const seen = new Set(points.map((point) => `${point.seq}:${point.t_s}`));
-    for (const point of row.points || []) {
-      const id = `${point.seq}:${point.t_s}`;
-      if (seen.has(id)) continue;
-      seen.add(id);
-      points.push(point);
-    }
-    byKey[key] = { ...row, points, count: points.length, ...valueBounds(points) };
-  }
-  // 这一帧没有新点的键要接着留着（服务端只带"有新点"的键），否则曲线会突然消失。
-  for (const [key, row] of Object.entries(base.by_key || {})) {
-    if (!(key in byKey)) byKey[key] = row;
-  }
-  const total = Object.values(byKey).reduce((sum, row) => sum + (row.count || 0), 0);
-  return { ...incoming, by_key: byKey, point_count: total, merged: true };
-}
 
-function valueBounds(points) {
-  let min = null;
-  let max = null;
-  for (const point of points || []) {
-    const value = point && point.value;
-    if (typeof value !== "number") continue;
-    if (min === null || value < min) min = value;
-    if (max === null || value > max) max = value;
-  }
-  return { min, max };
-}
 
 /* 把一帧指标载荷落到图上：增量就并、整份就换。
  * ⚠️ 会话一换就不并 —— `app.metricsSession` 记的是这份图的会话号。 */
@@ -8597,89 +6859,9 @@ function renderMetrics(metrics, mode = app.mode) {
    lost data), and the x axis **accumulates** the previous segment's duration
    instead of jumping back to zero. Without that, one reboot would make the line
    zigzag leftwards, which reads as "the value fell" rather than "the clock reset". */
-function chartAxis(points, restarts, seconds) {
-  const breaks = new Set((restarts || []).map((row) => row.seq));
-  const rows = [];
-  let offset = 0;
-  let previous = null;
-  for (const point of points) {
-    if (previous !== null && point.t_s < previous) offset += previous;
-    previous = point.t_s;
-    rows.push({ point, x: offset + point.t_s });
-  }
-  // **滚动时间窗**：只画最近 `seconds` 秒（null = 全部）。
-  // ⚠️ 先按累加后的横轴裁，再分段 —— 否则跨重启的断点会落在窗口外，画出一条不存在的连接。
-  const span = Number.isFinite(seconds) ? seconds : null;
-  const last = rows.length ? rows[rows.length - 1].x : 0;
-  const kept = span === null ? rows : rows.filter((row) => row.x >= last - span);
-  const segments = [[]];
-  for (const row of kept) {
-    const tail = segments[segments.length - 1];
-    const uptimeWentBack = tail.length && row.point.t_s < tail[tail.length - 1].point.t_s;
-    if ((breaks.has(row.point.seq) || uptimeWentBack) && tail.length) segments.push([]);
-    segments[segments.length - 1].push(row);
-  }
-  return {
-    rows: kept,
-    segments: segments.filter((segment) => segment.length),
-    hidden: rows.length - kept.length,
-  };
-}
 
-const METRIC_SERIES_COLORS = [
-  "#0078d4", "#d83b01", "#107c10", "#8764b8", "#ca5010", "#038387", "#e3008c", "#4f6bed",
-  "#498205", "#c239b3", "#8e562e", "#00b7c3", "#a4262c", "#5c2d91", "#69797e", "#ffb900",
-];
 
 /** Stable across redraws: ordering comes from the project's first-seen task order. */
-function metricSeriesColor(index) {
-  return METRIC_SERIES_COLORS[index % METRIC_SERIES_COLORS.length];
-}
-
-function taskStackDetail(point) {
-  if (!point || !Number.isFinite(point.used_b) || !Number.isFinite(point.total_b)) return "";
-  return `峰值占用 ${point.used_b} / ${point.total_b} B`;
-}
-
-function drawMultiChart(entry, axes, size, range) {
-  const width = (size && size.width) || PANE_CHART_SIZE.width;
-  const height = (size && size.height) || PANE_CHART_SIZE.height;
-  const pad = { top: 10, right: 12, bottom: 16, left: 52 };
-  const all = axes.flatMap((axis) => axis.rows);
-  if (!all.length) return `<text x="${pad.left}" y="${pad.top + 20}">这个时间窗里没有点</text>`;
-  const xMin = Math.min(...all.map((row) => row.x));
-  const xMax = Math.max(...all.map((row) => row.x));
-  const usable = width - pad.left - pad.right;
-  const x = (value) => pad.left + (xMax === xMin ? usable / 2 : ((value - xMin) / (xMax - xMin)) * usable);
-  const y = (value) => pad.top + (1 - (value - range.min) / (range.max - range.min))
-    * (height - pad.top - pad.bottom);
-  const shapes = [0.25, 0.5, 0.75].map((fraction) => {
-    const gy = pad.top + fraction * (height - pad.top - pad.bottom);
-    return `<line class="grid" x1="${pad.left}" y1="${gy.toFixed(1)}" x2="${width - pad.right}" y2="${gy.toFixed(1)}"/>`;
-  });
-  axes.forEach((axis, index) => {
-    for (const segment of axis.segments) {
-      const d = segment.map((item, pointIndex) =>
-        `${pointIndex ? "L" : "M"}${x(item.x).toFixed(1)},${y(item.point.value).toFixed(1)}`).join(" ");
-      shapes.push(`<path class="line metric-series-line" data-series="${index}" style="--series-color:${metricSeriesColor(index)}" d="${d}"/>`);
-    }
-    const latest = axis.rows.length ? axis.rows[axis.rows.length - 1] : null;
-    const detail = latest ? taskStackDetail(latest.point) : "";
-    if (latest && detail) {
-      const cy = y(latest.point.value);
-      const labelY = Math.max(pad.top + 10, Math.min(height - pad.bottom - 4, cy + (cy < height / 2 ? 14 : -8)));
-      shapes.push(`<text class="metric-series-detail" data-series="${index}" x="${Math.max(pad.left + 4, x(latest.x) - 132).toFixed(1)}" y="${labelY.toFixed(1)}" style="--series-color:${metricSeriesColor(index)}">${escapeHtml(detail)}</text>`);
-    }
-  });
-  return `
-    <line class="axis" x1="${pad.left}" y1="${height - pad.bottom}" x2="${width - pad.right}" y2="${height - pad.bottom}"/>
-    <line class="axis" x1="${pad.left}" y1="${pad.top}" x2="${pad.left}" y2="${height - pad.bottom}"/>
-    <text x="4" y="${pad.top + 8}">${range.max}</text>
-    <text x="4" y="${height - pad.bottom}">${range.min}</text>
-    <text x="${pad.left}" y="${height - 5}">${xMin}s</text>
-    <text x="${width - pad.right - 24}" y="${height - 5}">${xMax}s</text>
-    ${shapes.join("")}`;
-}
 
 function multiSeriesCard(entry, restarts, pane) {
   const card = document.createElement("div");
@@ -8718,117 +6900,17 @@ function multiSeriesCard(entry, restarts, pane) {
 }
 
 /** 上界抬到"好看"的数（1/2/5 × 10^n）—— 轴标签才不是 123232 这种读不出量级的值。 */
-function niceCeil(value) {
-  if (!Number.isFinite(value) || value <= 0) return 1;
-  const power = 10 ** Math.floor(Math.log10(value));
-  const scaled = value / power;
-  const step = scaled <= 1 ? 1 : scaled <= 2 ? 2 : scaled <= 5 ? 5 : 10;
-  return step * power;
-}
 
 /** 这一份捕获里固件报的堆总量（占用率的分母）。只会有微小漂移 ⇒ 取最大的那个。 */
-function heapTotalOf(metrics) {
-  const entry = metrics && metrics.by_key ? metrics.by_key["metric.sys.heap_total"] : null;
-  let top = 0;
-  for (const point of (entry && entry.points) || []) if (point.value > top) top = point.value;
-  return top;
-}
 
 /** 纵轴范围。见 `METRIC_SCALE_CHOICES` 的说明：
  *  `full` 的两条口径都**不随窗口滚动而变** —— 轴要是每重画一次就换一次，高低就没参照了。 */
-function axisRange(entry, rows, scaleKey, heapTotal) {
-  if (scaleKey === "full") {
-    if (entry.unit === "percent") return { min: 0, max: 100, source: "0–100%" };
-    const total = Number.isFinite(heapTotal) && heapTotal > 0 ? heapTotal : null;
-    if (total !== null && HEAP_SCALE_KEYS.includes(entry.key)) {
-      return { min: 0, max: total, source: "0–总量" };
-    }
-    // 没有"天然满量程"的指标：用**整段捕获**的最大值（不是窗口内的）向上取整。
-    const top = Number.isFinite(entry.max) && entry.max > 0 ? entry.max : 1;
-    return { min: 0, max: niceCeil(top), source: "0–上限" };
-  }
-  const values = rows.map((row) => row.point.value);
-  let min = values.length ? Math.min(...values) : 0;
-  let max = values.length ? Math.max(...values) : 1;
-  if (min === max) {
-    // A flat line still needs vertical room, otherwise it sits exactly on the axis
-    // and reads as "no data".
-    const span = Math.abs(min) || 1;
-    min -= span * 0.05;
-    max += span * 0.05;
-  }
-  return { min, max, source: "自动" };
-}
 
 /** 时间窗的秒数（`all` ⇒ null = 全部）。 */
-function windowSeconds(key) {
-  const row = METRIC_WINDOW_CHOICES.find((item) => item.key === key);
-  return row ? row.seconds : null;
-}
 
 /** 标题旁那个**大号当前值**。堆那一窗给占用率（和任务管理器一样：先给比例），
  *  字节数留在下面那行读数里。它只是"把最后那个点写成一行字"，不是第二条证据。 */
-function nowText(entry, rows, reading) {
-  if (reading) return `占用 ${reading.pct.toFixed(1)}%`;
-  if (!rows.length) return "";
-  const last = rows[rows.length - 1].point.value;
-  return `${last} ${UNIT_TEXT[entry.unit] || entry.unit}`;
-}
 
-function drawChart(entry, axis, size, range) {
-  const width = (size && size.width) || PANE_CHART_SIZE.width;
-  const height = (size && size.height) || PANE_CHART_SIZE.height;
-  const pad = { top: 10, right: 12, bottom: 16, left: 52 };
-  const { rows, segments } = axis;
-  if (!rows.length) {
-    // 窗口里一个点都没有 = **事实**，说清并给出下一步（不画一条空线冒充"数据到了"）。
-    return `<text x="${pad.left}" y="${pad.top + 20}">这个时间窗里没有点（把时间窗调大，或选“全部”）</text>`;
-  }
-  const min = range.min;
-  const max = range.max;
-  const xMin = rows[0].x;
-  const xMax = rows[rows.length - 1].x;
-  const usable = width - pad.left - pad.right;
-  const x = (value) => pad.left + (xMax === xMin ? usable / 2 : ((value - xMin) / (xMax - xMin)) * usable);
-  const y = (value) =>
-    pad.top + (1 - (value - min) / (max - min)) * (height - pad.top - pad.bottom);
-
-  // 水平网格（任务管理器式的浅灰横线）：没有它，中间那段高度读不出量。
-  const axisLine = (fraction) => {
-    const gy = pad.top + fraction * (height - pad.top - pad.bottom);
-    return `<line class="grid" x1="${pad.left}" y1="${gy.toFixed(1)}" `
-      + `x2="${width - pad.right}" y2="${gy.toFixed(1)}"/>`;
-  };
-  const shapes = [0.25, 0.5, 0.75].map(axisLine);
-  for (const segment of segments) {
-    const d = segment
-      .map((item, index) => `${index ? "L" : "M"}${x(item.x).toFixed(1)},${y(item.point.value).toFixed(1)}`)
-      .join(" ");
-    shapes.push(`<path class="line" d="${d}"/>`);
-    if (segment.length === 1) {
-      shapes.push(
-        `<circle class="dot" cx="${x(segment[0].x).toFixed(1)}" cy="${y(segment[0].point.value).toFixed(1)}" r="2.5"/>`
-      );
-    }
-  }
-  for (let i = 1; i < segments.length; i += 1) {
-    const previous = segments[i - 1][segments[i - 1].length - 1];
-    const next = segments[i][0];
-    const mid = (x(previous.x) + x(next.x)) / 2;
-    shapes.push(
-      `<line class="gap" x1="${mid.toFixed(1)}" y1="${pad.top}" x2="${mid.toFixed(1)}" y2="${(height - pad.bottom).toFixed(1)}"/>`
-    );
-  }
-
-  return `
-    <line class="axis" x1="${pad.left}" y1="${height - pad.bottom}" x2="${width - pad.right}" y2="${height - pad.bottom}"/>
-    <line class="axis" x1="${pad.left}" y1="${pad.top}" x2="${pad.left}" y2="${height - pad.bottom}"/>
-    <text x="4" y="${pad.top + 8}">${max}</text>
-    <text x="4" y="${height - pad.bottom}">${min}</text>
-    <text x="${pad.left}" y="${height - 5}">${xMin}s</text>
-    <text x="${width - pad.right - 24}" y="${height - 5}">${xMax}s</text>
-    ${shapes.join("")}`;
-}
 
 function chartCard(metrics, entry, restarts, pane) {
   if (entry.series && entry.series.length) return multiSeriesCard(entry, restarts, pane);
@@ -8922,22 +7004,23 @@ function renderPanic(summary, evidence) {
  * 域由判据自己声明（`domain`），页面**不替谁猜**；一条都没声明就退回只报总数。 */
 const DOMAIN_TEXT = { evidence: "证据与日志健康", business: "业务结论" };
 
-function summarizeDomains(rows) {
-  const buckets = new Map();
-  for (const row of rows || []) {
-    const name = String((row && row.domain) || "");
-    if (!name) continue;
-    const bucket = buckets.get(name) || { domain: name, total: 0, passed: 0, failed: [] };
-    bucket.total += 1;
-    if (row.status === "pass") bucket.passed += 1;
-    else bucket.failed.push(row.id);
-    buckets.set(name, bucket);
-  }
-  return Array.from(buckets.values());
-}
 
 function renderAssertions(assertions) {
   app.assertionRows = Array.isArray(assertions) ? assertions.slice() : [];
+  // 证据入口：report.json 就在这次 run 的证据目录里，就在这一栏直接给链接。
+  // 服务端 `/api/runs/<id>/evidence/<name>?download=1` 一直支持，缺的只是这个入口 ——
+  // 没有它，想核对一条断言只能自己去翻目录，或者绕到指标那一栏去。
+  const links = $("assertLinks");
+  if (links) {
+    links.textContent = "";
+    if (app.viewing) {
+      const a = document.createElement("a");
+      a.href = `/api/runs/${encodeURIComponent(app.viewing)}/evidence/report.json?download=1`;
+      a.textContent = "report.json";
+      a.title = "下载本轮 run 的 report.json（完整判据与实测值）";
+      links.appendChild(a);
+    }
+  }
   const host = $("paneAssert");
   host.textContent = "";
   if (!app.assertionRows.length) {
@@ -8988,27 +7071,8 @@ function renderAssertions(assertions) {
  *    （旧 run 里的"板 A / 板 B"、device key 继续兼容展示，**不迁移、不补全**）；
  *  · 两者都没有 ⇒ 说"这一趟没记下设备"，不编一个。
  */
-function recordedDeviceText(recorded) {
-  const row = recorded || {};
-  const port = String(row.port || "");
-  if (!port && !row.device_key && !row.target_id) return "设备：这一趟没有记下设备";
-  if (row.legacy) {
-    return `设备：按旧格式回放（${row.device_key || "?"}${port ? " · " + port : ""}）`
-      + "—— 当时没记下设备序号与身份，不补";
-  }
-  const num = Number(row.scan_seq) ? `#${Number(row.scan_seq)} ` : "";
-  const state = (row.identity_before || {}).state || "";
-  const label = SNIFF_IDENTITY_LABEL[state] || state;
-  return `设备：${num}${port || "?"}${label ? `（${label}）` : ""}`;
-}
 
 /* 历史表那一格里的小徽标：新 run 报"#3 COM<n>"，旧 run 报"旧格式"（悬停看详情）。 */
-function recordedDeviceBadge(recorded) {
-  const row = recorded || {};
-  if (row.legacy) return "旧格式";
-  const num = Number(row.scan_seq) ? `#${Number(row.scan_seq)}` : "设备";
-  return `${num}${row.port ? " " + row.port : ""}`;
-}
 
 function renderRunMeta(run) {
   const idEl = $("runId");
@@ -9103,175 +7167,12 @@ function clearRunMessage() {
  * ⚠️ 这里全是**派生视图**：只读列表响应，不写任何证据文件、不碰串口。
  *
  * 全部是纯函数（`historyModel()` 一行不碰 DOM），宿主模型回归直接喂它三类数据。 */
-const HISTORY_TITLES = { auto: "历史运行", live: "历史观察", offline: "诊断会话" };
-const HISTORY_HINTS = {
-  auto: "最近 10 次运行（自己滚）",
-  live: "点一行去离线诊断回看这次会话",
-  offline: "本机会话与导入的诊断包；点一行回看",
-};
-const HISTORY_COLUMNS = {
-  auto: ["run", "结果", "目标", "发起者", "耗时", "开始时间（北京时间）", "证据"],
-  live: ["会话", "状态", "设备/通信口", "持续时间", "开始时间（北京时间）", "TX/RX", "结束原因", "证据"],
-  offline: ["会话", "状态", "设备/通信口", "持续时间", "开始时间（北京时间）", "TX/RX", "结束原因", "证据"],
-};
 /* 会话状态：**只说这一份记录的状态**，不用 PASS/FAIL 那套 run 语义（会话说的是观察，
  * 不是“测试通过”）。空会话目录 / 接口失败 / 会话不存在各有各的话（§12.1 第 4 条）。 */
-const HISTORY_SESSION_STATES = {
-  live: { text: "观察中", kind: "live" },
-  closed: { text: "已结束", kind: "closed" },
-  open: { text: "没有结束记录", kind: "open" },
-  broken: { text: "读不出来", kind: "broken" },
-};
-const SESSION_EVIDENCE_LINKS = [
-  ["manifest.json", "manifest"],
-  ["raw.bin", "raw"],
-  ["io_events.jsonl", "events"],
-  ["decoded.log", "decoded"],
-  ["app_events.jsonl", "app_events"],
-];
-
-function historyTitle(mode) { return HISTORY_TITLES[mode] || HISTORY_TITLES.auto; }
-function historyHint(mode) { return HISTORY_HINTS[mode] || HISTORY_HINTS.auto; }
-function historyColumns(mode) { return (HISTORY_COLUMNS[mode] || HISTORY_COLUMNS.auto).slice(); }
-
-function sessionStateOf(row) {
-  if (!row) return "broken";
-  if (row.broken) return "broken";
-  if (row.live) return "live";
-  return row.complete ? "closed" : "open";
-}
-
-/* 会话持续时间 = manifest 记的开始/结束时刻之差；还在写的那次 = 开始到现在（`now`）。
- * ⚠️ 不拿 `totals` 编一个数（那份里根本没有时长）—— 时间戳本身就是记录下来的事实。 */
-function sessionDurationMs(row, now) {
-  const started = Date.parse(String((row && row.opened_utc) || ""));
-  if (!Number.isFinite(started)) return null;
-  const closedRaw = row && row.closed_utc;
-  const closed = closedRaw ? Date.parse(String(closedRaw)) : Number(now);
-  if (!Number.isFinite(closed)) return null;
-  return Math.max(0, closed - started);
-}
-
-/* 设备 / 通信口：先给设备（自报的标签），再给口与波特率。都没有就如实说“未知”。 */
-function sessionDeviceText(row) {
-  const device = (row && (row.device_label || row.device)) || "";
-  const port = (row && row.port) || "";
-  const baud = row && row.baud ? ` @ ${row.baud}` : "";
-  if (!device && !port) return "未知";
-  return [device || "", port ? `${port}${baud}` : ""].filter(Boolean).join(" · ");
-}
-
-/* TX/RX：**缺失就说“未知”**，不用 0、空白或 PASS 顶替（§12 明令）。
- * `totals` 是会话结束时才写的 ⇒ 进行中的那次只有文件大小可看，用“（文件）”标出来。 */
-function sessionTrafficText(row) {
-  const counts = sessionRowCounts(row);
-  const rx = counts.rx === null ? "未知" : `${counts.rx} B${counts.fromTotals ? "" : "（文件）"}`;
-  const tx = counts.tx === null ? "未知" : `${counts.tx} B`;
-  return `RX ${rx} · TX ${tx}`;
-}
-
-function sessionEndReasonText(row) {
-  if (!row || row.broken) return "未知";
-  if (row.live) return "不适用（进行中）";
-  const reason = row.end_reason;
-  if (reason) return String(reason);
-  return row.complete ? "未知" : "没有收尾记录";
-}
-
-function sessionOriginBadge(row) {
-  return row && row.origin === "import" ? ' <span class="muted">（导入）</span>' : "";
-}
-
-function sessionEvidenceHtml(row) {
-  const files = new Set((row && row.files) || []);
-  const links = SESSION_EVIDENCE_LINKS
-    .filter(([name]) => files.has(name))
-    .map(([name, label]) => `<a href="/api/observe/sessions/${encodeURIComponent(row.session_id)}`
-      + `/evidence/${name}?download=1">${label}</a>`);
-  return links.length ? links.join("") : '<span class="muted">—</span>';
-}
-
-function runHistoryRows(runs) {
-  return (runs || []).map((run) => {
-    const available = new Set(run.artifact_names || []);
-    const evidenceLinks = MANDATORY.concat(
-      TEST_EVIDENCE.filter(([name]) => available.has(name))
-    );
-    const links = evidenceLinks.map(
-      ([name, label]) =>
-        `<a href="/api/runs/${encodeURIComponent(run.run_id)}/evidence/${name}?download=1">${label}</a>`
-    ).join("");
-    const recorded = run.device
-      ? ` <span class="lock" title="${escapeHtml(recordedDeviceText(run.device))}">${escapeHtml(recordedDeviceBadge(run.device))}</span>`
-      : "";
-    return {
-      action: { kind: "run", id: run.run_id },
-      cells: [
-        `<span class="run">${escapeHtml(run.run_id)}</span>`
-          + ` <a href="#run=${encodeURIComponent(run.run_id)}" title="回看本次证据">回看</a>`,
-        `<span class="badge" data-result="${escapeHtml(run.result || "unknown")}">${escapeHtml(run.result || "unknown")}</span>`,
-        `${escapeHtml(run.target || "—")} · ${escapeHtml(run.port || "—")}${run.suite ? " · " + escapeHtml(run.suite) : ""}${recorded}`,
-        escapeHtml(run.client_label || "—"),
-        escapeHtml(formatDuration(run.duration_ms)),
-        escapeHtml(shortTime(run.started_utc)),
-        `<div class="links">${links}</div>`,
-      ],
-    };
-  });
-}
-
-function sessionHistoryRows(sessions, now) {
-  return (sessions || []).map((row) => {
-    const state = HISTORY_SESSION_STATES[sessionStateOf(row)];
-    return {
-      action: { kind: "session", id: row.session_id },
-      cells: [
-        `<span class="run">${escapeHtml(row.session_id)}</span>${sessionOriginBadge(row)}`
-          + ` <a href="#" data-history-action="session" data-history-id="${escapeHtml(row.session_id)}"`
-          + ' title="回看这次会话">回看</a>',
-        `<span class="badge" data-state="${state.kind}">${state.text}</span>`,
-        escapeHtml(sessionDeviceText(row)),
-        escapeHtml(formatDuration(sessionDurationMs(row, now))),
-        escapeHtml(shortTime(row.opened_utc)),
-        escapeHtml(sessionTrafficText(row)),
-        escapeHtml(sessionEndReasonText(row)),
-        `<div class="links">${sessionEvidenceHtml(row)}</div>`,
-      ],
-    };
-  });
-}
 
 /* 空 / 加载中 / 接口失败：三种状态各有各的话，**不冒充加载成功**（§12.1 第 4 条）。 */
-function historyNote(mode, state, error, count) {
-  if (state === "error") return `读不到${mode === "auto" ? " run 列表" : "会话清单"}：${error || "接口失败"}`;
-  if (state === "loading") return "加载中…";
-  if (!count) {
-    return mode === "auto"
-      ? "还没有任何 run 目录"
-      : "本机还没有会话：先做一次实时观察，或导入一个诊断包";
-  }
-  return "";
-}
 
 /* 三种模式共用的一份列表模型（纯函数）：给定模式与数据，说出标题、提示、列、行和状态行。 */
-function historyModel(mode, view) {
-  const spec = view || {};
-  const kind = MODE_IDS.includes(mode) ? mode : "auto";
-  const columns = historyColumns(kind);
-  const rows = kind === "auto"
-    ? runHistoryRows(spec.runs || [])
-    : sessionHistoryRows(spec.sessions || [], spec.now);
-  const state = spec.state || "ready";
-  return {
-    mode: kind,
-    title: historyTitle(kind),
-    hint: historyHint(kind),
-    columns,
-    rows,
-    state,
-    note: historyNote(kind, state, spec.error, rows.length),
-  };
-}
 
 /* 把模型画到屏幕上。列定义先比签名再重画，避免每 2 s 把表头重建一遍（DOM 抖动）。 */
 function renderHistory() {
@@ -9339,16 +7240,6 @@ async function openHistorySession(sessionId) {
 /* 打开一次历史 run：与那一行里的“回看”链接同一条路（`#run=` → `loadRunOrReport`）。 */
 function openHistoryRun(runId) {
   window.location.hash = `run=${encodeURIComponent(runId)}`;
-}
-
-/* -------------------------------------------------------------------- fetch */
-async function getJson(url) {
-  const response = await fetch(url, { cache: "no-store" });
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(payload.error || `${url} -> HTTP ${response.status}`);
-  }
-  return payload;
 }
 
 /* 装载一次 run 到**自动验证那一屏**。
@@ -9445,16 +7336,8 @@ async function loadRun(runId, { focus = true } = {}) {
 
 /* raw.bin 是字节流（可能不是合法 UTF-8），所以它只能当二进制取回来再当文本看，
  * 下载入口仍然直接给原始字节。取不到时如实给空视图，不编造内容。 */
-async function fetchRawEvidence(runId) {
-  try {
-    const response = await fetch(
-      `/api/runs/${encodeURIComponent(runId)}/evidence/raw.bin`,
-      { cache: "no-store" }
-    );
-    return response.ok ? await response.text() : "";
-  } catch (error) {
-    return "";
-  }
+function fetchRawEvidence(runId) {
+  return textGet(`/api/runs/${encodeURIComponent(runId)}/evidence/raw.bin`);
 }
 
 function loadRunSources(view, store, detail, rawText, windows) {
@@ -9493,22 +7376,6 @@ const SESSION_EVIDENCE_FOR_PANE = {
 };
 
 /* 详情里"因为超阈值而没内联"的那些产物 → 每个窗口一份窗口描述（纯函数）。 */
-function omittedWindows(detail, names) {
-  const rows = (detail && detail.content_omitted) || [];
-  const out = {};
-  for (const [paneId, name] of Object.entries(names || {})) {
-    const row = rows.find((item) => String(item && item.name) === name);
-    if (row) {
-      out[paneId] = {
-        evidence: name,
-        url: row.url,
-        downloadUrl: row.download_url || "",
-        bytes: Number(row.bytes) || 0,
-      };
-    }
-  }
-  return out;
-}
 
 function cancelWindow(store, id) {
   const source = (store || attachedLog).sources[id];
@@ -9547,21 +7414,11 @@ function planHeadPartial(range, win) {
  * 面板左边那列跟着「向前加载」一路涨（每窗 +约 3 万），
  * 跟搜索结果里那个**文件真行号**对不上（实测：字节 321683181 是第 4515116 行，
  * 面板却显示 32792）。小文件看不见这个洞：整份装载时 `baseIndex` 恒为 0，恰好就是真行号。 */
-function lineBaseFromHeader(value) {
-  const raw = String(value == null ? "" : value).trim();
-  if (!raw) return null;
-  const number = Number(raw);
-  return Number.isFinite(number) && number >= 1 ? Math.floor(number) : null;
-}
 
 /* 上面那个数是**1 基行号**，而面板用的是 0 基的 `baseIndex`（行号 = baseIndex + 下标 + 1）。
  * ⚠️ 差一就是“面板第一行总比文件行号大 1”：我第一版就是这样漏了一步，
  *    真浏览器上量一下就看出来了（面板首行 4514679、真值 4514678）。
  */
-function lineBaseIndex(value) {
-  const line = lineBaseFromHeader(value);
-  return line === null ? null : line - 1;
-}
 
 async function loadWindowRange(id, range, { prepend = false, replace = false, lines = null } = {}) {
   const source = app.log.sources[id];
@@ -9575,28 +7432,28 @@ async function loadWindowRange(id, range, { prepend = false, replace = false, li
   win.loading = true;
   updateLogIndicators(app.log);
   try {
-    const response = await fetch(win.url, {
-      cache: "no-store",
-      headers: lines
+    const response = await rangeGet(
+      win.url,
+      lines
         ? { "X-Line-Range": `${lines[0]}-${lines[1]}`, "X-Line-Base": "1" }
         : { Range: `bytes=${range[0]}-${range[1]}`, "X-Line-Base": "1" },
-      signal: controller ? controller.signal : undefined,
-    });
+      controller ? controller.signal : null
+    );
     // ⚠️ 两道闸门：来源换了（`source.window !== win`）或又发了一轮（generation 变了）
     //  ⇒ 这份响应是**旧对象**的，绝不能写进去。
     if (source.window !== win || win.generation !== generation) return false;
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const buffer = new Uint8Array(await response.arrayBuffer());
+    const buffer = response.buffer;
     if (source.window !== win || win.generation !== generation) return false;
-    const total = parseContentRangeTotal(response.headers.get("Content-Range"));
+    const total = parseContentRangeTotal(response.header("Content-Range"));
     if (Number.isFinite(total) && total > 0) win.totalBytes = total;
     // 设备字节可能不是合法 UTF-8：TextDecoder 默认把坏字节换成 U+FFFD，
     // 不抛异常（"看着像乱码"比"整窗报错"诚实）。
     const text = new TextDecoder("utf-8").decode(buffer);
     // 服务端把“这一段的第一行是文件第几行”带在响应头里（没给就是 `null`）。
-    const base = lineBaseIndex(response.headers.get("X-Line-Base"));
+    const base = lineBaseIndex(response.header("X-Line-Base"));
     // 按行装载时，真正的字节区间在 `Content-Range` 里（那时 `range` 是空的）。
-    const covered = /bytes (\d+)-(\d+)\//.exec(response.headers.get("Content-Range") || "");
+    const covered = /bytes (\d+)-(\d+)\//.exec(response.header("Content-Range") || "");
     const loaded = covered ? [Number(covered[1]), Number(covered[2])] : range;
     win.ranges = windowRangesAfter(win.ranges, loaded, { replace });
     if (prepend) {
@@ -9717,108 +7574,20 @@ function applyHistoricalSources(store, view, payload, detail, windows) {
 }
 
 /* ------------------------------------------------- 全文件搜索（L4：纯函数） */
-/* 这一组只负责"把事实说成一句话"与"算出该取哪一段字节"，不碰网络也不碰 DOM ——
- * 宿主回归（`test_webconsole.py` 的模型回归）直接驱动它们。 */
-
-function searchHitLabel(hit, index) {
-  const row = hit || {};
-  const line = Number(row.line_no);
-  const where = Number.isFinite(line) && line > 0 ? `第 ${line} 行` : "行号未定";
-  const flag = row.at_block_start ? "（上下文可能从中间开始）" : "";
-  return `${index ? index + ". " : ""}字节 ${row.offset} · ${where}${flag} · ${row.text}`;
+/* 这一组只负责"把事实说成一句话"与"算出该取哪一段字节"：实现住在
+ * `static/js/model/search.js`（纯函数，不碰网络也不碰 DOM、不碰定时器）。
+ * 下面三个是**薄包装** —— 它们只把"现在在看 run 还是会话"这件事补成参数，
+ * 判定逻辑一行都不留在这里（留第二份就是两处会漂的实现）。 */
+function searchPaneFor(evidence) {
+  return searchPaneIn(evidence, searchEvidenceMap());
 }
 
-/* 一条命中该按哪个 Range 取回来：以命中的字节为中心，两端夹到文件内。
- * 返回值就是 `bytes=start-end` 那两个数；算不出来（没有大小）就给 null。 */
-function searchJumpRange(hit, totalBytes, pad) {
-  const size = Number(totalBytes) || 0;
-  const offset = Number(hit && hit.offset);
-  if (!size || !Number.isFinite(offset) || offset < 0) return null;
-  const width = Math.max(1, Number(pad) || SEARCH_JUMP_PAD_BYTES);
-  return [Math.max(0, offset - width), Math.min(size - 1, offset + width)];
+function searchEvidenceChoices(rows) {
+  return searchEvidenceChoicesIn(rows, Object.values(searchEvidenceMap()));
 }
 
-function searchRunningText(payload) {
-  const progress = (payload && payload.progress) || {};
-  const scanned = Number(progress.scanned_bytes) || 0;
-  // 刚起完任务时还没有进度快照：那就用任务自己的快照边界，
-  // 不能写成"0 B / 0 B" —— 那看起来像在扫一个空文件。
-  const total =
-    Number(progress.total_bytes)
-    || Number(payload && payload.task && payload.task.size)
-    || 0;
-  const hits = Number(progress.hits) || 0;
-  return `扫描中：${byteText(scanned)} / ${byteText(total)} · 已命中 ${hits} 条`;
-}
-
-/* 收尾那句话必须**分得清**四种结束：扫完 / 到上限 / 取消 / 超时。
- * 把后面三种说成"没命中"就是拿一个假结论骗人。 */
-function searchDoneText(payload) {
-  const row = payload || {};
-  const hits = row.hits || [];
-  const progress = row.progress || {};
-  const scanned = Number(progress.scanned_bytes) || 0;
-  const total = Number(progress.total_bytes) || 0;
-  if (row.state === "cancelled") {
-    return `已取消：扫到 ${byteText(scanned)} / ${byteText(total)}，命中 ${hits.length} 条（后面还没扫）`;
-  }
-  if (row.state === "timeout") {
-    return `超时停下：扫到 ${byteText(scanned)} / ${byteText(total)}，命中 ${hits.length} 条（后面还没扫）`;
-  }
-  if (row.state === "error") {
-    return `搜索失败：${row.error || "服务端报错"}`;
-  }
-  if (row.truncated) {
-    return `命中已达上限，只报前 ${hits.length} 条（扫描停在 ${byteText(scanned)} / ${byteText(total)}，后面还没扫）`;
-  }
-  return `扫完全部 ${byteText(total)}，命中 ${hits.length} 条`;
-}
-
-/* 拿到"命中那一段文字"在已加载行里的下标（拿来高亮 / 滚到可见处）。
- * 找不到就返回 -1 —— 不猜一个位置出来。 */
-/* 服务端给的“命中上下文”不一定能直接拿去找行（真机实测，）：
- * ① 超长行会被**截断**，两头带 `…` —— 那是**服务端的标记**，文件里没有这个字符；
- * ② 上下文里可能有**单独的 CR**，而面板把 CR 也当断行（`toLines`）⇒
- *    一条服务端“行”在窗口里是好几行，整段前缀跨了行。
- * 所以先把它拆成几条**候选片段**（长的先试）：去省略号 → 按 CR/LF 拆。
- * 实测（raw.bin 搜 `842`，26 条命中）：前两条正因此找不到行，第 3～5 条刚好是干净的一行。
- */
-const SEARCH_FRAGMENT_MIN = 4;
-
-function searchTextCandidates(text) {
-  const whole = String(text == null ? "" : text).trim();
-  if (!whole) return [];
-  const body = whole.replace(/^…+/, "").replace(/…+$/, "").trim();
-  const seen = new Set();
-  const out = [];
-  for (const piece of [whole, body, ...body.split(/\r\n|\r|\n/)]) {
-    const value = piece.trim();
-    if (!value || seen.has(value)) continue;
-    seen.add(value);
-    out.push(value);
-  }
-  const long = out.filter((value) => value.length >= SEARCH_FRAGMENT_MIN);
-  return (long.length ? long : out).sort((a, b) => b.length - a.length);
-}
-
-/* 拿到“命中那一段文字”在已加载行里的下标（拿来高亮 / 滚到可见处）。找不到就返回 -1 —— 不猜。
- * ⚠️ 逐条候选试：**唯一命中**优先（先整行相等、再子串）；全都多处能对上时用第一条
- *    （不猜“更准”的位置，也不因为猜不准就什么都不做）。 */
-function findLineIndex(lines, text) {
-  const rows = lines || [];
-  if (!rows.length) return -1;
-  let fallback = -1;
-  for (const candidate of searchTextCandidates(text)) {
-    const exact = rows.indexOf(candidate);
-    if (exact >= 0) return exact;
-    const matches = [];
-    for (let index = 0; index < rows.length; index += 1) {
-      if (String(rows[index]).indexOf(candidate) >= 0) matches.push(index);
-    }
-    if (matches.length === 1) return matches[0];
-    if (matches.length && fallback < 0) fallback = matches[0];
-  }
-  return fallback;
+function largestSearchEvidence(rows) {
+  return largestSearchEvidenceIn(rows, Object.values(searchEvidenceMap()));
 }
 
 /* 把某一行在**它自己那一窗里**居中。
@@ -9837,24 +7606,11 @@ const PANE_FOR_EVIDENCE_REF = { tool: "tool", raw: "raw", decoded: "decoded", ap
  *    下标 = line - 1 - baseIndex（用户口径 2026-10-13）。少减那个 1 就整体**差一行**：
  *    要定位第 1～13 行，实际圈的是第 2～14 行 —— 看起来就是“点定位停在启动日志首行”。
  * 下标 < 0 = 这一行还没装载 / 不在这一段里（调用方跳过它，不假装标上了）。 */
-function evidenceLineIndex(line, baseIndex) {
-  const value = Number(line);
-  if (!Number.isFinite(value)) return -1;
-  return Math.floor(value) - 1 - (Number(baseIndex) || 0);
-}
 
 /* 事件号 → 行下标（纯函数，宿主回归直接驱它）。
  *
  * 派生视图（工具输出）的行**身份**就是它来自的那条 io 事件（）：`seqs` 与
  * `lines` 逐行对齐。找不到返回 **-1**（不返回 0 —— 那会假装第一条就是它）。 */
-function seqRowIndex(seqs, eventSeq) {
-  const wanted = Math.floor(Number(eventSeq));
-  if (!Array.isArray(seqs) || !Number.isFinite(wanted) || wanted < 1) return -1;
-  for (let index = 0; index < seqs.length; index += 1) {
-    if (Number(seqs[index]) === wanted) return index;
-  }
-  return -1;
-}
 
 /* 一条证据引用 → 定位计划（纯函数，宿主回归直接驱动它）：要轻微高亮的**区间**
  * 与要滚到窗口中间的**中心锚点**，两串都是 0 基下标。
@@ -9865,14 +7621,6 @@ function seqRowIndex(seqs, eventSeq) {
  *   ③ 区间只有一行时 ② 就是那一行。
  * 坐标无效（行号不是数字 / 小于 1 / 末行在首行之前）返回 `null`：**什么也不做** ——
  * 不得把用户带到与这一段证据无关的位置。 */
-function locatePlan(ref, baseIndex) {
-  const first = evidenceLineIndex(ref && ref.start_line, baseIndex);
-  const last = evidenceLineIndex(ref && ref.end_line, baseIndex);
-  if (first < 0 || last < first) return null;
-  let anchor = evidenceLineIndex(ref && ref.anchor_line, baseIndex);
-  if (!(anchor >= first && anchor <= last)) anchor = last;
-  return { first, last, anchor };
-}
 
 /** 点阶段卡上的“定位”：四类证据窗各自滚到该阶段的行区间并高亮（T6 / 需求 §8.2、§8.3）。
  *
@@ -10065,17 +7813,9 @@ function scrollLineIntoView(paneId, index) {
  * 窗口模式的搜索框会自己写明"只搜索已加载区间"。 */
 
 const SEARCH_POLL_MS = 400;
-const SEARCH_JUMP_PAD_BYTES = 32 * 1024;
 
 function searchEvidenceMap() {
   return app.mode === "offline" ? SESSION_EVIDENCE_FOR_PANE : RUN_EVIDENCE_FOR_PANE;
-}
-
-function searchPaneFor(evidence) {
-  for (const [paneId, name] of Object.entries(searchEvidenceMap())) {
-    if (name === evidence) return paneId;
-  }
-  return "";
 }
 
 /* 这次全文搜索针对哪一份实体：run 还是会话 —— 由"现在在看什么"决定。 */
@@ -10092,31 +7832,9 @@ function searchEntity() {
  * 会话详情以前**不带** `artifacts_meta`（只有 run 详情带），于是回看一个会话时
  * 那些可搜的证据一个都列不出来 —— 真浏览器上就是这样露的馅，已从服务端修掉。
  */
-function searchEvidenceChoices(rows) {
-  const names = new Set(Object.values(searchEvidenceMap()));
-  const out = [];
-  for (const row of rows || []) {
-    if (row && row.name && (names.has(row.name) || Number(row.bytes) > 0)) out.push(row);
-  }
-  return out;
-}
-
 /* 默认搜哪一份：**最大**的那份（会话里通常就是 raw.bin）。
  * ⚠️ 这只是兑底；真正的“默认值”在下面 `preferredSearchEvidence()`（它优先选正在滚动的那一份）。
  */
-function largestSearchEvidence(rows) {
-  let best = "";
-  let size = -1;
-  for (const row of searchEvidenceChoices(rows)) {
-    const bytes = Number(row.bytes) || 0;
-    if (bytes > size) {
-      size = bytes;
-      best = row.name;
-    }
-  }
-  return best;
-}
-
 function cancelSearchPoll() {
   if (app.fullSearchTimer) {
     clearTimeout(app.fullSearchTimer);
@@ -10385,101 +8103,20 @@ async function gotoSearchHit(hit, row) {
 
 /* 只有"高频行"事件才排队。控制类事件（开始/结束/步骤/断言/崩溃）必须**立刻**生效：
  * 批处理是为了让界面跟得上，不是为了让"点一下"等半秒。 */
-const SHED_QUEUED_KINDS = new Set(["tool", "raw", "decoded", "app_events"]);
 
-function createShedState() {
-  return {
-    delayMs: SHED_FLUSH_MIN_MS,
-    batches: 0,
-    events: 0,
-    coalesced: 0,
-    slowBatches: 0,
-    lastMs: 0,
-    maxMs: 0,
-    queued: 0,
-    peakQueued: 0,
-    overflow: 0,
-    deferred: 0,
-    metricsSkipped: 0,
-    behind: 0,
-    broadcastDropped: 0,
-    // 最近几批的**实测耗时**（需求 §6 的预算是"单批 p95 < 16 ms"，那就算出 p95 来）。
-    samples: [],
-  };
-}
 
 /* 一批写完之后按**实测耗时**调整下一次的间隔（纯函数）。 */
-function shedAfterFlush(state, count, elapsedMs) {
-  const next = Object.assign({}, state);
-  const rows = Math.max(0, Number(count) || 0);
-  const spent = Math.max(0, Number(elapsedMs) || 0);
-  next.batches = state.batches + 1;
-  next.events = state.events + rows;
-  next.coalesced = state.coalesced + Math.max(0, rows - 1);
-  next.lastMs = spent;
-  next.maxMs = Math.max(state.maxMs, spent);
-  next.queued = Math.max(0, state.queued - rows);
-  next.samples = state.samples.concat([spent]).slice(-SHED_SAMPLE_CAP);
-  if (spent > SHED_BATCH_BUDGET_MS) {
-    // 超预算：下一批攒得更久一点（界面上跟着变慢，但采集与落盘一点不受影响）。
-    next.slowBatches = state.slowBatches + 1;
-    next.deferred = state.deferred + 1;
-    next.delayMs = Math.min(
-      SHED_FLUSH_MAX_MS, Math.max(SHED_FLUSH_MIN_MS * 2, state.delayMs * 2)
-    );
-  } else if (spent * 2 < SHED_BATCH_BUDGET_MS && state.delayMs > SHED_FLUSH_MIN_MS) {
-    next.delayMs = Math.max(SHED_FLUSH_MIN_MS, Math.round(state.delayMs / 2));
-  }
-  return next;
-}
 
 /* 入队。到上限就丢**最旧的**并记账 —— 丢的是"还没写进 DOM 的事件"，
  * 证据文件在服务端，仍然完整；但"丢过"这件事必须在界面上说得出。 */
-function shedPush(queue, state, items) {
-  const next = (queue || []).concat(items || []);
-  const shed = Object.assign({}, state);
-  if (next.length > SHED_QUEUE_MAX) {
-    const overflow = next.length - SHED_QUEUE_MAX;
-    next.splice(0, overflow);
-    shed.overflow = state.overflow + overflow;
-  }
-  shed.queued = next.length;
-  shed.peakQueued = Math.max(state.peakQueued, shed.queued);
-  return { queue: next, shed };
-}
 
-function shedDrain(queue, state) {
-  const items = queue || [];
-  const shed = Object.assign({}, state);
-  shed.queued = 0;
-  return { items, queue: [], shed };
-}
 
 /* 最近几批耗时的分位数（默认 p95）。样本不够就返回 0 —— 不拿两三个数冒充分位数。 */
-function shedPercentile(state, quantile) {
-  const samples = (state && state.samples) || [];
-  if (samples.length < 8) return 0;
-  const q = Math.min(0.999, Math.max(0, Number(quantile) || 0.95));
-  const sorted = samples.slice().sort((left, right) => left - right);
-  const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(q * sorted.length) - 1));
-  return sorted[index];
-}
 
 /* 状态行上那句话。**降载没有发生时不写**（空话会让人以为一直在降载）；
  * 一旦有丢弃或落后，就必须写出来（含"证据文件仍然完整"这句事实）。
  * ⚠️ 用户口径 2026-10-12：屏幕上只留**结果与“数据不完整”的警告**；
  *    批处理次数/耗时/队列水位这些实现记账进悬停（它们只影响显示）。 */
-function shedText(state, running) {
-  const shed = state || {};
-  const parts = [];
-  if (shed.overflow) parts.push(`队列满丢弃 ${shed.overflow} 条（证据文件仍然完整）`);
-  if (shed.behind) parts.push(`落后服务端 ${shed.behind} 条（正在补）`);
-  if (shed.broadcastDropped) {
-    parts.push(`服务端广播挤掉过 ${shed.broadcastDropped} 条（这一页看不到它们；证据文件仍然完整）`);
-  }
-  if (!parts.length) return "";
-  return parts.join(" · ");
-}
 
 /* --------------------------------------------------------------------- SSE */
 /* 事件入口（L5）。高频行事件**先排队**、控制事件**立刻**执行：
@@ -10574,11 +8211,6 @@ function nowMs() {
  * 那不是他现在要看的东西。
  * ⚠️ 唯一的例外必须留着：**真丢过东西**（队列满丢弃 / 服务端广播挤掉）时，哪一屏都说 ——
  * 那是“你看到的不是全部”的事实，不能因为切了屏就不提。 */
-function shedVisible(state, mode) {
-  const shed = state || {};
-  if (String(mode || "") === "live") return true;
-  return Boolean(shed.overflow || shed.broadcastDropped);
-}
 
 /* 降载的记账写在状态行旁边：**没有降载时不写空话**，一旦有合并/丢弃/落后就必须写。 */
 function updateShedIndicator() {
@@ -10687,6 +8319,7 @@ function applyEvent(event, touched) {
       //    ⇒ 它按**行号**定位永远不成立（契约：拒绝，不拿一个差不多的行号跳过去）。
       //    但这一行的**身份**是服务端那条 io 事件 ⇒ 带上它的事件号（）：
       //    阶段卡上的 `{ source: "tool", event_seq: N }` 就是按它落到这一行的。
+      // ⚠️ 终端直输是**一次一个键**，这里**不合并**：一条 TX 一行（行身份就是那条 io 事件）。
       add("tool", feed(store, "tool", event.line, event.ts, { defer, event_seq: event.event_seq }));
       break;
     case "raw":
@@ -10695,7 +8328,10 @@ function applyEvent(event, touched) {
       } else {
         add("raw", feed(store, "raw", event.line, event.ts, { defer, lineNo: event.line_no }));
       }
-      // 终端视图：按服务端给的**原始字节**重放（行视图与证据都没有变，只多一个显示层）。
+      // 终端视图只吃下一行的 `term`（实时字节块）：行事件再喂一次就会双喂（实测字符被打散）。
+      break;
+    case "term":
+      // 终端视图的**实时字节块**（与 raw.bin 同源）：敲字符、退格、回车到了就画。
       termFeedEvent(event);
       break;
     case "decoded":
@@ -10787,20 +8423,15 @@ function rebaseEventCursor() {
 
 function connectStream() {
   if (app.source) app.source.close();
-  const source = new EventSource(`/api/stream?since=${app.lastSeq}`);
+  const source = createStream(`/api/stream?since=${app.lastSeq}`, {
+    onMessage: (message) => handleEvent(JSON.parse(message.data)),
+    onError: (failed) => {
+      failed.close();
+      if (app.source === failed) app.source = null;
+      setTimeout(connectStream, 2000);
+    },
+  });
   app.source = source;
-  source.onmessage = (message) => {
-    try {
-      handleEvent(JSON.parse(message.data));
-    } catch (error) {
-      /* ignore malformed frame */
-    }
-  };
-  source.onerror = () => {
-    source.close();
-    if (app.source === source) app.source = null;
-    setTimeout(connectStream, 2000);
-  };
 }
 
 /* ------------------------------------------------- 页面是不是旧的（） */
@@ -11006,46 +8637,6 @@ async function refreshRuns() {
  * 所以这里把“为什么”算成一份**可以显示**的东西：`blocked`（按钮灰掉）+ `hint`
  * （就在按钮旁边的一行话）+ `reason`（tooltip）。纯函数：宿主模型回归直接喂它组合。
  */
-function startReadiness(facts, options) {
-  const spec = facts || {};
-  const state = options || {};
-  const missing = !spec.target || !spec.firmware || !spec.suite;
-  if (state.running) {
-    return { blocked: true, hint: "", reason: "已有 run 正在执行：等它结束或先取消" };
-  }
-  if (state.mode !== "auto") {
-    return { blocked: true, hint: "", reason: "只有“自动验证”模式能启动 run：实时观察不编译、不烧录" };
-  }
-  if (state.portBlocked) {
-    return {
-      blocked: true,
-      hint: "",
-      reason: `串口被实时观察会话占用（${state.ownPort || "?"}）：先在实时观察里断开再启动`,
-    };
-  }
-  if (missing) {
-    /* 用户口径（2026-10-13）：身份未知、而这台设备上**可能烧录两份以上**固件时，
-     * “烧哪一份”只能由人定（实时观察那条路不受影响 —— 它不烧录、也不靠身份进门）。
-     * 那一栏在 `renderRunFirmwares()` 里已经留空（不替使用者挑），这里的提示就是
-     * **为什么按钮按不下去**的那句话。 */
-    if (!spec.firmware) {
-      return {
-        blocked: true,
-        hint: "请选择要烧录的固件",
-        reason: "请选择要烧录的固件：身份未识别时平台不替你决定烧哪一份",
-      };
-    }
-    return { blocked: true, hint: "", reason: "先选好目标 / 固件 / 套件" };
-  }
-  if (spec.firmware.requires_flash_confirmation && !state.confirmFlash) {
-    return {
-      blocked: false,
-      hint: "还差一步：勾选“我确认覆盖设备 Flash”（就在上面那个选项里）",
-      reason: "所选固件会覆盖设备 Flash：每次运行都要重新确认",
-    };
-  }
-  return { blocked: false, hint: "", reason: "" };
-}
 
 /* 一次被拒绝的启动：说清原因，并把“要动的那一个控件”括起来（）。
  * 只往屏幕另一头的 `#runMessage` 写一行，等于没说 —— 现场看到的就是“点了没反应”。
@@ -11176,21 +8767,68 @@ function updateButtons() {
   //  / D8：端口/身份就绪那一格要跟着“选中的卡片 / 撞不撞口”一起动。
   // 它由状态轮询、切模式、选卡片三处驱动 —— 放在 `updateButtons()` 末尾就只算一处。
   renderPortStatus();
+  // “本次将执行”的摘要与选择同源（只在页面上写文字，不触发动作）。
+  renderRunPreview();
 }
 
 /* ------------------------------------------------------------------ actions */
+/* 启动前先在**页面内**给出“本次将执行”的稳定摘要（不用原生确认框承担摘要）。
+ * 只转述当前选择与采集时长/复位勾选，不触发任何动作；完整文字在 title 里。 */
+function runPreviewText() {
+  const facts = selectedRunFacts();
+  if (!facts.firmware || !facts.suite) return "";
+  return runPreviewLine({
+    card: app.selectedCard,
+    firmwareLabel: facts.firmware.label,
+    suite: facts.suite,
+    seconds: Number($("observeSeconds")?.value || 0),
+    reset: Boolean($("resetPulse")?.checked),
+  });
+}
+
+function renderRunPreview() {
+  const box = $("runPreview");
+  if (!box) return;
+  const text = runPreviewText();
+  const line = text || "本次将执行：先选好固件与套件（这里只是摘要，不会触发任何动作）";
+  /* ⚠️ 只在内容真的变了才写 DOM：它带 `aria-live="polite"`，每 2 s 轮询都重写一遍
+   * 会让读屏器反复播报同一句话。 */
+  if (box.textContent !== line) box.textContent = line;
+  if (box.title !== text) box.title = text;
+  box.dataset.ready = text ? "1" : "0";
+}
+
 /* 这次 run 要动的设备，给人看的那一行（确认框与提示都用它）。
  * ⚠️ 没选卡片时**不说“未声明端口”**（那是把“没点名”说成了“设备没说”，会让人
  *    以为要去查设备声明）：而是明说这次按**本机登记**的端口走。
  * ⚠️ 用户口径 2026-10-13：屏幕上不出现“目标声明”这类内部词。 */
-function runDeviceLine() {
-  const card = app.selectedCard;
-  if (card) {
-    const stateLabel = SNIFF_IDENTITY_LABEL[card.state] || card.state || "未知";
-    return `设备：#${card.num} ${card.port}（${stateLabel}）`;
+
+/* 风险确认用**页面内**的聚焦确认层（不再弹原生 `confirm`）：
+ * 只写设备、固件、危险动作与后果；Esc / 「取消」⇒ 什么都没发生；
+ * 默认焦点落在「取消」（危险动作不靠回车误触）。浏览器不支持 <dialog> 时退回原生确认框。 */
+function confirmRisk(lines) {
+  const dialog = $("riskDialog");
+  const body = $("riskBody");
+  const rows = lines.filter(Boolean);
+  if (!dialog || !body || typeof dialog.showModal !== "function") {
+    return Promise.resolve(window.confirm(rows.join("\n")));
   }
-  const fallback = (selectedRunFacts().target || {}).transport?.port || "";
-  return `设备：未点名（按本机登记的端口 ${fallback || "未登记"} 走）`;
+  body.textContent = "";
+  for (const line of rows) {
+    const p = document.createElement("p");
+    p.textContent = line;
+    body.appendChild(p);
+  }
+  dialog.returnValue = "";
+  return new Promise((resolve) => {
+    const onClose = () => {
+      dialog.removeEventListener("close", onClose);
+      resolve(dialog.returnValue === "ok");
+    };
+    dialog.addEventListener("close", onClose);
+    dialog.showModal();
+    ($("riskCancel") || dialog).focus();
+  });
 }
 
 async function startRun() {
@@ -11222,39 +8860,29 @@ async function startRun() {
     // 否则用户看到的就是“点了没反应”。
     refuseStart("所选固件会覆盖设备 Flash：请先勾选“我确认覆盖设备 Flash”", "flashConfirmField");
     return;
-  }  const optionLines = (selection.project?.run_options || []).map((option) =>
-    `${option.label}：${projectOptions[option.key] ? "是" : "否"}`
-  );
-  // 身份靠什么确定由**项目包**声明（`run_defaults.probe_command`）：没有它就抓不到明文
-  // 身份横幅，decode 只能如实拒绝选字典。页面只把它**照抄出来**，不自己编一条命令。
-  const probe = selection.project?.run_defaults?.probe_command || "";
-  const declaredLines = [
-    probe ? `身份探测：${probe}（向设备要一次明文身份，否则无法选字典）` : "",
-  ].filter(Boolean);
-  const confirmed = window.confirm(
-    "将按顺序执行：precheck → build → upload → observe → decode → assert\n\n" +
-      `目标：${selection.target.label}\n` +
-      //  / D5：说清这一次要动**哪一个设备** —— 选了卡片就报卡片（口是它给的），
-      // 没选就如实说"没点名"（那时候口来自目标自己的声明）。
-      `${runDeviceLine()}\n` +
-      `固件：${selection.firmware.label}\n` +
-      `项目包：${selection.firmware.project || "（未声明）"}\n` +
-      `套件：${selection.suite}\n` +
-      `采集窗口：${seconds} s\n` +
-      `显式复位：${reset ? "是" : "否"}`
-      + (selection.target.reset?.default_request === undefined
-        ? "\n"
-        : `（这个目标默认${selection.target.reset.default_request ? "复位" : "不复位"}）\n`) +
-      (declaredLines.length ? `${declaredLines.join("\n")}\n` : "") +
-      (selection.firmware.requires_flash_confirmation ? "覆盖 Flash：已逐次确认\n" : "") +
-      (optionLines.length ? `${optionLines.join("\n")}\n` : "") +
-      "该流程可能执行构建、烧录与设备复位。确认开始？"
-  );
-  // ：浏览器把 `confirm()` 吞掉时（比如用户在浏览器里勾了“不再弹窗”）
-  // 以前是 `return` 一句不说 —— 那也是“点了没反应”的一种。拒绝也要出声。
-  if (!confirmed) {
-    showMessage("已取消启动（没有在确认框里点“确定”）", "warn");
-    return;
+  }
+  /* 普通 run **不再**弹确认框 —— “本次将执行”已经在页面上稳定摘要（`#runPreview`）。
+   * 只有涉及覆盖 Flash / 复位（危险动作）时才确认；确认内容只说设备、固件、危险动作与
+   * 后果，不列项目包、探针命令、套件参数这些实现细节。 */
+  const dangers = [];
+  if (selection.firmware.requires_flash_confirmation) dangers.push("覆盖设备 Flash");
+  if (reset) dangers.push("显式复位设备");
+  if (dangers.length) {
+    const consequence = [
+      reset ? "设备会被复位" : "",
+      selection.firmware.requires_flash_confirmation ? "设备原有 Flash 内容会被覆盖" : "",
+    ].filter(Boolean).join("；");
+    const confirmed = await confirmRisk([
+      runDeviceLine(),
+      `固件：${selection.firmware.label}`,
+      `危险动作：${dangers.join("、")}`,
+      consequence ? `后果：${consequence}` : "",
+    ]);
+    // 取消也要出声：一句不说，在用户看来就是“点了没反应”。
+    if (!confirmed) {
+      showMessage("已取消启动（没有在确认框里点“确定”）", "warn");
+      return;
+    }
   }
   try {
     const result = await postJson("/api/run", {
@@ -11287,17 +8915,6 @@ async function cancelRun() {
   } catch (error) {
     showMessage(`取消失败：${error.message}`, "fail");
   }
-}
-
-async function postJson(url, body) {
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
-  return payload;
 }
 
 /* -------------------------------------------------------------------- boot */
@@ -11390,16 +9007,7 @@ function hookSurfaceGaps(target, spec) {
  * 未知序列不崩：吞掉它，原始字节始终完整地留在 `raw.bin` 与行视图里。
  * 终端只是**显示层**：行模型、筛选、搜索、下载都不受影响。
  */
-const TERM_MAX_ROWS = 2000;
-const TERM_MAX_COLS = 400;
-const TERM_TAB = 8;
-
-function createTermState() {
-  return {
-    rows: [[]], row: 0, col: 0, follow: true, partial: new Uint8Array(0),
-    lns: [null], times: [null], nextLn: null, nextTs: "",
-  };
-}
+/* 状态对象由模型创建（`js/model/terminal.js`）：页面只持有自己那一份实例。 */
 
 let TERM_STATE = null;
 
@@ -11418,211 +9026,93 @@ function terminalOn() {
   return Boolean(pane && pane.dataset.terminal === "1");
 }
 
-function setTerminalView(on) {
+function setTerminalView(on, { remember = false } = {}) {
   const pane = $("pane-raw");
   if (!pane) return;
   if (on) pane.dataset.terminal = "1";
   else delete pane.dataset.terminal;
   const button = $("terminal-raw");
   if (button) button.setAttribute("aria-pressed", on ? "true" : "false");
-  if (on) renderTerminalNow();
+  if (remember && app.prefs) {
+    // 用户亲手切过：以后换设备也按他的选择来（与退格键同一口径）。
+    app.prefs.terminalChoice = on ? "on" : "off";
+    savePrefs();
+  }
+  if (on) {
+    backfillTerminalRows();
+    renderTerminalNow();
+  }
+  renderRawResults();
 }
 
-function termRowChars(state, index) {
-  while (state.rows.length <= index) {
-    state.rows.push([]);
-    state.lns.push(state.nextLn);
-    state.times.push(state.nextTs);
-  }
-  return state.rows[index];
-}
-
-function termWriteChar(state, ch) {
-  const chars = termRowChars(state, state.row);
-  if (state.col > chars.length) {
-    while (chars.length < state.col) chars.push(" ");
-  }
-  if (state.col < TERM_MAX_COLS) {
-    chars[state.col] = ch;
-    state.col += 1;
-  }
-}
-
-function termNewline(state) {
-  state.row += 1;
-  state.col = 0;
-  termRowChars(state, state.row);
-}
-
-function termEraseToEnd(state) {
-  const chars = termRowChars(state, state.row);
-  if (state.col < chars.length) chars.length = state.col;
-}
-
-function termClearScreen(state) {
-  state.rows = [[]];
-  state.row = 0;
-  state.col = 0;
-}
-
-function termCsi(state, params, final) {
-  const parts = String(params || "").replace(/^\?/, "").split(";");
-  const first = Math.max(1, Math.min(200, Number(parts[0] || 1) || 1));
-  if (final === "K") {
-    termEraseToEnd(state);
-    return;
-  }
-  if (final === "J" && (parts[0] === "2" || parts[0] === "3" || parts[0] === "")) {
-    termClearScreen(state);
-    return;
-  }
-  if (final === "H" || final === "f") {
-    const rowNo = Number(parts[0] || 1) || 1;
-    const colNo = Number(parts[1] || 1) || 1;
-    state.row = Math.max(0, Math.min(TERM_MAX_ROWS - 1, rowNo - 1));
-    state.col = Math.max(0, Math.min(TERM_MAX_COLS, colNo - 1));
-    termRowChars(state, state.row);
-    return;
-  }
-  if (final === "A") {
-    state.row = Math.max(0, state.row - first);
-    termRowChars(state, state.row);
-    return;
-  }
-  if (final === "B") {
-    state.row += first;
-    termRowChars(state, state.row);
-    return;
-  }
-  if (final === "C") {
-    state.col = Math.min(TERM_MAX_COLS, state.col + first);
-    return;
-  }
-  if (final === "D") {
-    state.col = Math.max(0, state.col - first);
-    return;
-  }
-  /* 其它（m 颜色、?25 光标、私有序列……）：不渲染、不崩。 */
-}
-
-/* 一段原始字节 → 终端状态。不足一个 UTF-8 字符的尾巴留着等下一段（不画半个字）。 */
-function termApplyBytes(bytes) {
+/* 刚切到终端视图时，把**这一窗已经收到的行**补进终端模型。
+ *
+ * ⚠️ 不补就是一片空白：终端只吃实时字节块（`term/rx`），切过来之前那一段它没见过 ——
+ *    用户刚敲完命令再点「终端」，屏上却什么都没有，那比行视图还难用。
+ *    补的素材就是行视图里那几行（与 raw.bin 同一份字节），按终端语义重放一遍。
+ * ⚠️ 只在终端还空着时补（已经跟着实时字节跑过的不动，否则同一段会被画两遍）。
+ */
+function backfillTerminalRows() {
   const state = termState();
-  const feed = state.partial.length
-    ? new Uint8Array([...state.partial, ...bytes])
-    : bytes;
-  state.partial = new Uint8Array(0);
-  const decoder = new TextDecoder("utf-8", { fatal: false });
-  let index = 0;
-  while (index < feed.length) {
-    const byte = feed[index];
-    if (byte === 0x1b) {
-      if (index + 1 >= feed.length) {
-        state.partial = feed.slice(index);
-        return;
-      }
-      if (feed[index + 1] === 0x5b) {
-        let at = index + 2;
-        let params = "";
-        while (at < feed.length) {
-          const ch = feed[at];
-          const digit = ch >= 0x30 && ch <= 0x39;
-          if (!digit && ch !== 0x3b && ch !== 0x3f) break;
-          params += String.fromCharCode(ch);
-          at += 1;
-        }
-        if (at >= feed.length) {
-          state.partial = feed.slice(index);
-          return;
-        }
-        termCsi(state, params, String.fromCharCode(feed[at]));
-        index = at + 1;
-        continue;
-      }
-      index += 2;   // 非 CSI 的 ESC 序列：吞掉这两个字节
-      continue;
-    }
-    if (byte === 0x0d) {
-      state.col = 0;
-      index += 1;
-      continue;
-    }
-    if (byte === 0x0a) {
-      termNewline(state);
-      index += 1;
-      continue;
-    }
-    if (byte === 0x08) {
-      if (state.col > 0) state.col -= 1;
-      index += 1;
-      continue;
-    }
-    if (byte === 0x09) {
-      const next = (Math.floor(state.col / TERM_TAB) + 1) * TERM_TAB;
-      while (state.col < next && state.col < TERM_MAX_COLS) termWriteChar(state, " ");
-      index += 1;
-      continue;
-    }
-    if (byte < 0x20 || byte === 0x7f) {
-      index += 1;
-      continue;
-    }
-    const need = byte < 0x80 ? 1
-      : (byte >> 5) === 0x6 ? 2
-        : (byte >> 4) === 0xe ? 3
-          : (byte >> 3) === 0x1e ? 4 : 0;
-    if (!need) {
-      index += 1;
-      continue;
-    }
-    if (index + need > feed.length) {
-      state.partial = feed.slice(index);
-      return;
-    }
-    termWriteChar(state, decoder.decode(feed.slice(index, index + need)));
-    index += need;
-  }
-  if (state.rows.length > TERM_MAX_ROWS) {
-    const drop = state.rows.length - TERM_MAX_ROWS;
-    state.rows.splice(0, drop);
-    state.row = Math.max(0, state.row - drop);
-  }
+  if (!state) return 0;
+  if (state.row > 0 || state.rows.some((chars) => chars.length)) return 0;
+  const source = app.log && app.log.sources ? app.log.sources.raw : null;
+  const lines = source ? source.lines : [];
+  if (!lines.length) return 0;
+  termApplyBytesInto(state, new TextEncoder().encode(`${lines.join("\n")}\n`));
+  renderTerminalNow();
+  return lines.length;
 }
 
-function termHexBytes(hex) {
-  const text = String(hex || "");
-  const bytes = new Uint8Array(Math.floor(text.length / 2));
-  for (let at = 0; at < bytes.length; at += 1) {
-    bytes[at] = Number.parseInt(text.slice(at * 2, at * 2 + 2), 16) || 0;
-  }
-  return bytes;
+/* 原始窗口默认显示哪种视图（需求 §4.2）：
+ * 顺序 = **用户手选过的** > 设备/项目声明 `terminal.projection` > 关。
+ * 只影响一开始显示哪一种，手动开关一个字没删 —— 声明只提供默认值。
+ * ⚠️ 与退格键同一条口径：只在**换设备**时套用，否则每次 2 s 轮询都会把用户刚切的视图拨回去。 */
+function applyTerminalProjection(observe) {
+  const pane = $("pane-raw");
+  if (!pane || !observe || !observe.terminal) return;
+  const target = observe.device || observe.target;
+  const key = target ? target.key : "";
+  if (!key || app.cmdTerminalDevice === key) return;
+  app.cmdTerminalDevice = key;
+  const picked = app.prefs && app.prefs.terminalChoice;
+  setTerminalView(picked ? picked === "on" : observe.terminal.projection === true);
 }
+
+/* 测试钩子与内部调用都保持"给字节、改页面自己的状态"这个语义；状态机在模型里。 */
+function termApplyBytes(bytes) {
+  termApplyBytesInto(termState(), bytes);
+  return termState();
+}
+
 
 function termFeedEvent(event) {
+  if (!terminalOn()) return;
+  const state = termState();
+  // 只认实时字节块（`term/rx`）：按行重放要等换行，交互输入永远慢一拍。
+  if (!event || event.dir !== "rx") return;
+  // 行号/时间戳跟着块走：终端每一行要能对回证据（`data-ln`），丢了这个就只有文本。
+  if (event.line_no) state.nextLn = Number(event.line_no) || null;
+  if (event.ts) state.nextTs = String(event.ts);
+  if (event.bytes_hex) termApplyBytesInto(state, termHexBytes(event.bytes_hex));
+  renderTerminalNow();
+}
+
+/* 旧路径（按行重放）保留在这里仅供回归对照，页面不再调用。 */
+function termFeedLineLegacy(event) {
   if (!terminalOn()) return;
   const state = termState();
   state.nextLn = Number((event && event.line_no) || 0) || null;
   state.nextTs = String((event && event.ts) || "");
   if (event && event.bytes_hex) {
-    termApplyBytes(termHexBytes(event.bytes_hex));
+    termApplyBytesInto(state, termHexBytes(event.bytes_hex));
   } else {
     // 旧服务 / 旧录音没有字节：按解码后的这一行 + 换行显示（行号/时间戳仍然可用）。
-    termApplyBytes(new TextEncoder().encode(`${String((event && event.line) || "")}\n`));
+    termApplyBytesInto(state, new TextEncoder().encode(`${String((event && event.line) || "")}\n`));
   }
   renderTerminalNow();
 }
 
-function termSnapshotRows(state) {
-  return state.rows.map((chars, index) => {
-    const text = chars.join("");
-    if (index !== state.row) return { before: text, at: "", after: "" };
-    return {
-      before: chars.slice(0, state.col).join(""),
-      at: chars[state.col] || " ",
-      after: chars.slice(state.col + 1).join(""),
-    };
-  });
-}
 
 /* 这一窗当前挂着的视图（行视图与终端视图**共用同一份条件**：排除、只看错误、级别/模块、
  * 折叠重复、搜索、行号/时间戳）。取不到就返回 null，终端就只画正文，不自己编一套条件。 */
@@ -11644,39 +9134,30 @@ function renderTerminalNow() {
   if (!host) return;
   const state = termState();
   const view = termRawView();
-  const filtering = Boolean(view && typeof view.level === "string");
-  const dedupe = Boolean(view && view.dedupe);
   host.dataset.wrap = view && view.wrap === false ? "0" : "1";
   host.dataset.prefix = view && view.lineNumbers && view.timestamps ? "both"
     : view && view.lineNumbers ? "ln"
       : view && view.timestamps ? "time" : "none";
-  const compiled = view && view.query ? compileQuery(view) : { re: null };
-  const re = compiled.re || null;
-  const currentSlot = Number((view && view.hitCursor) || 0);
-  let hits = 0;
-  let previousText = null;
-  let repeatNode = null;
-  let repeatCount = 0;
-  let scrollTarget = null;
+  const re = view && view.query ? (compileQuery(view).re || null) : null;
+  // 哪些行看得见、命中在哪、滚到哪一行：全由模型算（`js/model/terminal.js`）。
+  const plan = terminalRowPlan({
+    snapshot: termSnapshotRows(state),
+    row: state.row,
+    lns: state.lns,
+    times: state.times,
+    view,
+    hidden: (text) => hiddenReason(view, text),
+    ranges: (text) => (re ? matchRanges(re, text) : []),
+  });
   const fragment = document.createDocumentFragment();
-  const snapshot = termSnapshotRows(state);
-  for (let index = 0; index < snapshot.length; index += 1) {
-    const row = snapshot[index];
-    const text = row.at ? `${row.before}${row.at}${row.after}` : row.before;
-    // 条件与行视图**同一条口径**：看不见的行一个节点也不建（为何看不见由行视图的模型回答）。
-    if (filtering && hiddenReason(view, text)) continue;
-    if (dedupe && previousText === text && repeatNode) {
-      repeatCount += 1;
-      repeatNode.dataset.repeat = String(repeatCount);
-      continue;
-    }
+  const nodes = [];
+  for (const row of plan.rows) {
     const line = document.createElement("div");
     line.className = "term-row";
-    if (state.lns[index]) line.dataset.ln = `${state.lns[index]} `;
-    if (state.times[index]) line.dataset.time = `${beijingClock(state.times[index])} `;
-    const ranges = re ? matchRanges(re, text) : [];
-    const isCursorRow = index === state.row;
-    if (isCursorRow) {
+    if (row.ln) line.dataset.ln = `${row.ln} `;
+    if (row.ts) line.dataset.time = `${beijingClock(row.ts)} `;
+    if (row.repeat > 1) line.dataset.repeat = String(row.repeat);
+    if (row.isCursorRow) {
       // 光标行：正文、光标块、后文三段拼起来（命中高亮不嵌在光标块里）。
       line.append(document.createTextNode(row.before));
       const cursor = document.createElement("span");
@@ -11684,34 +9165,28 @@ function renderTerminalNow() {
       cursor.textContent = row.at || " ";
       line.append(cursor);
       line.append(document.createTextNode(row.after));
-      if (ranges.length) scrollTarget = scrollTarget || line;
-    } else if (ranges.length) {
-      let slot = hits;
+    } else if (row.ranges.length) {
       let cursorAt = 0;
-      for (const [start, end] of ranges) {
-        if (start > cursorAt) line.append(document.createTextNode(text.slice(cursorAt, start)));
+      let slot = row.slotStart;
+      for (const [start, end] of row.ranges) {
+        if (start > cursorAt) line.append(document.createTextNode(row.text.slice(cursorAt, start)));
         const mark = document.createElement("mark");
         mark.className = "hit";
-        if (slot === currentSlot) {
-          mark.classList.add("current");
-          scrollTarget = line;
-        }
-        mark.textContent = text.slice(start, end);
+        if (slot === plan.currentSlot) mark.classList.add("current");
+        mark.textContent = row.text.slice(start, end);
         line.append(mark);
         cursorAt = end;
         slot += 1;
       }
-      if (cursorAt < text.length) line.append(document.createTextNode(text.slice(cursorAt)));
+      if (cursorAt < row.text.length) line.append(document.createTextNode(row.text.slice(cursorAt)));
     } else {
-      line.textContent = text;
+      line.textContent = row.text;
     }
-    hits += ranges.length;
-    previousText = text;
-    repeatNode = line;
-    repeatCount = 1;
+    nodes.push(line);
     fragment.append(line);
   }
   host.replaceChildren(fragment);
+  const scrollTarget = plan.scrollIndex >= 0 ? nodes[plan.scrollIndex] : null;
   if (scrollTarget) {
     const target = scrollTarget.offsetTop - host.clientHeight / 2 + scrollTarget.offsetHeight / 2;
     host.scrollTop = Math.max(0, target);
@@ -11719,12 +9194,156 @@ function renderTerminalNow() {
   } else if (state.follow) {
     host.scrollTop = host.scrollHeight;
   }
-  updateTerminalHits(hits, currentSlot, Boolean(view && view.query));
+  updateTerminalHits(plan.hits, plan.currentSlot, Boolean(view && view.query));
+  renderRawResults();
+}
+
+/* -------------------------------------------------- 原始串口：搜索命中的结果层
+ * 两类条件的去处不同：级别/模块/排除/只看错误/折叠重复 = **改行集合** ⇒ 直接在终端
+ * 正文里隐藏（`terminalRowPlan`）；搜索 = “在哪里” ⇒ 正文高亮 + 这一层给一份可跳回的
+ * 命中清单。结果层不是第二份正文：每一行都是行模型里的第 N 行（同一份 `source.lines`）。
+ * 条件判定与文案在 `js/model/raw-results.js`。 */
+
+function rawResultSource() {
+  const sources = (typeof attachedLog !== "undefined" && attachedLog && attachedLog.sources) || null;
+  return sources ? sources.raw : null;
+}
+
+function renderRawResults() {
+  const host = $("result-raw");
+  const list = $("resultRows-raw");
+  const title = $("resultTitle-raw");
+  const note = $("resultNote-raw");
+  if (!host || !list) return;
+  const source = rawResultSource();
+  // 只有**终端排版**时才需要这一层：按行显示时，搜索本来就直接画在行视图里。
+  if (!source || !terminalOn()) {
+    host.hidden = true;
+    list.textContent = "";
+    if (title) title.textContent = "";
+    delete host.dataset.signature;
+    return;
+  }
+  const view = source.view;
+  const criteria = resultCriteria(view);
+  if (!criteria.length) {
+    host.hidden = true;
+    list.textContent = "";
+    // 隐藏时把旧标题也抹掉：不清的话下一次「清除」之后标题还写着上一轮的关键词。
+    if (title) title.textContent = "";
+    delete host.dataset.signature;
+    return;
+  }
+  host.hidden = false;
+  if (title) title.textContent = rawResultTitle(criteria);
+  const signature = rawResultSignature(source, view);
+  if (host.dataset.signature === signature) return;
+  host.dataset.signature = signature;
+  const result = rawResultRows(source, view);
+  list.textContent = "";
+  if (note) {
+    note.textContent = rawResultNote(result);
+    note.dataset.state = result.total ? "" : "none";
+  }
+  const fragment = document.createDocumentFragment();
+  for (const row of result.rows) {
+    const item = document.createElement("li");
+    item.className = "result-row";
+    item.dataset.line = String(row.line);
+    if (row.seq !== null) item.dataset.seq = String(row.seq);
+    const time = lineTimeLabel(source, source.baseIndex + row.index, row.text);
+    if (time) {
+      const stamp = document.createElement("span");
+      stamp.className = "result-time";
+      stamp.textContent = time;
+      item.appendChild(stamp);
+    }
+    const body = document.createElement("span");
+    body.className = "result-text";
+    appendLineBody(body, row.text, row.ranges);
+    item.appendChild(body);
+    const where = document.createElement("span");
+    where.className = "result-where";
+    where.textContent = rawResultWhere(row);
+    item.appendChild(where);
+    item.title = "点一下跳到终端里的这一行并高亮";
+    item.addEventListener("click", () => jumpToRawResult(row.line, row.text));
+    fragment.appendChild(item);
+  }
+  list.appendChild(fragment);
+  host.dataset.rows = String(result.rows.length);
+}
+
+/* 证据行号 → 终端里的行下标（终端只记着**本次连接**收到的行）。找不到就返回 null —— 不估算。
+ *
+ * 优先按**命中那段文字**找（与全文件搜索的 `findLineIndex` 同一思路），因为终端是字节重放：
+ * `\r\n` 让内容落在上一行、新空行继承同一条行号，纯按行号找会差一行。行号映射留作兜底。 */
+function termRowForLine(lineNo, text) {
+  const state = termState();
+  const snapshot = termSnapshotRows(state);
+  const rowsText = snapshot.map((row) => (row.at ? `${row.before}${row.at}${row.after}` : row.before));
+  const target = String(text || "").trim();
+  if (target) {
+    const trimmed = rowsText.map((row) => row.replace(/\s+$/, ""));
+    const exact = trimmed.indexOf(target);
+    if (exact >= 0) return exact;
+    const hits = [];
+    trimmed.forEach((row, index) => { if (row.includes(target)) hits.push(index); });
+    if (hits.length) return hits[0];
+  }
+  const want = Number(lineNo);
+  if (!Number.isFinite(want)) return null;
+  for (let index = 0; index < state.lns.length; index += 1) {
+    if (Number(state.lns[index]) === want) return index;
+  }
+  return null;
+}
+
+/* 指一下那一行：滚到可见处并高亮（只改样式与本窗滚动，不改内容）。
+ * 标记**留着**（与按行显示那边的 `data-hit` 同一种寿命）：换一处定位时才把旧的摘掉。 */
+function highlightTerminalRow(row) {
+  const host = $("termLines");
+  if (!host) return;
+  const node = host.childNodes[row];
+  if (!node) return;
+  for (const other of host.querySelectorAll('.term-row[data-located="1"]')) {
+    delete other.dataset.located;
+  }
+  node.dataset.located = "1";
+  const target = node.offsetTop - host.clientHeight / 2 + node.offsetHeight / 2;
+  host.scrollTop = Math.max(0, target);
+}
+
+function jumpToRawResult(lineNo, text) {
+  const row = termRowForLine(lineNo, text);
+  if (row === null) {
+    // 映射缺失就如实说 —— 不跳到“差不多”的行。
+    const source = rawResultSource();
+    if (source) {
+      paneNotice(source, `第 ${lineNo} 行没有对应的终端位置：终端只记着本次连接，原文见 raw.bin`);
+    }
+    return false;
+  }
+  highlightTerminalRow(row);
+  return true;
+}
+
+/* 结果层的「清除」：只清搜索（不动级别/模块这类筛选），终端里被隐掉的行随之回来。 */
+function wireResultLayer() {
+  const button = $("resultClear-raw");
+  if (!button) return;
+  button.addEventListener("click", () => {
+    const source = rawResultSource();
+    if (!source) return;
+    source.view.query = "";
+    if (source.searchInput) source.searchInput.value = "";
+    refreshView(app.log, "raw");
+  });
 }
 
 function wireTerminalView() {
   const button = $("terminal-raw");
-  if (button) button.addEventListener("click", () => setTerminalView(!terminalOn()));
+  if (button) button.addEventListener("click", () => setTerminalView(!terminalOn(), { remember: true }));
   const host = $("termLines");
   if (host) {
     host.addEventListener("scroll", () => {
@@ -12319,6 +9938,16 @@ function boot() {
   for (const id of ["flashConfirm", "resetPulse"]) {
     if ($(id)) $(id).addEventListener("change", updateButtons);
   }
+  // 采集时长也是摘要的一部分：改数字就重算那一行（不触发任何动作）。
+  if ($("observeSeconds")) $("observeSeconds").addEventListener("input", renderRunPreview);
+  if ($("observeBackspace")) {
+    $("observeBackspace").addEventListener("change", () => {
+      app.prefs.backspace = currentBackspace();
+      app.prefs.backspaceSet = true;
+      savePrefs();
+      refreshCmdHint();
+    });
+  }
   if ($("runTarget")) $("runTarget").addEventListener("change", () => renderRunFirmwares());
   // 换固件：只换选中项（目标跟着它推导，套件跟着换）—— 不连接、不烧录。
   if ($("runFirmware")) $("runFirmware").addEventListener("change", () => {
@@ -12383,6 +10012,7 @@ function boot() {
   wireConsoleInput();
   wirePaneCapture();
   wireTerminalView();
+  wireResultLayer();
   wireCommandDock();
   window.addEventListener("hashchange", () => {
     const match = /run=([^&]+)/.exec(window.location.hash);

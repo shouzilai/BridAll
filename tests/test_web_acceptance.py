@@ -458,6 +458,16 @@ def check_serial_settings() -> None:
         )
         check("带串口参数连接 = 202", status == 202, f"{status} {payload}")
         serial = (payload.get("observe") or {}).get("serial") or {}
+        terminal = (payload.get("observe") or {}).get("terminal") or {}
+        check("会话快照给了 terminal.projection（默认 false：不拿串口去猜终端）",
+              isinstance(terminal.get("projection"), bool) and terminal.get("projection") is False,
+              json.dumps(terminal, ensure_ascii=False)[:200])
+        from webconsole import device_registry, target_profile  # noqa: PLC0415
+
+        check("设备登记与传输声明都能写 terminal_console（默认不声明）",
+              device_registry.DeviceSpec.__dataclass_fields__["terminal_console"].default is False
+              and target_profile.TransportSpec.__dataclass_fields__["terminal_console"].default is False,
+              "")
         check("服务端把这一套参数当成生效值",
               str((serial.get("effective") or {}).get("baud")) == "9600",
               json.dumps(serial.get("effective"), ensure_ascii=False))
@@ -700,9 +710,11 @@ def check_sniff_progress_and_the_concurrency_gate() -> None:
           and re.search(r"\.sniff-progress\s+progress\s*\{[^}]*width:\s*\d+px", style_css) is not None
           and '"sniffProgress"' in re.search(r"const PANE_GAP_NODES = \[([^\]]*)\]", app_js).group(1),
           "")
+    observe_js = (CONSOLE_DIR / "static" / "js" / "model" / "observe.js").read_text(encoding="utf-8")
     check("页面只从状态快照读进度（不读上一轮结果）",
-          "function sniffProgressModel(sniff, busy)" in app_js
-          and "sniff.last" not in app_js.split("function sniffProgressModel(sniff, busy)", 1)[1].split("\n}\n", 1)[0],
+          "function sniffProgressModel(sniff, busy)" in observe_js
+          and "function sniffProgressModel(sniff, busy)" not in app_js
+          and "sniff.last" not in observe_js.split("function sniffProgressModel(sniff, busy)", 1)[1].split("\n  }\n", 1)[0],
           "")
 
     work = Path(tempfile.mkdtemp())
@@ -973,7 +985,8 @@ def check_case_surface_and_run_state_follow_the_truth() -> None:
           and "function setSplitColumns(" not in app_js
           # 手势与几何都还在：4 根分隔条、flex 分宽度
           and index_html.count('class="split-bar"') == 4
-          and "function paneView(" in app_js and "function applyRowLayout(" in app_js,
+          and "function paneView(" in (CONSOLE_DIR / "static" / "js" / "model" / "log-store.js").read_text(encoding="utf-8")
+          and "function applyRowLayout(" in app_js,
           "")
 
     # ⚠️ 用户实测（2026-10-17）：点「阅读位」四个窗口都对上了；接着把某个窗口收成标签，
@@ -1016,10 +1029,14 @@ def check_window_source_isolation_contract() -> None:
     """
     print("\n[9] 五窗来源隔离：事件→窗口的映射与串窗自检")
     app_js = (CONSOLE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    # 映射表与 eventToSource 住在纯模型里（`static/js/model/event-route.js`），
+    # 组合根只解构使用 —— 判据跟着模型走，同时盯住 app.js 不再长出第二份。
+    event_route_js = (CONSOLE_DIR / "static" / "js" / "model" / "event-route.js").read_text(encoding="utf-8")
     check(
         "事件→窗口的映射是一张显式表，未分类的不进任何窗",
-        "const EVENT_WINDOW_BY_KIND = Object.freeze({" in app_js
-        and "function eventToSource(event)" in app_js
+        "const EVENT_WINDOW_BY_KIND = Object.freeze({" in event_route_js
+        and "function eventToSource(event)" in event_route_js
+        and "function eventToSource(event)" not in app_js
         and "routed.source === null" in app_js
         and "noteUnclassified(event, routed.reason)" in app_js,
         "",
@@ -1040,7 +1057,7 @@ def check_window_source_isolation_contract() -> None:
         "",
     )
     table_match = re.search(
-        r"const EVENT_WINDOW_BY_KIND = Object\.freeze\(\{(.*?)\n\}\);", app_js, re.S
+        r"const EVENT_WINDOW_BY_KIND = Object\.freeze\(\{(.*?)\n\s*\}\);", event_route_js, re.S
     )
     mapped = set(re.findall(r'^\s*"?([a-z_.]+)"?:\s*"[a-z]+"', table_match.group(1), re.M)) if table_match else set()
     body = app_js.split("function applyEvent(event, touched) {", 1)
@@ -1133,12 +1150,15 @@ def check_raw_terminal_view() -> None:
     """原始串口的终端视图（O14B）：按字节重放回车/退格/光标，只换显示不改证据。"""
     print("\n[11] 原始串口终端视图：按字节重放光标、回车与退格")
     app_js = (CONSOLE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    terminal_js = (CONSOLE_DIR / "static" / "js" / "model" / "terminal.js").read_text(encoding="utf-8")
     index_html = (CONSOLE_DIR / "static" / "index.html").read_text(encoding="utf-8")
     observe_py = (CONSOLE_DIR / "observe.py").read_text(encoding="utf-8")
     style_css = (CONSOLE_DIR / "static" / "style.css").read_text(encoding="utf-8")
     check(
-        "每一行原始字节跟着行事件一起发（超长只带前一段并标截断）",
-        'fields["bytes_hex"] = keep.hex()' in observe_py
+        "终端吃实时字节块（行事件不再带 bytes_hex，只留截断标记）",
+        # 终端吃的是**实时字节块**（`term/rx`）；行事件不再带 bytes_hex（两个源会抢状态机）。
+        'dir="rx", bytes_hex=chunk.hex(),' in observe_py
+        and 'fields["bytes_hex"] = keep.hex()' not in observe_py
         and 'fields["bytes_truncated"] = True' in observe_py
         and "RAW_BYTES_HEX_MAX = 8192" in observe_py,
         "",
@@ -1151,12 +1171,27 @@ def check_raw_terminal_view() -> None:
         "",
     )
     check(
-        "回车/换行/退格/制表按字节处理，未知序列吞掉不崩",
-        "if (byte === 0x0d)" in app_js
-        and "if (byte === 0x0a)" in app_js
-        and "if (byte === 0x08)" in app_js
-        and "if (byte === 0x09)" in app_js
-        and "termCsi(state, params, String.fromCharCode(feed[at]));" in app_js,
+        "回车/换行/退格/制表按字节处理，未知序列吞掉不崩（实现在 model/terminal.js）",
+        "if (byte === 0x0d)" in terminal_js
+        and "if (byte === 0x0a)" in terminal_js
+        and "if (byte === 0x08 || byte === 0x7f) {" in terminal_js
+        and "if (byte === 0x09)" in terminal_js
+        and "termCsi(state, params, String.fromCharCode(feed[at]));" in terminal_js
+        and "if (byte === 0x0d)" not in app_js
+        and "termCsi(state, params, String.fromCharCode(feed[at]));" not in app_js,
+        "",
+    )
+    check(
+        "分块 UTF-8 与 CSI 跨块的残尾留在状态里等下一段（不是丢掉）",
+        "state.partial = feed.slice(index);" in terminal_js
+        and "state.partial.length" in terminal_js
+        and "new TextDecoder(\"utf-8\", { fatal: false })" in terminal_js,
+        "",
+    )
+    check(
+        "BS(0x08) 与 DEL(0x7F) 都按退格处理（只认一个就是“删了字还在”）",
+        "if (byte === 0x08 || byte === 0x7f) {" in terminal_js
+        and "byte < 0x20 || byte === 0x7f" not in terminal_js,
         "",
     )
     check(
@@ -1167,12 +1202,54 @@ def check_raw_terminal_view() -> None:
     )
     check(
         "筛选与搜索直接作用在终端正文（与行视图同一套模型）",
-        "if (filtering && hiddenReason(view, text)) continue;" in app_js
-        and "if (dedupe && previousText === text && repeatNode) {" in app_js
-        and "const ranges = re ? matchRanges(re, text) : [];" in app_js
-        and "updateTerminalHits(hits, currentSlot, Boolean(view && view.query));" in app_js
+        "if (filtering && hidden(text)) continue;" in terminal_js
+        and "if (dedupe && previousText === text && repeatRow) {" in terminal_js
+        and "const ranges = rangesOf(text) || [];" in terminal_js
+        and "hidden: (text) => hiddenReason(view, text)," in app_js
+        and "ranges: (text) => (re ? matchRanges(re, text) : [])," in app_js
+        and "updateTerminalHits(plan.hits, plan.currentSlot, Boolean(view && view.query));" in app_js
         and '.term-row[data-repeat]::after { content: " ×" attr(data-repeat);' in
         (CONSOLE_DIR / "static" / "style.css").read_text(encoding="utf-8"),
+        "",
+    )
+    check(
+        "终端投影下「复制」复制的是屏幕可见文本（不是被遮住的行视图）",
+        "function terminalVisibleText()" in app_js
+        and 'if (id === "raw" && terminalOn()) {' in app_js
+        and 'const host = $("termLines");' in app_js
+        and 'host.querySelectorAll(".term-row")' in app_js
+        and "return terminalCopyText(" in app_js
+        and "function terminalCopyText(rowTexts) {" in terminal_js
+        and "已复制终端" in app_js
+        and 'trimeEnds' not in app_js,
+        "",
+    )
+    check(
+        "终端排版下有搜索命中清单（容器 + 逐行结构）",
+        'id="result-raw"' in index_html
+        and 'id="resultRows-raw"' in index_html
+        and 'id="resultClear-raw"' in index_html
+        and 'id="resultTitle-raw"' in index_html
+        and 'id="resultNote-raw"' in index_html,
+        "",
+    )
+    check(
+        "结果层由模型算、由页面画（条件/签名/文案不在页面里）",
+        "function renderRawResults()" in app_js
+        and "const result = rawResultRows(source, view);" in app_js
+        and "if (host.dataset.signature === signature) return;" in app_js
+        and "renderRawResults();" in app_js
+        and "function resultCriteria(view) {" in
+        (CONSOLE_DIR / "static" / "js" / "model" / "raw-results.js").read_text(encoding="utf-8"),
+        "",
+    )
+    check(
+        "点一条命中跳回终端：文本优先、行号兜底（终端是字节重放，纯行号会差一行）",
+        "function termRowForLine(lineNo, text)" in app_js
+        and "const exact = trimmed.indexOf(target);" in app_js
+        and "if (Number(state.lns[index]) === want) return index;" in app_js
+        and "jumpToRawResult(row.line, row.text)" in app_js
+        and 'item.dataset.line = String(row.line);' in app_js,
         "",
     )
     check(
@@ -1180,6 +1257,540 @@ def check_raw_terminal_view() -> None:
         'if (id === "raw" && terminalOn()) renderTerminalNow();' in app_js
         and 'if (source.el.id === "lines-raw" && terminalOn()) renderTerminalNow();' in app_js
         and 'const terminalOwns = Boolean(source.el && source.el.id === "lines-raw" && terminalOn());' in app_js,
+        "",
+    )
+
+
+    check(
+        "终端默认视图由设备声明给（用户手选过则用户优先，手动开关保留）",
+        "function applyTerminalProjection(observe)" in app_js
+        and "const picked = app.prefs && app.prefs.terminalChoice;" in app_js
+        and 'setTerminalView(picked ? picked === "on" : observe.terminal.projection === true);' in app_js
+        and "applyTerminalProjection(observe);" in app_js
+        and "setTerminalView(!terminalOn(), { remember: true })" in app_js
+        and 'terminalChoice: saved.terminalChoice === "on" || saved.terminalChoice === "off"' in app_js,
+        "",
+    )
+    check(
+        "手动开关一个字都没删（按钮与按下态还在）",
+        'id="terminal-raw"' in index_html
+        and 'if (button) button.setAttribute("aria-pressed", on ? "true" : "false");' in app_js,
+        "",
+    )
+    observe_py = (CONSOLE_DIR / "observe.py").read_text(encoding="utf-8")
+    check(
+        "切到终端视图时把这一窗已有的行补进去（不补就是一片空白）",
+        "function backfillTerminalRows()" in app_js
+        and "backfillTerminalRows();" in app_js
+        and 'const lines = source ? source.lines : [];' in app_js,
+        "",
+    )
+    check(
+        "工具窗保持一条 TX 一行（不合并、不改行身份）",
+        "mergeTerminalKeyLine" not in app_js
+        and "TOOL_KEY_MERGE_MS" not in app_js
+        and "tx_source" not in observe_py
+        and 'add("tool", feed(store, "tool", event.line, event.ts, { defer, event_seq: event.event_seq }));' in app_js,
+        "",
+    )
+
+
+def check_frontend_models_live_outside_the_page() -> None:
+    """前端纯模型分文件装载：页面按序引入、app.js 不留第二份实现、静态子目录与 gzip 可用。"""
+    print("\n[12] 前端纯模型：分文件装载、唯一实现、静态子目录与 gzip")
+    static_dir = CONSOLE_DIR / "static"
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    index_html = (static_dir / "index.html").read_text(encoding="utf-8")
+    model_dir = static_dir / "js" / "model"
+    models = sorted(item.name for item in model_dir.glob("*.js"))
+    check("模型文件在 static/js/model 下", {"sources.js", "format.js", "search.js", "terminal.js", "raw-results.js"} <= set(models), str(models))
+    tags = re.findall(r'<script src="(/static/[^"]+)"', index_html)
+    check(
+        "页面先装模型、最后装 app.js",
+        "/static/js/model/sources.js" in tags
+        and "/static/js/model/format.js" in tags
+        and "/static/js/model/search.js" in tags
+        and "/static/js/model/terminal.js" in tags
+        and "/static/js/model/raw-results.js" in tags
+        and tags.index("/static/js/model/sources.js") < tags.index("/static/app.js")
+        and tags.index("/static/js/model/format.js") < tags.index("/static/app.js")
+        and tags.index("/static/js/model/log-filter.js") < tags.index("/static/js/model/raw-results.js")
+        and tags.index("/static/js/model/locate.js") < tags.index("/static/js/model/search.js")
+        and tags.index("/static/js/model/search.js") < tags.index("/static/app.js")
+        and tags.index("/static/js/model/terminal.js") < tags.index("/static/app.js")
+        and tags.index("/static/js/model/raw-results.js") < tags.index("/static/app.js")
+        and tags[-1] == "/static/app.js",
+        str(tags),
+    )
+    check(
+        "app.js 只解构命名空间",
+        "= globalThis.PWModelFormat" in app_js and "= globalThis.PWModelSources" in app_js
+        and "= globalThis.PWModelSearch" in app_js and "= globalThis.PWModelTerminal" in app_js
+        and "= globalThis.PWModelRawResults" in app_js,
+        "",
+    )
+    log_source_js = (model_dir / "log-source.js").read_text(encoding="utf-8")
+    check(
+        "行正文按终端语义画（退格真的删字，不把控制字节摆出来）",
+        "function visibleLineText(text)" in log_source_js
+        and "visibleLineText," in log_source_js
+        and "function appendLineBody(node, text, ranges)" in app_js
+        and "appendLineBody(node, item.text, item.ranges)" in app_js
+        and "appendLineBody(node, item.text, null)" in app_js
+        and "appendLineBody(body, row.text, row.ranges)" in app_js
+        and "node.textContent = visibleControls(item.text)" not in app_js,
+        "",
+    )
+    check(
+        "一条行事件只长一行（行内 CR 不再被当成换行，否则行号映射会漂）",
+        'clean.replace(/\\r\\n?/g, "\\n")' not in log_source_js
+        and 'clean.split("\\n")' in log_source_js,
+        "",
+    )
+    moved = (
+        "toEpochMs", "beijingParts", "beijingClock", "beijingStamp", "parseLine", "isErrorLine",
+        "lineTime", "formatDuration", "byteUnits", "compactDuration", "shortTime", "shortSha",
+        # 全文件搜索的纯函数（`js/model/search.js`）：文案、Range 与找行都不再留在页面里。
+        "searchHitLabel", "searchJumpRange", "searchRunningText", "searchDoneText",
+        "searchTextCandidates", "findLineIndex",
+        # 终端状态机（`js/model/terminal.js`）：字节 → 行×列的重放全在那一份里。
+        "createTermState", "termRowChars", "termWriteChar", "termNewline", "termEraseToEnd",
+        "termClearScreen", "termCsi", "termHexBytes", "termSnapshotRows",
+    )
+    second = [name for name in moved if re.search(r"^function %s\(" % name, app_js, re.M)]
+    check("app.js 里没有第二份实现", not second, "；".join(second))
+    check(
+        "搜索结果、证据候选与范围都从模型里取（不是页面自己算）",
+        "searchPaneIn(evidence, searchEvidenceMap())" in app_js
+        and "searchEvidenceChoicesIn(rows, Object.values(searchEvidenceMap()))" in app_js
+        and "largestSearchEvidenceIn(rows, Object.values(searchEvidenceMap()))" in app_js,
+        "",
+    )
+    check(
+        "窗口清单只有一份",
+        "const SOURCES = [" not in app_js
+        and "const SOURCES = [" in (model_dir / "sources.js").read_text(encoding="utf-8"),
+        "",
+    )
+    check(
+        "模型不碰 DOM / 网络 / 存储 / 定时器",
+        not re.search(r"\b(document|fetch|EventSource|localStorage|sessionStorage|setTimeout|setInterval)\b",
+                      (model_dir / "format.js").read_text(encoding="utf-8")
+                      + (model_dir / "sources.js").read_text(encoding="utf-8")
+                      + (model_dir / "search.js").read_text(encoding="utf-8")
+                      + (model_dir / "terminal.js").read_text(encoding="utf-8")
+                      + (model_dir / "raw-results.js").read_text(encoding="utf-8")),
+        "",
+    )
+    check(
+        "终端状态机只有一份：页面只把字节转发进模型",
+        "function termApplyBytes(bytes) {\n  termApplyBytesInto(termState(), bytes);\n  return termState();\n}" in app_js
+        and "termApplyBytesInto(state, termHexBytes(event.bytes_hex))" in app_js
+        and "termApplyBytesInto(state, new TextEncoder()" in app_js,
+        "",
+    )
+    body = "const value = 1;\n".encode("utf-8") * 200
+    packed = console_server.pack_static(body, ".js")
+    check("文本资源会压得比原文小", packed is not None and len(packed) < len(body), "")
+    check("二进制资源不压", console_server.pack_static(b"\x00" * 4096, ".bin") is None, "")
+    check("太小的资源不压", console_server.pack_static(b"x", ".js") is None, "")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "js").mkdir()
+        (root / "a.js").write_text("a", encoding="utf-8")
+        before = console_server.static_stamp(root)
+        (root / "js" / "m.js").write_text("m", encoding="utf-8")
+        check("子目录里的新文件也会改变静态指纹", before != console_server.static_stamp(root), "")
+    assembled = console_server.build_demo_assembly()
+    running = Running(assembled)
+    try:
+        status, text = running.text("/static/js/model/format.js")
+        check("GET /static/js/model/format.js = 200", status == 200 and "PWModelFormat" in text, str(status))
+        status, _ = running.text("/static/js/model/../../server.py")
+        check("越界的静态路径 404", status == 404, str(status))
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{running.port}/static/app.js", headers={"Accept-Encoding": "gzip"}
+        )
+        with running.opener.open(request, timeout=30) as response:
+            check("请求带 gzip 时压着发", response.headers.get("Content-Encoding") == "gzip", str(response.headers))
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{running.port}/static/app.js", headers={"Accept-Encoding": "identity"}
+        )
+        with running.opener.open(request, timeout=30) as response:
+            check("不请求 gzip 时原样发", response.headers.get("Content-Encoding") is None, "")
+            check("静态资源仍然不缓存", response.headers.get("Cache-Control") == "no-store", "")
+    finally:
+        running.close()
+
+
+def check_transport_is_the_only_way_out() -> None:
+    """联网只有一个出口：页面里不再有 `fetch(` 与 `new EventSource`，全部走 transport。"""
+    print("\n[13] 传输层唯一出口：页面只经 `static/js/transport/client.js` 联网")
+    static_dir = CONSOLE_DIR / "static"
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    client_js = (static_dir / "js" / "transport" / "client.js").read_text(encoding="utf-8")
+    index_html = (static_dir / "index.html").read_text(encoding="utf-8")
+    check("页面里没有直接的 fetch(", "fetch(" not in app_js, "")
+    check("页面里没有直接的 EventSource", "new EventSource" not in app_js, "")
+    check(
+        "页面从 PWTransport 取名字",
+        "} = globalThis.PWTransport;" in app_js
+        and "jsonGet: getJson" in app_js and "jsonPost: postJson" in app_js,
+        "",
+    )
+    check(
+        "HTTP 与 SSE 都在 transport 里（各一处）",
+        client_js.count("await fetch(") == 4
+        and client_js.count("new EventSource(") == 1
+        and "jsonGet" in client_js and "jsonPost" in client_js and "rangeGet" in client_js,
+        "fetch=%d" % client_js.count("await fetch("),
+    )
+    check(
+        "transport 在 app.js 之前装载",
+        '/static/js/transport/client.js' in index_html
+        and index_html.index('/static/js/transport/client.js') < index_html.index('/static/app.js'),
+        "",
+    )
+    check(
+        "transport 不碰 DOM / 存储 / 定时器",
+        not re.search(r"\b(document|localStorage|sessionStorage|setTimeout|setInterval)\b", client_js),
+        "",
+    )
+    check(
+        "区间装载仍读得到 Content-Range 与行号基准",
+        "header: (name) => response.headers.get(name)" in client_js
+        and 'response.header("Content-Range")' in app_js
+        and 'response.header("X-Line-Base")' in app_js,
+        "",
+    )
+
+
+def check_preferences_keep_the_old_key_working() -> None:
+    """本机偏好的新键是 `ba.*`，`pw.*` 保留为兼容别名：读 ba 优先、写两份都写。"""
+    print("\n[14] 偏好键兼容：`ba.*` 是新的，`pw.*` 仍读写")
+    static_dir = CONSOLE_DIR / "static"
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    index_html = (static_dir / "index.html").read_text(encoding="utf-8")
+    doctor_html = (static_dir / "doctor.html").read_text(encoding="utf-8")
+    doctor_js = (static_dir / "doctor.js").read_text(encoding="utf-8")
+    check(
+        "页面有键别名与读写封装",
+        "function prefAliasKey(key)" in app_js
+        and 'replace(/^pw\\./, "ba.")' in app_js
+        and "function readPref(key)" in app_js and "function writePref(key, value)" in app_js,
+        "",
+    )
+    direct = [line.strip() for line in app_js.splitlines()
+              if "localStorage.getItem(" in line or "localStorage.setItem(" in line]
+    check(
+        "页面其余地方只经封装读写（不许绕过双写）",
+        len(direct) == 4 and all("prefAliasKey" in line or line.endswith("getItem(key);") or line.endswith("setItem(key, value);") for line in direct),
+        str(direct)[:160],
+    )
+    check(
+        "两处主题引导都先读 ba.theme 再退 pw.theme",
+        "localStorage.getItem('ba.theme')" in index_html and "localStorage.getItem('pw.theme')" in index_html
+        and "localStorage.getItem('ba.theme')" in doctor_html and "localStorage.getItem('pw.theme')" in doctor_html,
+        "",
+    )
+    check(
+        "体检页写主题时两份都写",
+        'THEME_ALIAS_KEY = "ba.theme"' in doctor_js
+        and "setItem(THEME_ALIAS_KEY, next)" in doctor_js
+        and "setItem(THEME_KEY, next)" in doctor_js
+        and "getItem(THEME_ALIAS_KEY)" in doctor_js,
+        "",
+    )
+
+
+def check_run_preview_summarizes_before_start() -> None:
+    """启动前在页面内给出「本次将执行」的稳定摘要：只写文字、不触发动作、也不靠原生确认框。"""
+    print("\n[15] 本次将执行：页面内摘要（与选择同源）")
+    static_dir = CONSOLE_DIR / "static"
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    index_html = (static_dir / "index.html").read_text(encoding="utf-8")
+    style_css = (static_dir / "style.css").read_text(encoding="utf-8")
+    runs_js = (static_dir / "js" / "model" / "runs.js").read_text(encoding="utf-8")
+    check(
+        "页面有一行摘要（可访问地声明它是状态）",
+        'id="runPreview"' in index_html
+        and 'role="status"' in index_html and 'aria-live="polite"' in index_html
+        and 'class="run-preview"' in index_html,
+        "",
+    )
+    check(
+        "文字在纯模型里，页面只递当前选择",
+        "function runPreviewLine(input)" in runs_js and "function runPreviewText()" in app_js,
+        "",
+    )
+    check(
+        "只在内容变了才写 DOM（不逐轮询播报）",
+        "if (box.textContent !== line) box.textContent = line;" in app_js,
+        "",
+    )
+    check(
+        "跟着选择与采集时长更新，且不触发动作",
+        "renderRunPreview();" in app_js
+        and '$("observeSeconds").addEventListener("input", renderRunPreview);' in app_js
+        and "本次将执行：先选好固件与套件" in app_js,
+        "",
+    )
+    check("样式定了高度与省略号（不推动下面布局）", ".run-preview {\n" in style_css and "text-overflow: ellipsis;" in style_css, "")
+
+
+def check_dangerous_actions_confirm_in_page() -> None:
+    """危险动作在**页面内**确认：设备 / 固件 / 危险动作 / 后果四类事实，默认焦点在「取消」。"""
+    print("\n[16] 危险动作：页面内确认层（不再用原生 confirm）")
+    static_dir = CONSOLE_DIR / "static"
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    index_html = (static_dir / "index.html").read_text(encoding="utf-8")
+    style_css = (static_dir / "style.css").read_text(encoding="utf-8")
+    check(
+        "页面里有确认层（dialog + 取消/确认按钮）",
+        'id="riskDialog"' in index_html and 'id="riskBody"' in index_html
+        and 'id="riskCancel"' in index_html and 'id="riskOk"' in index_html
+        and 'aria-labelledby="riskTitle"' in index_html,
+        "",
+    )
+    check(
+        "确认走页面内对话框，原生 confirm 只剩兼容兜底",
+        "function confirmRisk(lines)" in app_js
+        and app_js.count("window.confirm(") == 1
+        and "typeof dialog.showModal" in app_js,
+        "window.confirm 次数=%d" % app_js.count("window.confirm("),
+    )
+    check(
+        "确认只说四类事实，不列项目包/探针命令",
+        'dangers.push("覆盖设备 Flash")' in app_js
+        and 'dangers.push("显式复位设备")' in app_js
+        and "危险动作：" in app_js and "后果：" in app_js
+        and "项目包：" not in app_js.split("async function startRun()", 1)[1].split("try {", 1)[0],
+        "",
+    )
+    check(
+        "默认焦点落在「取消」",
+        '($("riskCancel") || dialog).focus();' in app_js
+        and ".risk-dialog {" in style_css and ".risk-dialog::backdrop" in style_css,
+        "",
+    )
+
+
+def check_empty_enter_still_sends_a_newline() -> None:
+    """命令框按回车且内容为空时：发一个换行（不是静默什么都不做）。"""
+    print("\n[17] 命令框：空回车也要真的发出去")
+    app_js = (CONSOLE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    body = app_js.split("async function consoleSend() {", 1)[1].split("function wireConsoleInput()", 1)[0]
+    check(
+        "空内容走按键路径（不是 return）",
+        'if (!text.trim()) {' in body
+        and 'postJson("/api/observe/keys"' in body
+        and 'key: "Enter"' in body,
+        "",
+    )
+    check(
+        "没连接时说明为什么没发（不再无声）",
+        "没有连接设备：先选定设备并连接，再发字节" in body and "captureConnected()" in body,
+        "",
+    )
+    check(
+        "发出去之后如实报字节数与显示",
+        "已发送 ${sent.length} B：${sent.display}" in body,
+        "",
+    )
+
+
+def check_backspace_is_selectable() -> None:
+    """退格键发哪个字节可选：有的 shell 只认 0x08，有的只认 0x7F。"""
+    print("\n[18] 命令框：退格键可选 DEL 或 BS")
+    index_html = (CONSOLE_DIR / "static" / "index.html").read_text(encoding="utf-8")
+    app_js = (CONSOLE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    observe_py = (CONSOLE_DIR / "observe.py").read_text(encoding="utf-8")
+    center_py = (CONSOLE_DIR / "observe_center.py").read_text(encoding="utf-8")
+    server_py = (CONSOLE_DIR / "server.py").read_text(encoding="utf-8")
+    check(
+        "页面有退格键选择器（del / bs 两个选项）",
+        'id="observeBackspace"' in index_html
+        and 'value="del"' in index_html
+        and 'value="bs"' in index_html,
+        "",
+    )
+    keys_posts = app_js.count('postJson("/api/observe/keys"')
+    with_bs = app_js.count("backspace: currentBackspace()")
+    check(
+        "两条发键路径都带上退格键选择",
+        keys_posts >= 2 and with_bs >= 2,
+        f"发键 {keys_posts} 处 / 带 backspace {with_bs} 处",
+    )
+    check(
+        "选择记进偏好（刷新后还在）",
+        'saved.backspace === "bs" ? "bs" : "del"' in app_js
+        and "app.prefs.backspace = currentBackspace()" in app_js,
+        "",
+    )
+    check(
+        "服务端把 backspace 透传给发键",
+        "def send_keys(self, keys: object, backspace: object = None)" in observe_py
+        and 'body.get("backspace")' in server_py,
+        "",
+    )
+    check(
+        "中心层也把 backspace 往下传（漏一层就是 500）",
+        "def send_keys(self, keys: object, backspace: object = None) -> dict[str, Any]:\n        return self.session().send_keys(keys, backspace)"
+        in center_py,
+        "",
+    )
+    sys.path.insert(0, str(CONSOLE_DIR))
+    try:
+        import console_input  # noqa: PLC0415
+
+        bs_payload, _, _ = console_input.build_keys_payload(
+            [{"key": "Backspace"}], line_ending="crlf", backspace="bs"
+        )
+        del_payload, _, _ = console_input.build_keys_payload(
+            [{"key": "Backspace"}], line_ending="crlf", backspace="del"
+        )
+        enter_cr, _, _ = console_input.build_keys_payload(
+            [{"key": "Enter"}], line_ending="cr"
+        )
+        enter_crlf, _, _ = console_input.build_keys_payload(
+            [{"key": "Enter"}], line_ending="crlf"
+        )
+    finally:
+        if str(CONSOLE_DIR) in sys.path:
+            sys.path.remove(str(CONSOLE_DIR))
+    check(
+        "bs 发 0x08、del 发 0x7F（不是同一个字节）",
+        bs_payload == b"\x08" and del_payload == b"\x7f",
+        f"bs={bs_payload!r} del={del_payload!r}",
+    )
+    observe_py = (CONSOLE_DIR / "observe.py").read_text(encoding="utf-8")
+    bench_py = (CONSOLE_DIR / "bench_target.py").read_text(encoding="utf-8")
+    check(
+        "终端回车用自己那条声明（拿设备协议的 crlf 顶上＝一条命令跑两遍）",
+        enter_cr == b"\r" and enter_crlf == b"\r\n"
+        and 'line_ending=terminal_enter_ending(target),' in observe_py
+        and '"enter_ending": normalize_line_ending(terminal_enter_ending(target)),' in observe_py
+        and 'terminal_enter_ending="cr"' in bench_py
+        and "def terminal_enter_ending(target: Any) -> str:" in observe_py,
+        f"cr={enter_cr!r} crlf={enter_crlf!r}",
+    )
+
+
+def check_report_download_link() -> None:
+    """断言区给 report.json 直达下载入口（服务端一直支持，缺的只是页面这一条链接）。
+
+    ⚠️ 判据分两半：**页面真的有入口**（形状与生成路径），以及**入口真的能用**
+    （真服务 → 200 + 附件名 + 内容就是这次 run 的报告）。只查字符串会把“链接写死了
+    但指向别的 run”放过去。
+    """
+    print("\n[19] 断言区：report.json 直达下载")
+    index_html = (CONSOLE_DIR / "static" / "index.html").read_text(encoding="utf-8")
+    app_js = (CONSOLE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    check(
+        "断言区有证据链接容器，且排在结论之前",
+        'id="assertLinks"' in index_html
+        and index_html.index('id="assertLinks"') < index_html.index('id="paneAssert"'),
+        "",
+    )
+    body = app_js.split("function renderAssertions(assertions) {", 1)[1].split("\n}", 1)[0]
+    check(
+        "链接由结论渲染这一条路生成（不是写死的静态 <a>）",
+        "/api/runs/${encodeURIComponent(app.viewing)}/evidence/report.json?download=1" in body
+        and 'a.textContent = "report.json"' in body,
+        "",
+    )
+    check(
+        "只有正在看一次 run 时才给链接（没有对象就不编一个）",
+        "if (app.viewing) {" in body,
+        "",
+    )
+
+    work = Path(tempfile.mkdtemp(prefix="pw-report-link-"))
+    runs = work / "runs"
+    directory = runs / "20260101-120000-link-demo"
+    directory.mkdir(parents=True)
+    (directory / "raw.bin").write_bytes(b"BOOT ok\r\n")
+    (directory / "decoded.log").write_bytes(b"BOOT ok\n")
+    (directory / "manifest.json").write_text('{"schema": 1}', encoding="utf-8")
+    report = {
+        "schema": 1,
+        "run_id": directory.name,
+        "result": "PASS",
+        "assertions": [{"id": "demo", "status": "pass"}],
+    }
+    (directory / "report.json").write_text(
+        json.dumps(report, ensure_ascii=False), encoding="utf-8"
+    )
+    assembled = console_server.build_live_assembly(
+        runs,
+        sessions_dir=work / "ses",
+        imports_dir=work / "imp",
+        sniff_dir=work / "sniff",
+    )
+    running = Running(assembled)
+    try:
+        status, payload = running.call("GET", f"/api/runs/{directory.name}")
+        check(
+            "打开 run 的详情接口读出这一份报告（链接出现的前提）",
+            status == 200 and bool(payload.get("report")),
+            str(status),
+        )
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{running.port}/api/runs/{directory.name}"
+            "/evidence/report.json?download=1"
+        )
+        with running.opener.open(request, timeout=10) as response:
+            downloaded = response.read().decode("utf-8")
+            disposition = response.headers.get("Content-Disposition") or ""
+        check(
+            "链接真的能下载（200 + 附件名里是本 run 的 id）",
+            "attachment" in disposition and directory.name in disposition,
+            disposition,
+        )
+        parsed = json.loads(downloaded)
+        check(
+            "下下来的就是这份报告（PASS + 1 条断言）",
+            parsed.get("result") == "PASS" and len(parsed.get("assertions") or []) == 1,
+            downloaded[:120],
+        )
+    finally:
+        running.close()
+
+
+def check_selection_boundary_is_static() -> None:
+    """证据可复制、控件不可选：`user-select` 边界必须是**静态**规则。"""
+    print("\n[20] 文本选择边界：窗格标题不可选、日志正文可选")
+    style_css = (CONSOLE_DIR / "static" / "style.css").read_text(encoding="utf-8")
+    doctor_css = (CONSOLE_DIR / "static" / "doctor.css").read_text(encoding="utf-8")
+    tail = style_css[style_css.index("文本选择边界"):] if "文本选择边界" in style_css else ""
+    none_block = tail.split("user-select: none;")[0] if "user-select: none;" in tail else ""
+    text_block = tail.split("user-select: text;")[0] if "user-select: text;" in tail else ""
+    check(
+        "标题栏在“不可选”那一组里（.pane-head / .pane-title）",
+        ".pane-head," in none_block and ".pane-title," in none_block,
+        "",
+    )
+    check(
+        "日志正文在“可选”那一组里（.log-lines）",
+        ".log-lines," in text_block,
+        "",
+    )
+    check(
+        "两套主题各有选区色，且 ::selection 用它",
+        style_css.count("--sel:") >= 2 and "::selection { background: var(--sel); }" in style_css,
+        f"--sel {style_css.count('--sel:')} 处",
+    )
+    check(
+        "拖动时不动态切 user-select（只写静态规则）",
+        "style.setProperty(\"--user-select\"" not in style_css
+        and "user-select: none" not in style_css.split("文本选择边界")[0].split("\n")[-1],
+        "",
+    )
+    check(
+        "体检页同一口径（可选：事实/错误；不可选：工具条/按钮）",
+        "::selection { background: var(--sel); }" in doctor_css
+        and ".dh-flash { user-select: text; }" in doctor_css
+        and "label { user-select: none; }" in doctor_css,
         "",
     )
 
@@ -1197,12 +1808,21 @@ def main() -> int:
     check_history_list_reads_names_without_hashing()
     check_warm_log_surfaces_are_light()
     check_raw_terminal_view()
+    check_frontend_models_live_outside_the_page()
+    check_transport_is_the_only_way_out()
+    check_preferences_keep_the_old_key_working()
+    check_run_preview_summarizes_before_start()
+    check_dangerous_actions_confirm_in_page()
+    check_empty_enter_still_sends_a_newline()
+    check_backspace_is_selectable()
+    check_report_download_link()
+    check_selection_boundary_is_static()
     print()
     if FAILURES:
         print(f"RESULT: {len(FAILURES)} 条失败 —— " + "；".join(FAILURES))
         return 1
     print(
-        "RESULT: 全部通过（页面 / 三模式 / 历史回放 / 枚举与配置合并 / 嗅探 / 嗅探进度与并发闸门 / "
+        "RESULT: 全部通过（页面 / 三模式 / 历史回放 / 枚举与配置合并 / 嗅探 / 嗅探进度与并发闸门 / 前端纯模型 / 传输层唯一出口 / 偏好键兼容 / 运行前摘要 / 危险动作确认 / 空回车 / "
         "连接生命周期 / 收发 / 串口参数 / 公共传输实现与失败面）"
     )
     return 0

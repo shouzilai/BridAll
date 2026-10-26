@@ -29,6 +29,8 @@
   --warn: #e2b341;
   --warn-border: #6b5723;
   --accent-line: #2c5a8c;
+  /* WEBUI-001 §9：选区颜色（两套主题各自一份，不写死到组件里）。 */
+  --sel: rgba(76, 158, 248, .35);
   /* ---- 日志工作区（五窗正文、阶段卡、工具条按钮、滚动条）----
      深色调试 = 现有取值（外观零变化）；暖色工作台在 `[data-theme="warm"]` 里覆盖同一批名字。
      ⚠️ 规则里不再散落这批颜色：组件只消费令牌。 */
@@ -136,6 +138,8 @@
   --warn: #885000;
   --warn-border: #7a4a00;
   --accent-line: #b26b2a;
+  /* WEBUI-001 §9：暖色主题的选区底色（浅底上用暖色，不出现蓝）。 */
+  --sel: rgba(168, 78, 11, .22);
   /* “当前窗口”那一圈描边：暖色下跟着暖色走（深色主题那个蓝不许漏到浅底上来）。 */
   --pane-active-border: #c2762f;
   --pane-active-glow: 0 0 18px -6px rgba(217, 119, 42, .75);
@@ -768,15 +772,17 @@ h1, h2 { margin: 0; font-weight: 600; }
 
 .pane-capture {
   display: none;
-  font-family: var(--mono);
-  font-size: 11px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  border: 1px solid var(--pass);
-  color: var(--pass);
+  flex: 0 0 auto;
+  width: 10px;
+  height: 10px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--pass);
   cursor: pointer;
-  background: transparent;
 }
+
+.pane-capture:hover:not(:disabled) { background: var(--ok-border); }
 
 .log-pane[data-capture="1"] .pane-capture { display: inline-block; }
 
@@ -1131,6 +1137,22 @@ button.danger:hover:not(:disabled) { border-color: #a34b4b; color: #ffd0d0; }
   background: #202834;
   border: 1px solid var(--line);
 }
+/* 本次将执行：稳定摘要。**始终占一行**（NOWRAP + 定高），内容长短只影响省略号，
+   不动下面步骤卡与工作台的垂直位置。 */
+.run-preview {
+  margin: 8px 10px 0;
+  padding: 5px 8px;
+  border-left: 3px solid var(--accent);
+  border-radius: 3px;
+  background: var(--log-surface-3);
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.run-preview[data-ready="1"] { color: var(--text); }
 .message[data-kind="fail"] { border-color: var(--fail-border); background: #2a1b1c; }
 .message[data-kind="pass"] { border-color: var(--ok-border); background: #16281f; }
 .message[data-kind="warn"] { border-color: var(--warn-border); background: #2a2415; color: #f0d68a; }
@@ -2013,6 +2035,22 @@ td a:hover { text-decoration: underline; }
   }
 }
 
+/* 风险确认层（页面内，不用原生 confirm）。默认焦点在「取消」：危险动作不靠回车误触。 */
+.risk-dialog {
+  width: min(520px, calc(100vw - 32px));
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 18px 48px var(--panel-shadow);
+}
+.risk-dialog::backdrop { background: rgba(0, 0, 0, .55); }
+.risk-dialog h2 { margin: 0 0 10px; font-size: 15px; }
+.risk-body p { margin: 0 0 5px; font-size: 13px; line-height: 1.5; }
+.risk-body p:empty { display: none; }
+.risk-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+
 .footer {
   padding: 8px 14px 20px;
   font-size: 11px;
@@ -2042,3 +2080,135 @@ textarea:focus-visible,
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
+
+/* ======================================================================
+ * WEBUI-001 §9：文本选择边界
+ *
+ * 默认规则是“证据可复制、控件不可选”：
+ *  - 日志正文、诊断详情、错误原因、命令/路径/哈希、状态句子都能选；
+ *  - 页头/工具条/窗格标题栏/按钮/chip/分隔条/拖动柄不可选
+ *    （双击窗格标题只折叠/展开，不会选中半截文字）。
+ * ⚠️ 只写**静态**规则：拖动时不再动态切 user-select（那会打断浏览器原生选区，
+ *    历史上有判据盯着这一点）。
+ * ⚠️ `user-select` 可继承：`.pane-title` 自己没有规则，靠 `.pane-head` 这一层生效。
+ * ====================================================================== */
+::selection { background: var(--sel); }
+
+.log-lines,
+.message,
+.run-preview,
+.run-progress,
+.stage-list,
+.pane-why,
+.observe-note,
+.ident-detail,
+.panic,
+.asserts,
+.risk-body,
+#runSub,
+#observeStat,
+#sessionNote,
+#offlineDetail,
+td .links,
+.dh-summary,
+.dh-error,
+.dh-flash { user-select: text; }
+
+.topbar,
+.brand,
+.ws-head,
+.pane-head,
+.pane-title,
+.pane-find,
+.pane-tools,
+.pane-menu,
+.split-bar,
+.cmd-resize,
+.cp-head,
+.mode-btn,
+.theme-btn,
+.theme-switch,
+.doctor-link,
+.tool-ico,
+.fold-ico,
+.pane-link,
+.pane-mini,
+.pane-capture,
+.pane-stat,
+.pending-pill,
+.ident-chip,
+.observe-counts,
+.ws-stat,
+.find-hits,
+.stage > details > summary,
+button,
+select,
+label { user-select: none; }
+
+/* ------------------------------------------- 搜索命中的结果层（终端排版下）
+   只在**终端视图**且有搜索时出现：列命中行，点一行跳回终端里那一行并高亮。
+   级别/模块/排除/只看错误/折叠重复不走这一层（它们直接在终端正文里隐藏行）——
+   结果层回答的是“在哪里”，不是“藏了什么”。 */
+.result-layer {
+  display: none;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: min(45%, 260px);
+  flex-direction: column;
+  overflow: hidden;
+  border-bottom: 1px solid var(--log-row-hover);
+}
+#pane-raw[data-terminal="1"] .result-layer:not([hidden]) {
+  display: flex;
+  max-height: min(45%, 260px);
+}
+.result-layer[hidden] { display: none; }
+.result-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 8px;
+  font-size: 12px;
+  color: var(--log-muted);
+  white-space: nowrap;
+}
+.result-head .result-title { overflow: hidden; text-overflow: ellipsis; }
+.result-head .result-note { color: var(--log-muted); }
+.result-head .result-note[data-state="none"] { color: var(--warn); }
+.result-head #resultClear-raw { margin-left: auto; }
+.result-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0 0 4px;
+  list-style: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  font-family: var(--log-font-family);
+  font-size: var(--log-font-size);
+  line-height: var(--log-line-h);
+}
+.result-row {
+  display: flex;
+  gap: 8px;
+  padding: 0 8px;
+  cursor: pointer;
+  white-space: pre;
+}
+.result-row:hover { background: var(--log-row-hover); }
+.result-row .result-time { color: var(--log-muted); flex: none; }
+.result-row .result-text {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--log-text, inherit);
+}
+.result-row .result-text mark {
+  background: var(--log-mark-bg);
+  color: var(--log-mark-fg);
+  border-radius: 2px;
+}
+.result-row .result-where { color: var(--log-muted); flex: none; }
+/* 被定位到的那一行终端（只改样式，不改内容）：标记一直留着，直到下一次定位。 */
+.term-row[data-located="1"] { background: var(--loc-bg-strong); box-shadow: -3px 0 0 0 var(--loc); }
