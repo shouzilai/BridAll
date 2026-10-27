@@ -733,7 +733,7 @@ def web_chain(*, runs_dir, repository, bus=None, transport=None) -> bench_target
     plugins = bench_target.plugins_for(
         facts, registry=registry, transport=base.transport, caps=caps
     )
-    from telink_uart_tests import CATALOG, PROTOCOL
+    from telink_project_tests import CATALOG, PROTOCOL
     project = project_package.ProjectPackage(
         key=facts.project_key,
         label=facts.project_label,

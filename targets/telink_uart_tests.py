@@ -23,8 +23,8 @@ STRESS_STEPS = tuple(TestStep(stage_id='uart.stress.' + key, label=label,
     ('verify', '核对收发与错误统计', '主机与设备字节数一致，所有错误为零', 5),
     ('stop', '关闭压测实例', '释放UART和对端', 5)))
 CATALOG = TestCatalog(cases=(TestCase(case_id=CASE_ID, version=1, label='UART标准接口验收',
-    suite='smoke', kind='host_scenario', timeout_s=40, expected_duration_s=5), TestCase(case_id=STRESS_ID, version=1, label='UART数据回环压测（120秒）',
-    suite='stress', kind='host_scenario', timeout_s=145, expected_duration_s=120),))
+    suite='smoke', kind='host_scenario', requires=('device.mesh_audio_uart_v1',), timeout_s=40, expected_duration_s=5), TestCase(case_id=STRESS_ID, version=1, label='UART数据回环压测（120秒）',
+    suite='stress', kind='host_scenario', requires=('device.mesh_audio_uart_v1',), timeout_s=145, expected_duration_s=120),))
 
 class Run:
     def __init__(self):

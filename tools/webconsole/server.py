@@ -780,7 +780,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 # 设备嗅探（ / D1）：整个平台里**唯一**能发身份查询的入口。
                 # ⚠️ 打开页面 / 刷新 / 切模式 / 选固件都走不到这里 —— 只有人点“设备嗅探”。
                 # 请求体一律读掉（HTTP/1.1 keep-alive 下不读会让下一个请求解析错位）。
-                self._read_json_body()
+                body = self._read_json_body()
                 executor = getattr(self.server, "sniff", None)
                 if executor is None:
                     return self._send_error_json(
@@ -791,7 +791,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 #    而页面只能显示“与服务的连接断了”（与真正原因毫无关系）。
                 #    真到了这一步：仍然是 202 + 结果，缺的那一轮写在 notes 里。
                 try:
-                    result = executor.sniff()
+                    result = executor.sniff(ports=body["ports"]) if "ports" in body else executor.sniff()
+                except ValueError as error:
+                    return self._send_error_json(400, str(error))
                 except sniff_service.SniffBusy as error:
                     # 并发的第二轮（需求 §12.2）：**确定性 409**。闸门就在 `sniff()` 的第一行
                     # ⇒ 走到了这里说明**一个字节都没发**、也没有多探一次口。

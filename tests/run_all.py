@@ -78,6 +78,11 @@ def main() -> int:
         (f"参考适配：{path.stem}", [sys.executable, str(path)])
         for path in sorted((ROOT / "tests").glob("test_*_target.py"))
     )
+    # Target scenarios use fake contexts only, never physical devices.
+    scripts.extend(
+        (f"目标用例：{name}", [sys.executable, str(ROOT / "tests" / name)])
+        for name in ("test_telink_uart_tests.py", "test_telink_i2s_tests.py", "test_telink_project_tests.py")
+    )
     # Web 验收（需求 §6.8/§6.9/§6.10/§6.11）：与上面几项一样是**必绿**入口。
     scripts.append(
         ("Web 验收", [sys.executable, str(ROOT / "tests" / "test_web_acceptance.py")])

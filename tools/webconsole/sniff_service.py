@@ -428,6 +428,17 @@ class SniffEvidence:
         return directory
 
 
+def select_ports(candidates, requested=None):
+    """Explicit scope may narrow the enumerated candidate set, never expand it."""
+    if requested is None:
+        return tuple(candidates)
+    if not isinstance(requested, list) or not requested or any(not isinstance(p, str) for p in requested):
+        raise ValueError("ports必须是非空的候选口列表")
+    if any(p not in candidates for p in requested):
+        raise ValueError("ports含有不在当前候选清单中的通信口")
+    return tuple(dict.fromkeys(requested))
+
+
 class SniffExecutor:
     """一轮受控嗅探（构造**不碰端口**；只有 `sniff()` 会）。
 
@@ -532,7 +543,7 @@ class SniffExecutor:
         }
 
     # ----------------------------------------------------------------- 执行
-    def sniff(self) -> sniff.SniffResult:
+    def sniff(self, *, ports=None) -> sniff.SniffResult:
         """跑一轮（**显式动作**）：逐个候选口受控查询，落证据，返回结果。
 
         ⚠️ **并发闸门在第一行**（需求 §12.2）：已经有一轮在跑时抛 `SniffBusy`，
@@ -543,7 +554,7 @@ class SniffExecutor:
         #    只在这里重算；`state()` 仍读上一次的结果 —— 页面每 2 s 轮询它，
         #    不能因为一次状态读取就去枚举/探口（需求 §12.2）。
         self._candidates = self._resolve_candidates()
-        ports = self._candidates.ports
+        ports = select_ports(self._candidates.ports, ports)
         if self._progress.begin(len(ports)) is None:
             raise SniffBusy(
                 "已经有一轮设备嗅探在进行中：等它结束再点（同一时刻只允许一轮）"
