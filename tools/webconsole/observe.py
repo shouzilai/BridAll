@@ -299,7 +299,8 @@ def unwired_port_factory(port_name: str, baud: int) -> Any:
 SERIAL_DEFAULTS: dict[str, Any] = {"baud": OBSERVE_BAUD, "bytesize": 8, "parity": "N", "stopbits": 1}
 #: 允许的设置项与合法值（白名单：不认识的名字**当场拒**，不静默忽略）。
 SERIAL_CHOICES: dict[str, tuple[Any, ...]] = {
-    "baud": (1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600),
+    "baud": (1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600,
+             1500000),
     "bytesize": (5, 6, 7, 8),
     "parity": ("N", "E", "O", "M", "S"),
     "stopbits": (1, 1.5, 2),
