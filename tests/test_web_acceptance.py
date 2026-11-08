@@ -661,10 +661,11 @@ def check_sniff_progress_and_the_concurrency_gate() -> None:
     | 进度协议 | 与**两仓共用**的夹具 `fixtures/sniff_progress.json` 对字段、状态与派生百分比 |
     | 读状态零硬件动作 | 轮询 `/api/state` 期间传输替身的 `probes` / `exchanges` **一条都不涨** |
     | 并发第二轮 | 第二个 `POST /api/sniff` = **409**，且本轮没有被重开（`started_utc` 一字不变） |
+    | 逐口出卡片 | 两个口、第二个被闸门停住 ⇒ 中间那一份状态里**已问完的口已有卡片**、剩下的排成占位 |
     | 收口 | 放开闸门后本轮 `completed`、`percent=100`，第一轮照旧 202 + 卡片 |
-    | 页面结构 | 原生 `<progress>` + 可访问名称 + 状态区；行高与进度条宽由 CSS 定死 |
+    | 页面结构 | 进度只写在按钮旁那行提示（`role=status` + `aria-live`）；不再有单独的进度行 |
 
-    ⚠️ 页面那一行的**文案/进度条值**由浏览器套件（`tests/browser_e2e.js`）按**同一份夹具**核对
+    ⚠️ 页面那一行的**文案**由浏览器套件（`tests/browser_e2e.js`）按**同一份夹具**核对
     —— 这里只钉服务端契约与静态结构（无浏览器的环境也跑）。
     """
     print("\n[6] 嗅探进度与并发闸门（需求 §12.2）")
@@ -686,22 +687,23 @@ def check_sniff_progress_and_the_concurrency_gate() -> None:
     index_html = (CONSOLE_DIR / "static" / "index.html").read_text(encoding="utf-8")
     style_css = (CONSOLE_DIR / "static" / "style.css").read_text(encoding="utf-8")
     app_js = (CONSOLE_DIR / "static" / "app.js").read_text(encoding="utf-8")
-    check("页面上有那一行：原生 progress + 可访问名称 + 状态区",
-          'id="sniffProgress" role="status" aria-live="polite"' in index_html
-          and '<progress id="sniffProgressBar"' in index_html
-          and 'aria-label="设备嗅探进度"' in index_html,
+    check("进度不再单占一行：按钮旁那行提示就是状态区（读屏器照旧会念）",
+          # 用户口径（2026-11-08）：原来那条独立进度行与提示、toast 说的是同一件事 ⇒ 删掉那一条，
+          # 时间戳留在提示里。
+          'id="sniffProgress"' not in index_html
+          and re.search(r'id="sniffHint"[^>]*role="status"[^>]*aria-live="polite"', index_html) is not None,
           "")
-    check("尺寸由 CSS 定死、常驻占着那一行的高度，且登记进四窗高度预算",
-          # 用户实测：这一行一出现就把卡片行与四窗整体推一下（高 22 px）⇒ 显隐必须用
-          # `visibility`（不参与 `hidden`/`display`），高度固定、不换行。
-          'style="visibility:hidden"' in index_html
-          and 'host.style.visibility = model.visible ? "visible" : "hidden";' in app_js
-          and ".sniff-progress[hidden]" not in style_css
-          and re.search(r"\.sniff-progress\s*\{[^}]*height:\s*\d+px", style_css) is not None
-          and re.search(r"\.sniff-progress\s*\{[^}]*flex-wrap:\s*nowrap", style_css) is not None
-          and re.search(r"\.sniff-progress\s+progress\s*\{[^}]*width:\s*\d+px", style_css) is not None
-          and '"sniffProgress"' in re.search(r"const PANE_GAP_NODES = \[([^\]]*)\]", app_js).group(1),
+    check("那行提示不换行、过长只省略（一换行就把卡片行与四窗推下去）",
+          re.search(r"#sniffHint\s*\{[^}]*white-space:\s*nowrap", style_css) is not None
+          and re.search(r"#sniffHint\s*\{[^}]*text-overflow:\s*ellipsis", style_css) is not None
+          and re.search(r"#sniffHint\s*\{[^}]*overflow:\s*hidden", style_css) is not None
+          and '"sniffProgress"' not in re.search(r"const PANE_GAP_NODES = \[([^\]]*)\]", app_js).group(1),
           "")
+    check("还没轮到的口有占位卡（看得见这一轮还剩几个、卡在谁身上）",
+          'sniff-card pending' in app_js
+          and re.search(r"\.sniff-card\.pending\s*\{", style_css) is not None,
+          "")
+
     observe_js = (CONSOLE_DIR / "static" / "js" / "model" / "observe.js").read_text(encoding="utf-8")
     check("页面只从状态快照读进度（不读上一轮结果）",
           "function sniffProgressModel(sniff, busy)" in observe_js
@@ -710,7 +712,13 @@ def check_sniff_progress_and_the_concurrency_gate() -> None:
           "")
 
     work = Path(tempfile.mkdtemp())
-    fake = FakeTransport({PORT_GENERIC: IDENTITY_LINE}, enumerated=(PORT_GENERIC,))
+    #: 第二个口：拿来证明「问完一个口就先把它的卡片交出来、剩下的口排成占位」。
+    #: 它会在 `exchange` 里被闸门停住，于是我们有机会读到**这一轮中间**那一份状态。
+    port_second = "socket://127.0.0.1:8798"
+    fake = FakeTransport(
+        {PORT_GENERIC: IDENTITY_LINE, port_second: IDENTITY_LINE},
+        enumerated=(PORT_GENERIC, port_second),
+    )
     assembled = console_server.build_live_assembly(
         work / "runs", sessions_dir=work / "ses", imports_dir=work / "imp",
         transport=fake.as_transport(), sniff_dir=work / "sniff",
@@ -733,13 +741,14 @@ def check_sniff_progress_and_the_concurrency_gate() -> None:
         sniff_calls["conflict"] += 1
         return real_conflict(port)
 
-    def gated(*args, **kwargs):
-        # 停在这里等闸门：第一轮于是**真的**停在端口里，我们才能在它跑着的时候读状态、
-        # 再打第二次 —— 一个"已经跑完"的轮次证明不了并发闸门。
+    def gated(port, *args, **kwargs):
+        # 只把**第二个口**停住：第一个口照常答完，于是"问完的口已经有卡片"这件事
+        # 能在这一轮中间被抓到（整轮跑完之后再看就什么都证明不了）。
         sniff_calls["exchange"] += 1
-        entered.set()
-        release.wait(5)
-        return real_exchange(*args, **kwargs)
+        if str(port) == port_second:
+            entered.set()
+            release.wait(5)
+        return real_exchange(port, *args, **kwargs)
 
     assembled.sniff._access = counted_access
     assembled.sniff._conflict = counted_conflict
@@ -766,20 +775,28 @@ def check_sniff_progress_and_the_concurrency_gate() -> None:
     worker = threading.Thread(target=first_round, daemon=True)
     worker.start()
     try:
-        check("第一轮真的走进了那个口（正在等回答）", entered.wait(5), str(fake.exchanges))
+        check("第一轮真的走进了第二个口（第一个口已问完，正卡在第二个）",
+              entered.wait(10), str(fake.exchanges))
         before = dict(sniff_calls)
         row: dict = {}
+        partial: dict = {}
         for _ in range(20):
             _, state = running.call("GET", "/api/state")
-            row = ((state.get("sniff") or {}).get("progress")) or {}
-            if row.get("state") == "running":
+            block = state.get("sniff") or {}
+            row = block.get("progress") or {}
+            partial = block.get("partial") or {}
+            if row.get("state") == "running" and row.get("completed_ports") == 1:
                 break
             time.sleep(0.02)
-        check("进度是 running 且指着正在问的那个口",
-              row.get("state") == "running" and row.get("current_port") == PORT_GENERIC
-              and row.get("total_ports") == 1 and row.get("completed_ports") == 0
-              and row.get("percent") == 0,
+        check("进度是 running：第一个口已完成、正指着第二个口",
+              row.get("state") == "running" and row.get("current_port") == port_second
+              and row.get("total_ports") == 2 and row.get("completed_ports") == 1
+              and row.get("percent") == 50,
               json.dumps(row, ensure_ascii=False))
+        check("问完的口当场就有卡片、还没轮到的口排成占位（不用等整轮跑完）",
+              [card.get("port") for card in (partial.get("cards") or [])] == [PORT_GENERIC]
+              and list(partial.get("pending") or []) == [port_second],
+              json.dumps(partial, ensure_ascii=False)[:240])
         check("反复读 /api/state 不产生任何端口动作（进度读的只是内存快照）",
               sniff_calls == before,
               f"嗅探自己的调用 {before} → {dict(sniff_calls)}")
@@ -802,14 +819,14 @@ def check_sniff_progress_and_the_concurrency_gate() -> None:
                 break
             time.sleep(0.05)
         check("放开闸门后收口成 completed：计数到位、百分比 100、本轮没被重开",
-              row.get("state") == "completed" and row.get("completed_ports") == 1
+              row.get("state") == "completed" and row.get("completed_ports") == 2
               and row.get("percent") == 100 and str(row.get("started_utc") or "") == started,
               json.dumps(row, ensure_ascii=False))
         check("第一轮照旧 202 + 卡片（进度收口不影响结论）",
               box.get("status") == 202
               and [(card.get("num"), card.get("port"))
                    for card in ((box.get("payload") or {}).get("sniff") or {}).get("cards") or []]
-              == [(1, PORT_GENERIC)],
+              == [(1, PORT_GENERIC), (2, port_second)],
               json.dumps(box, ensure_ascii=False)[:200])
     finally:
         release.set()

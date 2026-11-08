@@ -208,31 +208,32 @@ async function runDesktop(browser) {
   await shot(page, 'desktop-01-idle.png');
 
   // ---- 嗅探
-  // ⚠️ 先装一个**进度记录器**再点：这一轮真跑的时候，页面上的进度行长什么样是
-  //    "做过"与"看起来做过"的唯一区别（录下来，不猜）。
+  // ⚠️ 先装一个**记录器**再点，录两样东西：
+  //    ① 按钮旁那句话（`#sniffHint`）—— 用户口径（2026-11-08）：单独的进度行删掉了，
+  //       进度 / 结果 / 完成时刻都写在这一行；
+  //    ② 卡片区里"已问完"与"还没轮到"的张数 —— 逐口出卡片是这一轮的新行为。
   await page.evaluate(() => {
-    globalThis.__d10Seen = [];
-    globalThis.__d10Timer = setInterval(() => {
-      const row = document.getElementById('sniffProgress');
-      // ⚠️ 这一行**常驻占着那一行的高度**（显隐用 visibility）⇒ "看得到"不能再读
-      //    `row.hidden`（它永远是 false），要读计算出来的 visibility。
-      if (!row || getComputedStyle(row).visibility === 'hidden') return;
-      const text = String((document.getElementById('sniffProgressText') || {}).textContent || '').trim();
-      const bar = document.getElementById('sniffProgressBar');
-      const last = globalThis.__d10Seen[globalThis.__d10Seen.length - 1];
-      const record = { text: text, bar: bar ? Number(bar.value) : NaN };
-      if (!last || last.text !== record.text || last.bar !== record.bar) {
-        globalThis.__d10Seen.push(record);
+    globalThis.__sniffSeen = [];
+    globalThis.__sniffTimer = setInterval(() => {
+      const hint = document.getElementById('sniffHint');
+      const text = String((hint || {}).textContent || '').trim();
+      const done = document.querySelectorAll('#sniffCards .sniff-card:not(.pending)').length;
+      const pending = document.querySelectorAll('#sniffCards .sniff-card.pending').length;
+      const last = globalThis.__sniffSeen[globalThis.__sniffSeen.length - 1];
+      const record = { text: text, done: done, pending: pending };
+      if (!last || last.text !== record.text || last.done !== record.done
+          || last.pending !== record.pending) {
+        globalThis.__sniffSeen.push(record);
       }
     }, 100);
   });
   await page.click('#sniffBtn');
-  await page.waitForSelector('#sniffCards .sniff-card', { timeout: 90000 });
+  await page.waitForSelector('#sniffCards .sniff-card:not(.pending)', { timeout: 90000 });
   await page.evaluate(() => {
-    if (globalThis.__d10Timer) clearInterval(globalThis.__d10Timer);
-    globalThis.__d10Timer = 0;
+    if (globalThis.__sniffTimer) clearInterval(globalThis.__sniffTimer);
+    globalThis.__sniffTimer = 0;
   });
-  const cardCount = await page.locator('#sniffCards .sniff-card').count();
+  const cardCount = await page.locator('#sniffCards .sniff-card:not(.pending)').count();
   check('嗅探出卡片（不是 500、不是空表）', cardCount >= 1, String(cardCount));
   const ports = [];
   for (let index = 0; index < cardCount; index += 1) {
@@ -244,85 +245,93 @@ async function runDesktop(browser) {
   check('卡片上有身份状态那一行', stateText.length > 0, stateText);
   await shot(page, 'desktop-02-sniffed.png');
 
-  // ---- 需求 §12.3：逐通信口进度那一行
+  // ---- 需求 §12.3：进度只写在按钮旁那行提示 + 逐口出卡片
   //   ① 这一轮真的跑的时候，页面上出现过"正在嗅探 <口> · <已完成>/<总数>"（录下来，不猜）；
-  //   ② 跑完之后它不再停在"正在嗅探"：要么收起来，要么写明"嗅探完成 · <数> · <时刻>"
-  //      （用户实测：连点两次看到的东西逐字节相同 ⇒ 看着像"没重新启动"）；
-  //   ③ 摆一份仿真快照，量文案/进度条/可访问名称/几何（桌面与窄屏）+ reduced-motion；
-  //   ④ 两仓**共用的夹具**逐条对表（离线也能跑的那一半）。
-  const progressSeen = await page.evaluate(() => globalThis.__d10Seen || []);
-  check('嗅探进行中页面出现过进度那一行', progressSeen.length > 0,
-    progressSeen.length ? progressSeen.slice(0, 6).join(' → ') : '（这一轮太快，没录到；见下面那两条确定性判据）');
-  if (progressSeen.length) {
-    // 跑的过程中是"正在嗅探…"，跑完那一条是"嗅探完成 · 2/2 · 10:16:35"。
-    const wellFormed = progressSeen.every((row) => /^(正在嗅探|嗅探完成)/.test(row.text)
-      && Number.isFinite(row.bar));
-    const bars = progressSeen.map((row) => row.bar);
-    const monotonic = bars.every((value, index) => index === 0 || value >= bars[index - 1]);
-    check('录到的进度都长得对：文案是"正在嗅探…"或"嗅探完成 · …"、进度条不回退',
-      wellFormed && monotonic, JSON.stringify(progressSeen).slice(0, 200));
+  //   ② 跑完之后它写成"嗅探完成 · <数> · <时刻>"（用户实测：连点两次看到的东西逐字节相同
+  //      ⇒ 看着像"没重新启动"；时刻留着就是为了这个）；
+  //   ③ 逐口出卡片：摆一份"跑到一半"的快照，已问完的口是真卡片、其余是占位；
+  //   ④ 摆仿真快照量文案/几何（桌面与窄屏），且不许把四窗推一下；+ reduced-motion；
+  //   ⑤ 两仓**共用的夹具**逐条对表（离线也能跑的那一半）。
+  const sniffSeen = await page.evaluate(() => globalThis.__sniffSeen || []);
+  check('嗅探进行中页面出现过进度（按钮旁那句话）', sniffSeen.length > 0,
+    sniffSeen.length ? sniffSeen.slice(0, 6).map((row) => row.text).join(' → ')
+      : '（这一轮太快，没录到；下面还有两条确定性判据）');
+  if (sniffSeen.length) {
+    check('录到的进度都长得对：正在嗅探…／嗅探完成 · …',
+      sniffSeen.every((row) => /^(正在嗅探|嗅探完成)/.test(row.text)),
+      JSON.stringify(sniffSeen).slice(0, 240));
   }
-  check('嗅探跑完之后不再停在"正在嗅探"（收起来，或写明"嗅探完成"）',
-    await page.evaluate(() => {
-      const row = document.getElementById('sniffProgress');
-      const status = String((document.getElementById('sniffProgressText') || {}).textContent || '');
-      if (!row) return false;
-      const visibility = getComputedStyle(row).visibility;
-      return (visibility === 'hidden' || /^嗅探完成/.test(status)) && !/^正在嗅探/.test(status);
-    }),
+  check('跑完之后那句话是"嗅探完成 · <数> · <时刻>"（时间戳没删）',
+    await page.evaluate(() => /^嗅探完成 · \d+\/\d+ · \d{2}:\d{2}:\d{2}$/
+      .test(String((document.getElementById('sniffHint') || {}).textContent || '').trim())),
     JSON.stringify(await diagnostics(page)).slice(0, 160));
+  check('单独的进度行已经不在页面里（DOM 里也不留空壳）',
+    await page.evaluate(() => !document.getElementById('sniffProgress')
+      && !document.getElementById('sniffProgressBar')));
 
-  const progressHtml = await page.evaluate(() => {
-    const host = document.getElementById('sniffProgress');
-    const bar = document.getElementById('sniffProgressBar');
-    return {
-      role: host ? host.getAttribute('role') : null,
-      live: host ? host.getAttribute('aria-live') : null,
-      name: bar ? String(bar.getAttribute('aria-label') || '') : '',
-      tag: bar ? bar.tagName.toLowerCase() : '',
-      max: bar ? Number(bar.max) : 0,
+  // ③ 跑到一半：已问完的口是**真卡片**，其余是占位（正在问… / 等待中），占位不可选。
+  const liveMid = await page.evaluate(() => {
+    const pw = globalThis.PWLogWorkspace;
+    const saved = pw.observe.sniffBlock();
+    pw.observe.showSniffProgress({
+      progress: {
+        state: 'running', total_ports: 3, completed_ports: 1,
+        current_port: 'PORT-B', percent: 33, started_utc: '', updated_utc: '', reason: '',
+      },
+      partial: {
+        cards: [{
+          num: 1, scan_seq: 1, port: 'PORT-A', available: true, identity_state: 'confirmed',
+          observation: { identity_fields: { project: 'demo' } },
+        }],
+        pending: ['PORT-B', 'PORT-C'],
+      },
+    }, true);
+    const done = [...document.querySelectorAll('#sniffCards .sniff-card:not(.pending)')];
+    const ghosts = [...document.querySelectorAll('#sniffCards .sniff-card.pending')];
+    const out = {
+      donePorts: done.map((el) => String(el.querySelector('.sniff-port').textContent || '').trim()),
+      ghostPorts: ghosts.map((el) => String(el.querySelector('.sniff-port').textContent || '').trim()),
+      ghostNames: ghosts.map((el) => String(el.querySelector('.sniff-name').textContent || '').trim()),
+      hint: String((document.getElementById('sniffHint') || {}).textContent || '').trim(),
+      ghostRadios: ghosts.filter((el) => el.querySelector('input')).length,
     };
+    pw.observe.showSniffProgress(saved, false);   // 收尾：把原来那一块原样放回去
+    return out;
   });
-  check('进度那一行是可访问的：原生 progress + 名称 + 会读出来的状态区',
-    progressHtml.tag === 'progress' && progressHtml.max === 100
-    && progressHtml.role === 'status' && progressHtml.live === 'polite'
-    && progressHtml.name.length > 0,
-    JSON.stringify(progressHtml));
+  check('跑到一半：已问完的口是真卡片，其余口是"正在问…/等待中"的占位（不可选）',
+    liveMid.donePorts.join(',') === 'PORT-A'
+    && liveMid.ghostPorts.join(',') === 'PORT-B,PORT-C'
+    && liveMid.ghostNames[0] === '正在问…' && liveMid.ghostNames[1] === '等待中'
+    && liveMid.ghostRadios === 0,
+    JSON.stringify(liveMid));
+  check('跑到一半：那句话是"正在嗅探 PORT-B · 1/3"',
+    liveMid.hint === '正在嗅探 PORT-B · 1/3', liveMid.hint);
 
-  const progressPaint = async (viewport) => {
+  const hintPaint = async (viewport) => {
     if (viewport) await page.setViewportSize(viewport);
     return page.evaluate(() => {
       const pw = globalThis.PWLogWorkspace;
       const saved = pw.observe.sniffBlock();
       const read = () => {
-        const host = document.getElementById('sniffProgress');
-        const text = document.getElementById('sniffProgressText');
-        const bar = document.getElementById('sniffProgressBar');
-        const panel = document.querySelector('.cp-pick');
-        if (!host || !text || !bar || !panel) return { missing: true };
+        const hint = document.getElementById('sniffHint');
+        const head = document.querySelector('.cp-head');
+        const header = document.querySelector('header');
+        const grid = document.getElementById('logGrid');
+        if (!hint || !head || !grid) return { missing: true };
         const box = (el) => el.getBoundingClientRect();
-        const rowRect = box(host);
-        const textRect = box(text);
-        const barRect = box(bar);
-        const panelRect = box(panel);
+        const style = getComputedStyle(hint);
         return {
-          hidden: host.hidden,
-          visibility: getComputedStyle(host).visibility,
-          text: String(text.textContent || '').trim(),
-          value: Number(bar.value),
-          valueText: String(bar.getAttribute('aria-valuetext') || ''),
-          rowH: Math.round(rowRect.height),
-          gridTop: Math.round(box(document.getElementById('logGrid')).top),
-          barW: Math.round(barRect.width),
-          insidePanel: rowRect.left >= panelRect.left - 1 && rowRect.right <= panelRect.right + 1,
-          textVsBar: textRect.right <= barRect.left + 1 || barRect.right <= textRect.left + 1
-            || textRect.bottom <= barRect.top + 1 || barRect.bottom <= textRect.top + 1,
+          text: String(hint.textContent || '').trim(),
+          hidden: Boolean(hint.hidden),
+          headH: Math.round(box(head).height),
+          headerH: header ? Math.round(box(header).height) : 0,
+          gridTop: Math.round(box(grid).top),
+          nowrap: style.whiteSpace === 'nowrap',
           overflowX: Math.round(document.documentElement.scrollWidth - window.innerWidth),
         };
       };
-      // 摆仿真快照**之前**的现场：这一行是常驻留出的位置，摆上它不该移动下面任何东西。
+      // 摆仿真快照**之前**的现场：那句话写长写短，都不许把下面四窗推一下。
       const baseline = read();
-      // 摆两份（第二份的数字更长）：行高不许因此变化。
       pw.observe.showSniffProgress({
         progress: {
           state: 'running', total_ports: 4, completed_ports: 1, current_port: 'PORT-A',
@@ -349,30 +358,27 @@ async function runDesktop(browser) {
     });
   };
 
-  const desktop = await progressPaint();
-  check('桌面：摆上 running 快照后文案/进度条与快照一致',
-    desktop.first.visibility === 'visible' && desktop.first.text === '正在嗅探 PORT-A · 1/4'
-    && desktop.first.value === 25 && desktop.first.valueText === desktop.first.text,
+  const desktop = await hintPaint();
+  check('桌面：摆上 running 快照后那句话与快照一致（且不换行）',
+    desktop.first.text === '正在嗅探 PORT-A · 1/4' && desktop.first.nowrap,
     JSON.stringify(desktop.first));
-  check('桌面：尺寸稳定（换一份更长的数字，行高不变）且不与文字重叠、不横向溢出',
-    desktop.first.rowH === desktop.second.rowH && desktop.first.textVsBar
-    && desktop.first.insidePanel && desktop.first.overflowX <= 0,
-    JSON.stringify({ first: desktop.first, second: desktop.second }));
-  // 用户实测的"一出现就把页面挤一下"：摆上它，行高与下面四窗的位置都不许变。
-  check('桌面：摆上进度行不会把卡片行与四窗推一下（常驻留出位置）',
-    desktop.first.rowH === desktop.baseline.rowH
-    && desktop.first.gridTop === desktop.baseline.gridTop,
-    JSON.stringify({ baseline: desktop.baseline, first: desktop.first }));
+  // 用户实测的"一出现就把页面挤一下"：这句话写长写短，行高与四窗位置都不许动。
+  check('桌面：换一句更长的话，行高与四窗位置都不动（不推页面）',
+    desktop.first.headH === desktop.second.headH
+    && desktop.first.gridTop === desktop.second.gridTop
+    && desktop.first.gridTop === desktop.baseline.gridTop
+    && desktop.first.overflowX <= 0,
+    JSON.stringify({ first: desktop.first, second: desktop.second, baseline: desktop.baseline }));
   check('失败快照画出可操作的提示（不是停在"正在嗅探"）',
-    desktop.failed.visibility === 'visible' && desktop.failed.text.startsWith('嗅探失败：'),
+    desktop.failed.text.startsWith('嗅探失败：'),
     JSON.stringify(desktop.failed));
   await shot(page, 'desktop-02b-progress.png');
 
   await page.setViewportSize({ width: 390, height: 844 });
-  const narrow = await progressPaint();
-  check('窄屏 390：进度行在面板内、不与文字重叠、不横向溢出',
-    narrow.first.visibility === 'visible' && narrow.first.text === '正在嗅探 PORT-A · 1/4'
-    && narrow.first.insidePanel && narrow.first.textVsBar && narrow.first.overflowX <= 0,
+  const narrow = await hintPaint();
+  check('窄屏 390：那句话仍在、不换行、不横向溢出',
+    narrow.first.text === '正在嗅探 PORT-A · 1/4' && narrow.first.nowrap
+    && narrow.first.overflowX <= 0,
     JSON.stringify(narrow.first));
   await shot(page, 'narrow-00-progress.png');
   await page.setViewportSize({ width: 1280, height: 800 });
