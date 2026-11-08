@@ -2998,7 +2998,7 @@ function paneChromeHeight(pane) {
  * ⚠️ 2026-10-10：阶段卡不再夹在中间了 —— 它成了工作台里的第 5 格（自己就是一个窗口、
  *    自己吸顶、自己在网格里），所以从这张表里**去掉**了 `stageCards`（它已不存在）。
  * 新增这类夹在中间的行要一起登记进来。 */
-const PANE_GAP_NODES = ["sniffCards", "sniffProgress", "fullSearch", "staleBanner", "liveTestPanel"];
+const PANE_GAP_NODES = ["sniffCards", "fullSearch", "staleBanner", "liveTestPanel"];
 
 /* 夹在中间那几行一共多高（纯函数：给一组 `{hidden, height}`）。 */
 
@@ -3589,24 +3589,41 @@ function renderSniffCards() {
   const host = $("sniffCards");
   if (!host) return;
   const last = (app.sniff && app.sniff.last) || null;
-  const cards = last && Array.isArray(last.cards) ? last.cards : [];
+  const partial = (app.sniff && app.sniff.partial) || null;
+  /* 用户口径（2026-11-08）：「点完嗅探要盯着一个空窗口等半分钟」—— 现在每问完一个口
+   * 就把它的卡片摆上来（`partial.cards`），还没轮到的排成占位（`partial.pending`）。
+   * ⚠️ 两类事实仍旧分开：**在跑**时看 `partial`（本轮走到哪），**不在跑**时看 `last`
+   *   （上一轮的完整结果）。本轮刚起步、服务端还没交任何一项时，先沿用上一轮的卡片
+   *   （不闪空），它们会在下一次轮询里被本轮的结果替换。 */
+  const running = Boolean(app.sniffBusy)
+    || String((((app.sniff || {}).progress || {}).state) || "") === "running";
+  const partialCards = running && partial && Array.isArray(partial.cards) ? partial.cards : [];
+  const pending = running && partial && Array.isArray(partial.pending) ? partial.pending : [];
+  const liveKnown = running && (partialCards.length > 0 || pending.length > 0);
+  const cards = liveKnown
+    ? partialCards
+    : (last && Array.isArray(last.cards) ? last.cards : []);
   // 重新嗅探（或换了候选口）⇒ 旧选择作废。序号是"这一次的"编号，跨轮复用没有意义。
-  if (app.selectedCard && !cards.some((card) => sniffCardKey(card) === app.selectedCard.key)) {
+  // ⚠️ 本轮还在跑时不动选择：这一轮的序号还没定型（部分卡片可能只是一半）。
+  if (!running && app.selectedCard
+      && !cards.some((card) => sniffCardKey(card) === app.selectedCard.key)) {
     app.selectedCard = null;
   }
   host.textContent = "";
-  host.hidden = cards.length === 0;
+  host.hidden = cards.length === 0 && pending.length === 0;
   const sniffedAt = last && last.ended_utc ? last.ended_utc : "";
   host.dataset.sniffId = last ? String(last.started_utc || "") : "";
   /* 悬停里给“这些卡片是哪一次检测的、为什么少几个口、怎么翻”（用户口径 2026-10-12：
    * 屏幕上不再摆“上一次的结果 / 不是刚问的”这类解释，但它们仍然是事实，进悬停）。 */
-  host.title = cards.length
-    ? [
-      `最近一次检测：${sniffedAt ? shortTime(sniffedAt) : "刚刚"}`,
-      sniffSkippedLine(last),
-      "一屏最多完整显示 3 张，更多时把鼠标放在这里滚滚轮（逐卡移动）",
-    ].filter(Boolean).join("\n")
-    : "";
+  host.title = running
+    ? [`这一轮正在问：${pending.length ? pending.join("、") : "（等回答）"}`].join("\n")
+    : (cards.length
+      ? [
+        `最近一次检测：${sniffedAt ? shortTime(sniffedAt) : "刚刚"}`,
+        sniffSkippedLine(last),
+        "一屏最多完整显示 3 张，更多时把鼠标放在这里滚滚轮（逐卡移动）",
+      ].filter(Boolean).join("\n")
+      : "");
   for (const card of cards) {
     const key = sniffCardKey(card);
     const selected = Boolean(app.selectedCard && app.selectedCard.key === key);
@@ -3663,19 +3680,56 @@ function renderSniffCards() {
       <span class="sniff-state">${escapeHtml(line2)}</span>`;
     host.appendChild(label);
   }
-  /* 稳定那一行提示（嗅探进行中的临时文案不盖）：只说**当前状态**（选了谁 / 还没选）。
-   * ⚠️ 用户口径 2026-10-12：空闲时不摆解释 —— “这些卡片是哪一次检测的、为什么少几个口”
-   *    在卡片那一格的悬停里（`#sniffCards.title`）。 */
-  const hint = $("sniffHint");
-  if (hint && !app.sniffBusy) {
-    const picked = selectedSniffCard();
-    hint.dataset.kind = "";
-    const base = picked
-      ? `已选 ${String(picked.port || "")}`.trim()
-      : (cards.length ? "还没选设备" : "");
-    hint.textContent = base;
-    hint.hidden = !base;
+  /* 还没轮到的口：占位卡（不可选、不进选择）。正在问的那一个写“正在问…”，
+   * 其余的写“等待中” —— 用户一眼能看出这一轮还剩几个、卡在谁身上。 */
+  if (liveKnown) {
+    const current = String((((app.sniff || {}).progress || {}).current_port) || "");
+    pending.forEach((port, index) => {
+      const name = String(port || "");
+      const now = Boolean(current) && name.toUpperCase() === current.toUpperCase();
+      const ghost = document.createElement("div");
+      ghost.className = "sniff-card pending";
+      ghost.dataset.port = name;
+      ghost.setAttribute("aria-busy", "true");
+      ghost.innerHTML = `
+        <span class="sniff-head">
+          <span class="sniff-num">#${cards.length + index + 1}</span>
+          <span class="sniff-port">${escapeHtml(name)}</span>
+          <span class="sniff-name">${now ? "正在问…" : "等待中"}</span>
+        </span>
+        <span class="sniff-state">${now ? "正在查询身份" : "还没轮到"}</span>`;
+      host.appendChild(ghost);
+    });
   }
+  renderSniffHint();
+}
+
+/* 嗅探那句话 —— **只写这一处**：进度、结果、完成时刻、失败原因全在按钮旁那一行
+ * （`#sniffHint`）。
+ * ⚠️ 用户口径（2026-11-08）：单独那条进度行去掉，**时间戳留着** —— 于是模型
+ *    （`sniffProgressModel`，纯函数）一个字没改，只把它的输出画到了这里。
+ * ⚠️ 空闲时只说**当前状态**（选了谁 / 还没选）：不摆解释 —— “这些卡片是哪一次检测的、
+ *    为什么少几个口”在卡片那一格的悬停里（`#sniffCards.title`）。 */
+function renderSniffHint() {
+  const hint = $("sniffHint");
+  if (!hint) return;
+  const model = sniffProgressModel(app.sniff, app.sniffBusy);
+  if (model.visible) {
+    hint.textContent = model.text;
+    hint.dataset.kind = model.kind || "";
+    hint.hidden = false;
+    return;
+  }
+  const picked = selectedSniffCard();
+  const cards = (app.sniff && app.sniff.last && Array.isArray(app.sniff.last.cards))
+    ? app.sniff.last.cards
+    : [];
+  const base = picked
+    ? `已选 ${String(picked.port || "")}`.trim()
+    : (cards.length ? "还没选设备" : "");
+  hint.dataset.kind = "";
+  hint.textContent = base;
+  hint.hidden = !base;
 }
 
 /* 用户在卡片里点了一个设备：记住它，并让固件列表跟着**服务端的兼容性结论**重算。 */
@@ -3739,25 +3793,13 @@ function setSniffButton(state) {
  * ⚠️ 纯函数：喂它一个 `sniff` 块就行（模型回归与浏览器 E2E 都直接驱动它）。 */
 
 
-/* 把模型画到那一行上。
- * ⚠️ 用 `visibility` 而**不是** `hidden`：这一行**常驻占着那一行的高度**（行高由 CSS 定死），
- *    出现/消失不再把下面的卡片行与四窗整体推一下（用户实测：每次开始嗅探页面跳 22 px）。
- * ⚠️ 文字只改 `textContent`，不动态插节点，也不改宽度。 */
+/* 这一轮的进度只影响两处：按钮旁那句话（`renderSniffHint`）与逐口出现的卡片
+ * （`renderSniffCards`）。用户口径（2026-11-08）：单独那条 `<progress>` 行去掉。
+ * ⚠️ 文案仍旧来自**模型**（`sniffProgressModel`，纯函数，与另一仓共用的夹具照着它钉）
+ *    —— 这里只是换了个落点，没有第二份进度逻辑。
+ * ⚠️ 保留这个函数名：状态刷新与浏览器验收的注入口都调它。 */
 function renderSniffProgress() {
-  const host = $("sniffProgress");
-  if (!host) return;
-  const model = sniffProgressModel(app.sniff, app.sniffBusy);
-  host.style.visibility = model.visible ? "visible" : "hidden";
-  host.dataset.kind = model.kind;
-  const text = $("sniffProgressText");
-  if (text) text.textContent = model.visible ? model.text : "";
-  const bar = $("sniffProgressBar");
-  if (bar) {
-    bar.value = model.percent;
-    /* 读屏器读的是这一句（进度条自己的 value 只是个 0–100 的数字）。 */
-    if (model.visible) bar.setAttribute("aria-valuetext", model.text);
-    else bar.removeAttribute("aria-valuetext");
-  }
+  renderSniffCards();
 }
 
 /* 这一轮有没有“声明了但当前不存在”的口被跳过（用户口径 2026-10-10：不展示）。
@@ -3771,12 +3813,6 @@ async function sniffDevices() {
   const selectedPortBeforeSniff = app.selectedCard ? String(app.selectedCard.port || "") : "";
   setSniffButton("busy");
   renderSniffProgress();          // 点下去先把“正在嗅探…”摆上（不等 2 s 轮询）
-  const hint = $("sniffHint");
-  if (hint) {
-    // 用户口径 2026-10-12：进行中**只显示动画**（按钮上那个转环），不摆说明。
-    hint.textContent = "";
-    hint.hidden = true;
-  }
   try {
     await postJson("/api/sniff", {});
     app.sniffedHere = true;
@@ -3800,12 +3836,10 @@ async function sniffDevices() {
       state: String(samePort.identity_state || ""),
     } : null;
     const usable = cards.filter((card) => card.available).length;
-    // ⚠️ 卡片数 = **展示出来的设备数**（当前不存在的口已经不造卡片了）—— 所以这里说“台设备”。“少掉
-    //    哪几个口”由下面那一行**稳定的**提示说（`sniffSkippedLine`）：写进这里会被下一次重画冲掉。
-    if (hint) {
-      hint.textContent = `看到 ${cards.length} 台设备 · ${usable} 台可用`;
-      hint.dataset.kind = "";
-    }
+    /* ⚠️ 「看到几台 / 几台能用」不再另写一句：卡片就摆在这一排，数得出来；
+     *    按钮旁那句话由模型给（`嗅探完成 · 3/3 · 20:08:19`，时间戳保留）。
+     *    用户口径（2026-11-08）：同一件事以前在屏幕上说了三遍（进度行 + 提示 + toast）。 */
+    void usable;
     /* ⚠️ **一个候选项都没有**时要说清下一步怎么做，而不是留一句“0 台设备”让人自己猜。
      * 候选口 = 系统串口枚举 ∪ 本机台架点名的口；两者都空才到这里，
      * 而最常见的原因是“本机枚举不出来”（没装 pyserial）—— 所以先把这两条路都说出来。 */
@@ -3820,12 +3854,14 @@ async function sniffDevices() {
       setSniffButton("done");
       return;
     }
-    showMessage(`设备嗅探完成：${cards.length} 台设备，${usable} 台可用`, "");
+    // 跑完了：按钮旁那句话由模型自动收成 `嗅探完成 · <数> · <时刻>`，不再另发一条 toast。
     setSniffButton("done");
   } catch (error) {
+    const hint = $("sniffHint");
     if (hint) {
       hint.textContent = `嗅探失败：${error.message}`;
       hint.dataset.kind = "fail";
+      hint.hidden = false;
     }
     showMessage(`设备嗅探失败：${error.message}`, "fail");
     setSniffButton("idle");
@@ -8556,8 +8592,9 @@ async function refreshState() {
     //  / D5：嗅探结果只是**读回来画**（这一段每隔 2 s 跑一遍，而嗅探必须是
     // 用户点的 —— 这里绝不许自己去发 `/api/sniff`）。
     app.sniff = state.sniff || null;
-    renderSniffCards();
     // 需求 §12.3：进度只读服务端那份快照（本函数每 2 s 跑一遍，**不发**任何动作）。
+    // ⚠️ 它同时负责把**逐口已经问完的卡片**画出来（`sniff.partial`）—— 于是不再单独
+    //    调一次 `renderSniffCards()`（那会把同一批卡片每 2 s 重建两遍）。
     renderSniffProgress();
     // 采集窗口的生效区间（）：输入框的 min/max 跟着 core 走。
     app.observeLimits = state.observe_limits || {};

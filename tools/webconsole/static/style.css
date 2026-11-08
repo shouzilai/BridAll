@@ -401,27 +401,17 @@ h1, h2 { margin: 0; font-weight: 600; }
   #sniffBtn[data-state="busy"] .sniff-spin { animation: none; }
 }
 
-/* 需求 §12.3：逐通信口进度那一行。
-   ⚠️ **常驻占着这一行的高度**：显隐由 JS 切 `visibility`，**不用** `hidden` / `display` ——
-   用户实测：这一行出现/消失会把下面的卡片行与四窗整体推一下（每次开始嗅探跳 22 px）。
-   ⚠️ 高度固定、**不换行**（换行就会改高度）：文字过长只省略，进度条宽度定死。
-   ⚠️ 它是夹在工作台栏与四窗之间的一行 ⇒ 必须登记进 `PANE_GAP_NODES`（否则四窗预算少算它）。 */
-.sniff-progress {
-  display: flex; align-items: center; flex-wrap: nowrap; gap: 4px 8px;
-  min-width: 0; height: 19px;
-  font-size: 12px; color: var(--muted);
+/* 嗅探进度/结果的那一句话（`#sniffHint`，紧挨着嗅探按钮）。
+   用户口径（2026-11-08）：原来那条单独的进度行整条去掉 —— 同一句话在屏幕上出现了两三遍。
+   于是这一行同时要顶两件事：**别换行**（一换行就把 `.cp-head` 撑高、卡片行跟着跳），
+   过长只省略（完整内容在卡片与提示里）。 */
+#sniffHint {
+  min-width: 0; max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--mono); font-size: 12px; color: var(--muted);
 }
-.sniff-progress[data-kind="warn"] { color: var(--warn); }
-.sniff-progress[data-kind="fail"] { color: var(--fail); }
-.sniff-progress-text {
-  flex: 1 1 auto;
-  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-family: var(--mono);
-}
-.sniff-progress progress {
-  flex: 0 0 140px; width: 140px; max-width: 100%; height: 8px;
-  accent-color: var(--accent);   /* 原生进度条也用主题色，不自己画一根 */
-}
+#sniffHint[data-kind="warn"] { color: var(--warn); }
+#sniffHint[data-kind="fail"] { color: var(--fail); }
 
 /* 每张卡片是一个原生 radio（`<label><input type=radio>`）⇒ 高亮/勾选/方向键/读屏器
  * 用浏览器自带的，不自己造一套交互。“选中”同时给三种线索：边框、底色、右上角的 ✓
@@ -478,6 +468,15 @@ h1, h2 { margin: 0; font-weight: 600; }
 
 .sniff-card.unusable { opacity: .6; cursor: not-allowed; }
 .sniff-card.unusable input[type="radio"] { cursor: not-allowed; }
+
+/* 还没轮到的口（本轮占位）：虚线、淡、不可点 —— 它**不是**一台设备，只是在说
+ * “这一轮还剩几个口、卡在谁身上”。问完就地换成真卡片（用户口径 2026-11-08）。 */
+.sniff-card.pending {
+  border-style: dashed; opacity: .55; cursor: default;
+  padding-left: 12px;             /* 占位没有单选圈，左边那 30 px 缩进让出来 */
+}
+.sniff-card.pending .sniff-port { color: var(--muted); }
+.sniff-card.pending .sniff-name { color: var(--muted); }
 
 .sniff-card .sniff-head { display: flex; gap: 5px; align-items: baseline; min-width: 0; }
 .sniff-card .sniff-num { font-family: var(--mono); font-size: 11px; color: var(--muted); flex: 0 0 auto; }

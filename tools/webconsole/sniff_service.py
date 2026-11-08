@@ -152,16 +152,23 @@ class SniffProgressBoard:
         self._lock = threading.Lock()
         self._clock = clock
         self._row = SniffProgress()
+        #: 本轮**已经问完**的卡片（与 `last.cards` 同一结构）与**还没轮到**的口。
+        #: ⚠️ 它们**不进** `SniffProgress`：那八个字段是与另一仓共用的夹具钉住的契约。
+        #: 这一路只服务页面的一件小事 —— 「用户不必盯着一个空窗口等半分钟」：
+        #: 每问完一个口就先把它的卡片摆出来，没问到的排成占位。
+        self._cards: list[dict[str, Any]] = []
+        self._pending: list[str] = []
 
     def snapshot(self) -> SniffProgress:
         """这一轮的进度**副本**（只碰内存，不碰任何硬件）。"""
         with self._lock:
             return self._row
 
-    def begin(self, total_ports: int) -> SniffProgress | None:
+    def begin(self, total_ports: int, ports: Iterable[str] = ()) -> SniffProgress | None:
         """`(idle|completed|failed) → running`。**已经在跑 ⇒ 返回 None**。
 
         ⚠️ 返回 `None` 就是并发闸门：调用方据此拒掉第二轮，而这一判发生在任何端口访问之前。
+        `ports` 只用来摆「还没轮到」的占位（顺序就是候选顺序），不参与任何判断。
         """
         with self._lock:
             if self._row.state == SNIFF_RUNNING:
@@ -177,7 +184,35 @@ class SniffProgressBoard:
                 updated_utc=now,
                 reason="",
             )
+            self._cards = []
+            self._pending = [str(port) for port in ports]
             return self._row
+
+    def partial(self) -> dict[str, Any]:
+        """本轮**已经问完**的卡片 + **还没轮到**的口（只复制内存，不碰任何硬件）。
+
+        ⚠️ 与 `snapshot()` 是两类事实：`snapshot()` 说"走到第几个"，这里说"已经问到什么"。
+        页面上前者变成按钮旁那句话，后者变成一张张**当场出现**的卡片。
+        """
+        with self._lock:
+            return {"cards": [dict(row) for row in self._cards], "pending": list(self._pending)}
+
+    def card_ready(self, port: str, card: Mapping[str, Any] | None = None) -> None:
+        """这个口有结论了：卡片（如果有）进"已问完"，并从"还没轮到"里划掉。
+
+        ⚠️ `card is None` 也是合法的一步：不存在的口**不造卡片**（用户口径：不展示
+        系统里没有的设备），但它确实问过了 —— 占位必须收掉，否则屏幕上会永远留一格
+        "等待中"。
+        """
+        name = str(port or "").strip()
+        with self._lock:
+            if name:
+                self._pending = [
+                    item for item in self._pending if item.upper() != name.upper()
+                ]
+            if card is not None:
+                self._cards.append(dict(card))
+
 
     def entering(self, port: str) -> None:
         """开始检测这个口：先把**它**显示出来（这时完成数**不动**）。"""
@@ -198,11 +233,17 @@ class SniffProgressBoard:
         （卡片与结论仍然有效），但**绝不能静默**：原因必须能从接口与页面上看到。
         """
         with self._lock:
+            # 跑完了：这一轮的部分结果已经并进 `last`（调用方在 `complete()` 之前就赋好了），
+            # 占位与逐口卡片都没有存在的必要了 —— 留着只会让页面把同一批卡片画两遍。
+            self._cards = []
+            self._pending = []
             self._write(state=SNIFF_COMPLETED, current_port="", reason=str(reason or ""))
 
     def fail(self, reason: str) -> None:
         """这一轮没跑完：进 `failed`，并把原因留下（页面/证据都要能说清为什么）。"""
         with self._lock:
+            self._cards = []
+            self._pending = []
             self._write(state=SNIFF_FAILED, current_port="", reason=str(reason or ""))
 
     def settle(self) -> None:
@@ -212,6 +253,8 @@ class SniffProgressBoard:
         """
         with self._lock:
             if self._row.state == SNIFF_RUNNING:
+                self._cards = []
+                self._pending = []
                 self._write(
                     state=SNIFF_FAILED,
                     current_port="",
@@ -515,6 +558,9 @@ class SniffExecutor:
             "scan_seq_persistent": sniff.SCAN_SEQ_PERSISTENT,
             #: 本轮进度（idle/running/completed/failed）—— 与 `last` 分开，互不污染。
             "progress": self._progress.snapshot().to_json(),
+            #: 本轮**已经问完**的卡片 + 还没轮到的口（问完一轮之后是空的）：
+            #: 页面靠它在等的过程中先把已知的摆出来，而不是留一个空窗口。
+            "partial": self._progress.partial(),
             "last": None if self.last_result is None else self.last_result.to_json(),
             "evidence_dir": (
                 None if self.last_evidence_dir is None else str(self.last_evidence_dir)
@@ -530,7 +576,7 @@ class SniffExecutor:
         `finally` 里的 `settle()` 保证正常、零候选口、异常都退出 `running`。
         """
         ports = self._candidates.ports
-        if self._progress.begin(len(ports)) is None:
+        if self._progress.begin(len(ports), ports=ports) is None:
             raise SniffBusy(
                 "已经有一轮设备嗅探在进行中：等它结束再点（同一时刻只允许一轮）"
             )
@@ -575,9 +621,13 @@ class SniffExecutor:
             #    只是不进卡片表；少掉哪几个用 `notes` 如实说出来（不静默丢）。
             if observation.access == ACCESS_ABSENT:
                 missing.append(str(port))
+                # 这个口问过了、但不造卡片（它不是设备）⇒ 占位要收掉。
+                self._progress.card_ready(port, None)
                 continue
             # 显示序号按**展示出来的卡片**连续编号（跳过不存在的口之后不留空洞）。
             cards.append(sniff.card_for(observation, num=len(cards) + 1))
+            # ① 刚问完的这个口**立刻**交给页面（用户不必等整轮跑完才看见任何东西）。
+            self._progress.card_ready(port, cards[-1].to_json())
         extra_note = ""
         if missing:
             extra_note = (
