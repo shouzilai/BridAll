@@ -157,6 +157,7 @@ bench.example.json          本机台架文件的形状（抄成 bench.local.jso
 | --- | --- |
 | [INSTALL.md](INSTALL.md) | 第一次装、第一次跑 |
 | [HANDOFF.md](HANDOFF.md) | 接手这个仓库（人或 Agent） |
+| [AGENTS.md](AGENTS.md) | **为什么这样设计**：19 条工程理念基线（改动前先读） |
 | [AGENT_WORKFLOW.md](AGENT_WORKFLOW.md) | AI Agent 的短入口：命令 + 判据 + 停止条件 |
 | [docs/USING-WITH-AI.md](docs/USING-WITH-AI.md) | **用 AI 上手**：按场景可复制的提示词 + 别让 AI 做的事 |
 | [docs/adapter-guide.md](docs/adapter-guide.md) | 接入一条新硬件 |
