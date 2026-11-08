@@ -462,6 +462,26 @@ async function runDesktop(browser) {
     return row ? row.textContent.replace(/\s+/g, ' ').trim().slice(0, 120) : '';
   });
   check('参数行渲染出了四个值', serialState.includes('115200'), serialState);
+
+  // ---- 行视图：设备用「裸 0x08」表示光标左移（← 键）时，字**不许从屏幕上消失**
+  //   真机证据（RT-Thread FinSH，2026-11-08）：PC 发 `ESC[D` 之后设备只回 `08 08` ——
+  //   没有空格重画。真终端上那是"光标挪两格"，字还在；所以行视图也不能把光标位置当行长度。
+  const backspaceModel = await page.evaluate(() => {
+    const m = globalThis.PWModelLogSource;
+    return {
+      cursorLeftOnly: m.visibleLineText('asfdslfjd\b\b'),
+      realBackspace: m.visibleLineText('asl\b \b'),
+      carriageReturn: m.visibleLineText('abc\rX'),
+      atStart: m.visibleLineText('a\b'),
+    };
+  });
+  check('设备只回光标左移（裸 0x08）时，行视图的字不消失',
+    backspaceModel.cursorLeftOnly === 'asfdslfjd', JSON.stringify(backspaceModel));
+  check('真退格（退格+空格+退格）仍然把字擦掉；回车只回行首、不清尾；行首左移不越界',
+    backspaceModel.realBackspace === 'as'
+    && backspaceModel.carriageReturn === 'Xbc'
+    && backspaceModel.atStart === 'a',
+    JSON.stringify(backspaceModel));
   await shot(page, 'desktop-03-connected.png');
 
   // ---- 终端收发（发一句，看到设备回显）

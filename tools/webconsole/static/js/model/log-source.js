@@ -39,11 +39,16 @@
    *   · 其它控制字符（响铃、换页……）：不画 —— 终端本来也不为它们画字形。
    *
    * ⚠️ 只管**显示**：模型里的字符串、`raw.bin`、下载与证据一个字都不改。
-   * ⚠️ 光标之后的内容不显示：那是被退格擦掉/被回车盖住的区域（终端上那里是空格）。
+   * ⚠️ **光标左移 ≠ 擦字**（2026-11-08 真机实测）：设备把「←」实现成回一个**裸 `0x08`**
+   *    （RT-Thread FinSH 就是这样：只把光标挪一格，既不擦也不重画）。所以这里只挪光标，
+   *    已经写过的格子**继续显示**；真要擦掉得靠后面那个空格覆盖。以前写成
+   *    `slice(0, cursor)`，一次「←」屏幕上就少一个字 —— 那是把"光标位置"当成了"这一行多长"。
+   * ⚠️ 行尾空格不显示（设备用「退格 + 空格 + 退格」擦字时，尾巴会剩下空格）。
    */
   function visibleLineText(text) {
     const chars = [];
     let cursor = 0;
+    let written = 0;                 // 最远写到哪一格：光标左边写过的字，屏幕上一直还有
     for (const ch of String(text ?? "")) {
       const code = ch.charCodeAt(0);
       if (ch === "\r") {
@@ -58,8 +63,9 @@
       while (chars.length < cursor) chars.push(" ");
       chars[cursor] = ch;
       cursor += 1;
+      if (cursor > written) written = cursor;
     }
-    return chars.slice(0, cursor).join("");
+    return chars.slice(0, written).join("").replace(/ +$/, "");
   }
 
   /* 文本 → 展示行。末尾的换行是行终止符，不是“一行空内容”。
