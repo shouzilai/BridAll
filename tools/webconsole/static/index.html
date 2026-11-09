@@ -103,20 +103,13 @@
         <span class="cp-title">选择通信口</span>
         <button id="sniffBtn" type="button" data-state="idle"
                 title="向本机台架点名的通信口逐条发一次只读身份查询：不烧录、不复位、不清设备数据"><span class="sniff-spin" aria-hidden="true"></span><span id="sniffLabel">嗅探</span></button>
-        <span id="sniffHint" class="hint" data-kind="" hidden></span>
+        <span id="sniffHint" class="hint" data-kind="" role="status" aria-live="polite" hidden></span>
       </div>
-      <!-- 需求 §12.3：**逐通信口**的进度就摆在这一格里。
-           ⚠️ 它说的是“**本轮**走到哪”（服务端的进度快照），与下面卡片里那份“上一轮的完整
-              结果”是两类事实 —— 本轮还没完成的卡片不许盖掉上一轮的结果。
-           文本给辅助技术读（role=status + aria-live），原生 <progress> 带可访问名称；
-           ⚠️ 它**常驻占着这一行的高度**（显隐由 JS 切 `visibility`，不参与 `hidden`/`display`）——
-              否则它一出现就把下面的卡片行与四窗整体推一下（用户实测高 22 px）。 -->
-      <div class="sniff-progress" id="sniffProgress" role="status" aria-live="polite"
-           style="visibility:hidden">
-        <span class="sniff-progress-text" id="sniffProgressText"></span>
-        <progress id="sniffProgressBar" max="100" value="0"
-                  aria-label="设备嗅探进度"></progress>
-      </div>
+      <!-- 用户口径（2026-11-08）：原来这里有一条**单独的进度行**（`#sniffProgress` + 原生
+           `<progress>`）。它和按钮旁那行提示说的是同一件事，屏幕上于是同一句话出现两三次
+           —— 整条去掉。进度、结果、完成时刻现在都写在上面那个 `#sniffHint` 里
+           （`role=status` + `aria-live`，读屏器照旧会念）；时间戳保留。
+           逐口的结果也不再等整轮跑完：每问完一个口就在下面卡片区先摆一张。 -->
       <!-- 每张卡片一个原生 radio ⇒ “高亮加勾选”用得上浏览器自带的可访问性：方向键切换、
            读屏器报选中状态、Tab 进得去。没嗅探过就什么都不显示 —— 本页绝不自作主张去嗅。
            ⚠️ 卡片只常驻**两层**：`通信口 + 设备名称` 与 `身份状态 + 软件版本`；
