@@ -1457,6 +1457,22 @@ def check_raw_terminal_view() -> None:
         "",
     )
 
+    moved_views = [
+        "createLogView", "createLogViews", "viewFor", "stageBag", "attachedViewOf",
+        "attachedView", "storeFor", "receivingView", "receivingStore",
+    ]
+    left_views = [
+        name for name in moved_views if re.search(r"^function %s\(" % name, app_js_raw, re.M)
+    ]
+    check("三个模式各一份四窗内容的实现只在功能域里（组合根不留第二份）", not left_views,
+          "；".join(left_views))
+    # 四窗的 store 本身仍留在组合根（接线启动时就捕获它），且全页只有这一份字面量。
+    check(
+        "四窗的 store 只有一份，且仍在组合根",
+        app_js_raw.count("const attachedLog = { sources: viewFor(app.mode).sources };") == 1,
+        "",
+    )
+
 
 def check_frontend_models_live_outside_the_page() -> None:
     """前端纯模型分文件装载：页面按序引入、app.js 不留第二份实现、静态子目录与 gzip 可用。"""
