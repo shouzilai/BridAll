@@ -865,7 +865,10 @@ def check_case_surface_and_run_state_follow_the_truth() -> None:
         encoding="utf-8")
     # 布局、阅读偏好、实时流都已搬进功能域：「不许再出现」的口径继续查组合根，
     # 而「手势与几何还在」要查**拥有它的那个文件**。
-    page_js = app_js + layout_js + reading_js + stream_js
+    # 服务端状态回读（游标复位、重连、进度行）搬进 `server-state.js` ⇒ 也算“页面”的一部分。
+    server_state_js = (CONSOLE_DIR / "static" / "js" / "features" / "server-state.js").read_text(
+        encoding="utf-8")
+    page_js = app_js + layout_js + reading_js + stream_js + server_state_js
 
     check("页面不列只能在实时观察跑的用例，且与服务端同一条判据",
           "function autotestCaseRunsHere(testCase)" in runs_js
@@ -974,7 +977,7 @@ def check_case_surface_and_run_state_follow_the_truth() -> None:
           "function rebaseEventCursor()" in stream_js
           and 'if (buildMovedReason === "restart" || app.lastSeq > watermarkSeq) rebaseEventCursor();'
           in page_js
-          and "const liveRun = state.active_run || state.last_run || null;" in app_js,
+          and "const liveRun = state.active_run || state.last_run || null;" in page_js,
           "")
 
     # ⚠️ 用户实测（2026-10-17）：1～5 窗在窄一点的窗口上会**换行**（≤1044 px 的 2×2+1、
@@ -1711,6 +1714,8 @@ def check_run_preview_summarizes_before_start() -> None:
     print("\n[15] 本次将执行：页面内摘要（与选择同源）")
     static_dir = CONSOLE_DIR / "static"
     app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    # “本次将执行”那一行由服务端状态域在每轮回读后重算 ⇒ 它的调用点查那个文件。
+    app_js += (static_dir / "js" / "features" / "server-state.js").read_text(encoding="utf-8")
     index_html = (static_dir / "index.html").read_text(encoding="utf-8")
     style_css = (static_dir / "style.css").read_text(encoding="utf-8")
     runs_js = (static_dir / "js" / "model" / "runs.js").read_text(encoding="utf-8")
