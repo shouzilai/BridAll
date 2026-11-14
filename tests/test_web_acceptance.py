@@ -1391,6 +1391,16 @@ def check_raw_terminal_view() -> None:
     check("阶段卡与阶段窗的实现只在功能域里（组合根不留第二份）", not left_stage,
           "；".join(left_stage))
 
+    moved_range = [
+        "cancelWindow", "windowRangesAfter", "shiftTimes", "planHeadPartial", "loadWindowRange",
+        "loadWindowTail", "loadOlderWindow", "applyHistoricalSources",
+    ]
+    left_range = [
+        name for name in moved_range if re.search(r"^function %s\(" % name, app_js_raw, re.M)
+    ]
+    check("区间窗口运行时的实现只在功能域里（组合根不留第二份）", not left_range,
+          "；".join(left_range))
+
 
 def check_frontend_models_live_outside_the_page() -> None:
     """前端纯模型分文件装载：页面按序引入、app.js 不留第二份实现、静态子目录与 gzip 可用。"""
@@ -1532,6 +1542,7 @@ def check_transport_is_the_only_way_out() -> None:
     static_dir = CONSOLE_DIR / "static"
     app_js = (static_dir / "app.js").read_text(encoding="utf-8")
     client_js = (static_dir / "js" / "transport" / "client.js").read_text(encoding="utf-8")
+    range_window_js = (static_dir / "js" / "features" / "range-window.js").read_text(encoding="utf-8")
     index_html = (static_dir / "index.html").read_text(encoding="utf-8")
     check("页面里没有直接的 fetch(", "fetch(" not in app_js, "")
     check("页面里没有直接的 EventSource", "new EventSource" not in app_js, "")
@@ -1561,9 +1572,10 @@ def check_transport_is_the_only_way_out() -> None:
     )
     check(
         "区间装载仍读得到 Content-Range 与行号基准",
+        # 区间装载已搬进功能域（`range-window.js`）⇒ 这两个响应头在拥有它的文件里读。
         "header: (name) => response.headers.get(name)" in client_js
-        and 'response.header("Content-Range")' in app_js
-        and 'response.header("X-Line-Base")' in app_js,
+        and 'response.header("Content-Range")' in range_window_js
+        and 'response.header("X-Line-Base")' in range_window_js,
         "",
     )
 
