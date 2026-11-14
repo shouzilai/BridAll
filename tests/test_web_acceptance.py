@@ -852,10 +852,12 @@ def check_case_surface_and_run_state_follow_the_truth() -> None:
     from webconsole.project_package import ProjectPackage
 
     app_js = (CONSOLE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    runs_js = (CONSOLE_DIR / "static" / "js" / "features" / "runs.js").read_text(encoding="utf-8")
 
     check("页面不列只能在实时观察跑的用例，且与服务端同一条判据",
-          "function autotestCaseRunsHere(testCase)" in app_js
-          and ".filter((row) => autotestCaseRunsHere(row))" in app_js
+          "function autotestCaseRunsHere(testCase)" in runs_js
+          and ".filter((row) => autotestCaseRunsHere(row))" in runs_js
+          and "autotestCaseRunsHere" not in app_js
           and "def autotest_can_run_here(case: Any) -> bool:" in
           (CONSOLE_DIR / "web_catalog.py").read_text(encoding="utf-8"),
           "")
@@ -1922,14 +1924,36 @@ def check_structure_gates() -> None:
     )
     devices_module = feature_dir / "devices.js"
     devices_code = strip_js_comments(devices_module.read_text(encoding="utf-8")) if devices_module.exists() else ""
-    owned = ["sniff", "sniffBusy", "selectedCard", "sniffedHere", "sniffDoneTimer"]
-    leaked = [name for name in owned if re.search(r"(?m)^\s*app\.%s = " % name, app_code)]
-    check("设备域状态只由 features/devices.js 写（组合根里没有赋值）", not leaked, "；".join(leaked))
+
+    # 每个功能域自己拥有的状态字段：组合根里不许再赋值，域内必须真的在写（两头都查，
+    # 否则“搬走了”和“根本没人写”看起来一样）。
+    owned_by_feature = {
+        "devices.js": ["sniff", "sniffBusy", "selectedCard", "sniffedHere", "sniffDoneTimer"],
+        "runs.js": ["webCatalog"],
+    }
+    for name, fields in owned_by_feature.items():
+        path = feature_dir / name
+        code = strip_js_comments(path.read_text(encoding="utf-8")) if path.exists() else ""
+        leaked = [field for field in fields if re.search(r"(?m)^\s*app\.%s = " % field, app_code)]
+        missing = [field for field in fields if not re.search(r"\bapp\.%s = " % field, code)]
+        check(
+            "%s 的状态只由 features/%s 写（组合根无赋值、域内确有赋值）" % (name, name),
+            not leaked and not missing,
+            "组合根泄漏 %s；域内缺失 %s" % (leaked, missing),
+        )
     check(
         "设备域的请求口只有一处（POST /api/sniff）",
         devices_code.count('"/api/sniff"') == 1 and app_code.count('"/api/sniff"') == 0,
         "模块 %d、组合根 %d" % (devices_code.count('"/api/sniff"'), app_code.count('"/api/sniff"')),
     )
+    cross = {}
+    for path in feature_paths:
+        code = strip_js_comments(path.read_text(encoding="utf-8"))
+        own = "PWFeature" + path.stem.capitalize()
+        others = sorted(set(re.findall(r"PWFeature\w+", code)) - {own})
+        if others:
+            cross[path.name] = others
+    check("功能域之间不互相引用（依赖只经 app 的接线）", not cross, str(cross))
 
 
 def main() -> int:
