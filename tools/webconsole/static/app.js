@@ -1220,7 +1220,7 @@ const runHistory = createRunHistoryFeature({
     renderPanic: (...args) => runPanels.renderPanic(...args),
     renderRunMeta: (...args) => runMeta.renderRunMeta(...args),
     renderMetrics: (...args) => metrics.renderMetrics(...args),
-    renderTestResults: (...args) => runs.renderTestResults(...args),
+    renderTestResults: (...args) => runs.testResults(...args),
     renderDecodeWhy: (...args) => observeScreen.renderDecodeWhy(...args),
     renderFullSearchChoices: () => fullSearch.renderFullSearchChoices(),
     loadSession: (...args) => offlineDiagnosis.loadSession(...args),
@@ -1373,7 +1373,7 @@ const liveStream = createLiveStreamFeature({
     renderSteps: (...args) => stagePane.renderSteps(...args),
     useLiveStageBatch: (...args) => stagePane.useLiveStageBatch(...args),
     renderObserve: (...args) => liveTestPanel.renderObserve(...args),
-    renderTestResults: (...args) => runs.renderTestResults(...args),
+    renderTestResults: (...args) => runs.testResults(...args),
     termFeedEvent: (...args) => terminalView.termFeedEvent(...args),
   },
 });

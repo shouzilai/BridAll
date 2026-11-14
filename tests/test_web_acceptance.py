@@ -2243,6 +2243,39 @@ def check_structure_gates() -> None:
                 shorthand.append(name)
     check("功能域 hooks 只引用函数声明（跨域依赖必须延迟取）", not shorthand, "；".join(sorted(set(shorthand))))
 
+    # 延迟取的箭头必须点在**那个域真正导出的名字**上：导出表是 `Object.freeze({…})` 里那一串，
+    # 组合根常把它解构成别的名字（`render: renderMetrics`、`selectedFacts: selectedRunFacts`）。
+    # 照抄组合根的别名写成 `域.renderMetrics(...)` 只在真浏览器里炸（boot 中途断掉），
+    # 静态判据以前抓不到 —— 这条把它钉住。
+    missing_exports = []
+    feature_sources = {path.stem: strip_js_comments(path.read_text(encoding="utf-8"))
+                       for path in feature_paths}
+    # 变量名 → 模块文件名（`liveTestPanel` → `live-test-panel`）
+    owner_of = {}
+    for match in re.finditer(r"const (\w+) = create\w+Feature\(", app_code):
+        var = match.group(1)
+        slug = re.sub(r"(?<!^)(?=[A-Z])", "-", var).lower()
+        if slug in feature_sources:
+            owner_of[var] = slug
+    for match in re.finditer(
+        r"([A-Za-z_$][\w$]*)\s*:\s*\(\.\.\.args\)\s*=>\s*([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)\(\.\.\.args\)",
+        app_code,
+    ):
+        key, var, method = match.group(1), match.group(2), match.group(3)
+        slug = owner_of.get(var)
+        if not slug:
+            continue
+        frozen = re.search(r"return Object\.freeze\(\{(.*?)\}\)", feature_sources[slug], re.S)
+        # 只看**导出的键**：模块里常写成 `selectedFacts: selectedRunFacts`（键才是导出名）。
+        exported = set()
+        for entry in (frozen.group(1) if frozen else "").split(","):
+            entry = entry.strip()
+            if entry:
+                exported.add(entry.split(":")[0].strip())
+        if method not in exported:
+            missing_exports.append(f"{key} → {var}.{method}（{slug}.js 没有导出它）")
+    check("跨域依赖点的都是那个域导出的名字", not missing_exports, "；".join(missing_exports))
+
 
 def main() -> int:
     print("Web 验收（无硬件、无 pyserial）")
