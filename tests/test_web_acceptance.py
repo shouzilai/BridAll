@@ -853,6 +853,11 @@ def check_case_surface_and_run_state_follow_the_truth() -> None:
 
     app_js = (CONSOLE_DIR / "static" / "app.js").read_text(encoding="utf-8")
     runs_js = (CONSOLE_DIR / "static" / "js" / "features" / "runs.js").read_text(encoding="utf-8")
+    layout_js = (CONSOLE_DIR / "static" / "js" / "features" / "layout-forms.js").read_text(
+        encoding="utf-8")
+    # 布局已经搬进功能域（`layout-forms.js`）：「不许再出现」的口径继续查组合根，
+    # 而「手势与几何还在」要查**拥有它的那个文件**。
+    page_js = app_js + layout_js
 
     check("页面不列只能在实时观察跑的用例，且与服务端同一条判据",
           "function autotestCaseRunsHere(testCase)" in runs_js
@@ -985,13 +990,13 @@ def check_case_surface_and_run_state_follow_the_truth() -> None:
     check("「分栏」按钮与它的菜单已删掉，收/展只剩手势",
           "splitToggle" not in index_html and "splitPop" not in index_html
           and "split-count" not in index_html and 'class="split-col' not in index_html
-          and "splitToggle" not in app_js and "splitCount" not in app_js
-          and "function wireSplitMenu(" not in app_js
-          and "function setSplitColumns(" not in app_js
+          and "splitToggle" not in page_js and "splitCount" not in page_js
+          and "function wireSplitMenu(" not in page_js
+          and "function setSplitColumns(" not in page_js
           # 手势与几何都还在：4 根分隔条、flex 分宽度
           and index_html.count('class="split-bar"') == 4
           and "function paneView(" in (CONSOLE_DIR / "static" / "js" / "model" / "log-store.js").read_text(encoding="utf-8")
-          and "function applyRowLayout(" in app_js,
+          and "function applyRowLayout(" in layout_js,
           "")
 
     # ⚠️ 用户实测（2026-10-17）：点「阅读位」四个窗口都对上了；接着把某个窗口收成标签，
@@ -1001,10 +1006,11 @@ def check_case_surface_and_run_state_follow_the_truth() -> None:
           and "if (!app.readingEngaged) return false;" in app_js
           and "app.readingEngaged = true;" in app_js
           and "app.readingEngaged = false;" in app_js
-          and "reapplyReadingPosition();" in app_js.split("function applyLayout(store)", 1)[1].split(
+          # `applyLayout` 已搬进布局形态域 ⇒ 在**拥有它的文件**里看这两个调用点
+          and "reapplyReadingPosition();" in layout_js.split("function applyLayout(store)", 1)[1].split(
               "\nfunction setFocus", 1)[0]
           # 还开着时不许先清高度：清了再算中间会闪一帧（实测底边 716→700→716）
-          and "if (!(app && app.readingEngaged)) clearReadingHeight();" in app_js,
+          and "if (!(app && app.readingEngaged)) clearReadingHeight();" in layout_js,
           "")
 
     # ⚠️ 用户实测（2026-10-17）：底边对上了，但**每个窗格最底下那一行只剩半行** ——
@@ -1328,6 +1334,17 @@ def check_raw_terminal_view() -> None:
         name for name in moved_results if re.search(r"^function %s\(" % name, app_js_raw, re.M)
     ]
     check("结果层的实现只在功能域里（组合根不留第二份）", not left_results, "；".join(left_results))
+
+    moved_layout = [
+        "applyLayout", "applyRowLayout", "applyStagePaneDefault", "collapsePane", "equalizePanes",
+        "expandAllPanes", "expandPane", "paneCollapsed", "setFocus", "setSplit",
+        "syncGeometryVariables", "viewportIsLaidOut", "wireFloatingControls", "wirePaneRails",
+        "wireSplitBar",
+    ]
+    left_layout = [
+        name for name in moved_layout if re.search(r"^function %s\(" % name, app_js_raw, re.M)
+    ]
+    check("布局形态的实现只在功能域里（组合根不留第二份）", not left_layout, "；".join(left_layout))
 
 
 def check_frontend_models_live_outside_the_page() -> None:
@@ -2007,6 +2024,7 @@ def check_structure_gates() -> None:
             "sessions", "sessionsState", "sessionsError", "review", "importTask", "importRequest",
             "importsDir", "sessionsDir", "sessionDir", "artifactsMeta", "viewing",
         ],
+        "layout-forms.js": ["draggingSplit"],
     }
     for name, fields in owned_by_feature.items():
         path = feature_dir / name
