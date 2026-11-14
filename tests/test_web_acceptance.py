@@ -1958,8 +1958,9 @@ def check_structure_gates() -> None:
     cross = {}
     for path in feature_paths:
         code = strip_js_comments(path.read_text(encoding="utf-8"))
-        own = "PWFeature" + path.stem.capitalize()
-        others = sorted(set(re.findall(r"PWFeature\w+", code)) - {own})
+        # 自己那个命名空间从**导出那一行**取（不从文件名猜：`command-dock.js` 的名字对不上驼峰）。
+        own = set(re.findall(r"global\.(PWFeature\w+) = Object\.freeze", code))
+        others = sorted(set(re.findall(r"PWFeature\w+", code)) - own)
         if others:
             cross[path.name] = others
     check("功能域之间不互相引用（依赖只经 app 的接线）", not cross, str(cross))
