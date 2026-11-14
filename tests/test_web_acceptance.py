@@ -1051,7 +1051,9 @@ def check_window_source_isolation_contract() -> None:
     # `applyEvent` 与它的路由已经搬进实时流域（`live-stream.js`）⇒ 涉及实现的那几条查它。
     stream_js = (CONSOLE_DIR / "static" / "js" / "features" / "live-stream.js").read_text(
         encoding="utf-8")
-    page_js = app_js + stream_js
+    isolation_js = (CONSOLE_DIR / "static" / "js" / "features" / "source-isolation.js").read_text(
+        encoding="utf-8")
+    page_js = app_js + stream_js + isolation_js
     # 映射表与 eventToSource 住在纯模型里（`static/js/model/event-route.js`），
     # 组合根只解构使用 —— 判据跟着模型走，同时盯住 app.js 不再长出第二份。
     event_route_js = (CONSOLE_DIR / "static" / "js" / "model" / "event-route.js").read_text(encoding="utf-8")
@@ -1066,17 +1068,17 @@ def check_window_source_isolation_contract() -> None:
     )
     check(
         "未分类事件有计数与原因（不是静默丢弃）",
-        "unclassified: { count: 0, reasons: new Map() }" in app_js
-        and "function noteUnclassified(event, reason)" in app_js
-        and "它们不进任何窗口" in app_js,
+        "unclassified: { count: 0, reasons: new Map() }" in page_js
+        and "function noteUnclassified(event, reason)" in page_js
+        and "它们不进任何窗口" in page_js,
         "",
     )
     check(
         "同一事件号进了两个窗口能被抓出来",
-        "function noteRenderedEvent(event, source)" in app_js
-        and "renderLedger: new Map()" in app_js
+        "function noteRenderedEvent(event, source)" in page_js
+        and "renderLedger: new Map()" in page_js
         and 'if (routed.source !== "control") noteRenderedEvent(event, routed.source);' in page_js
-        and "function windowSourceViolations(store, ledger = app.renderLedger)" in app_js,
+        and "function windowSourceViolations(store, ledger = app.renderLedger)" in page_js,
         "",
     )
     table_match = re.search(
@@ -2047,7 +2049,8 @@ def check_structure_gates() -> None:
     check("connectStream 只有一处定义",
           len(re.findall(r"(?m)^function connectStream\(", page_code)) == 1, "")
 
-    properties = re.findall(r'Object\.defineProperty\(app, "([A-Za-z]+)"', app_code)
+    # 转口现在分散在组合根与功能域里（`app.log` 那个随契约层搬走了）⇒ 按整页统计。
+    properties = re.findall(r'Object\.defineProperty\(app, "([A-Za-z]+)"', page_code)
     check(
         "三屏隔离的转口恰好五个、键集合不变",
         sorted(properties) == ["artifactsMeta", "log", "review", "viewing", "windowContract"],
