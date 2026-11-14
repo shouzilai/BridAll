@@ -45,6 +45,8 @@ const { createFullSearchFeature } = globalThis.PWFeatureFullSearch;
 const { createLiveStreamFeature } = globalThis.PWFeatureLiveStream;
 /* 功能域：页面是不是旧的（实现在 `static/js/features/stale-page.js`）。 */
 const { createStalePageFeature } = globalThis.PWFeatureStalePage;
+/* 功能域：当前窗口观感的调参接口（实现在 `static/js/features/pane-tune.js`）。 */
+const { createPaneTuneFeature } = globalThis.PWFeaturePaneTune;
 
 /* 纯模型住在 `static/js/model/*.js`，由页面按固定顺序先装载（见 `index.html`），这里只
  * 取它们的命名空间 —— 组合根不再保留这些函数的第二份实现。模型不读 DOM、不发请求、
@@ -2009,83 +2011,14 @@ function clampSelection(host) {
   }
 }
 
-/* ------------------------------------------------------------ 高亮调试接口 */
-/* “当前窗口”的观感全是 CSS 变量，这里给一个控制台接口实时调（只改观感，不改行为、不碰证据）。
- *
- *   PWLogWorkspace.tune.set({ brightness: 1.15, dim: 0.85, titleWeight: 800 })
- *   PWLogWorkspace.tune.show()     // 打印当前数值 + 一段可以直接贴回来的 CSS
- *   PWLogWorkspace.tune.reset()    // 回到 style.css 里的默认值
- *
- * 调到你满意之后把那行 CSS 发给我，我把它固化成默认值。 */
-const TUNE_VARS = Object.freeze({
-  brightness: "--pane-active-brightness",   // 当前窗口的日志亮度（1 = 不变）
-  dim: "--pane-dim",                        // 其它窗口的暗度（1 = 不暗）
-  outlineW: "--pane-active-outline-w",      // 当前窗口的描边粗细（不占布局）
-  border: "--pane-active-border",           // 当前窗口的边框/描边颜色
-  head: "--pane-active-head",               // 当前窗口工具条底色
-  title: "--pane-active-title",             // 当前窗口标题颜色
-  titleWeight: "--pane-active-title-weight",// 当前窗口标题字重（加粗）
-  glow: "--pane-active-glow",               // 当前窗口外发光（box-shadow）
-});
-const TUNE_DEFAULTS = Object.freeze({
-  brightness: "1.12",
-  dim: "0.9",
-  outlineW: "2px",
-  border: "#3d6fa8",
-  head: "#1b2735",
-  title: "#f2f7ff",
-  titleWeight: "700",
-  glow: "0 0 18px -6px rgba(61, 111, 168, .85)",
-});
-
-/* 纯函数：把一批观感参数变成 CSS（宿主回归直接测它，不用真浏览器）。 */
-function tuneCss(values) {
-  const parts = [];
-  for (const [key, value] of Object.entries(values || {})) {
-    const name = TUNE_VARS[key];
-    if (!name || value === undefined || value === null || value === "") continue;
-    parts.push(`${name}: ${value};`);
-  }
-  return parts.length ? `:root { ${parts.join(" ")} }` : "";
-}
-
-function tuneApplied() {
-  const root = getComputedStyle(document.documentElement);
-  const applied = {};
-  for (const [key, name] of Object.entries(TUNE_VARS)) {
-    applied[key] = root.getPropertyValue(name).trim();
-  }
-  return applied;
-}
-
-function tuneSet(values) {
-  const root = document.documentElement;
-  for (const [key, value] of Object.entries(values || {})) {
-    const name = TUNE_VARS[key];
-    if (!name || value === undefined || value === null || value === "") continue;
-    root.style.setProperty(name, String(value));
-  }
-  return tuneShow();
-}
-
-function tuneReset() {
-  for (const name of Object.values(TUNE_VARS)) {
-    document.documentElement.style.removeProperty(name);
-  }
-  return tuneShow();
-}
-
-/* 打印当前生效值 + 一段可以直接发回来固化的 CSS。 */
-function tuneShow() {
-  const applied = tuneApplied();
-  const css = tuneCss(applied);
-  if (typeof console !== "undefined" && console.log) {
-    console.log("%c当前窗口高亮参数（发给我就能固化成默认值）", "font-weight:700");
-    console.log(css);
-    console.log("用法：PWLogWorkspace.tune.set({...}) 实时改；PWLogWorkspace.tune.reset() 回到默认");
-  }
-  return css;
-}
+/* ------------------------------------------------------------ 高亮调试接口（功能域）
+ * 实现住在 `static/js/features/pane-tune.js`：观感参数（CSS 变量）的控制台调参口。
+ * 这里只把名字交给调用点（别名 = 同一个实现）。
+ */
+const paneTune = createPaneTuneFeature();
+const {
+  TUNE_DEFAULTS, TUNE_VARS, tuneApplied, tuneCss, tuneReset, tuneSet, tuneShow,
+} = paneTune;
 
 /* ---------------------------------------------------------- 装配与快捷键 */
 
