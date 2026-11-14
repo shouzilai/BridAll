@@ -55,6 +55,8 @@ const { createDerivedViewsFeature } = globalThis.PWFeatureDerivedViews;
 const { createSourceIsolationFeature } = globalThis.PWFeatureSourceIsolation;
 /* 功能域：恐慌与断言面板（实现在 `static/js/features/run-panels.js`）。 */
 const { createRunPanelsFeature } = globalThis.PWFeatureRunPanels;
+/* 功能域：run 摘要（实现在 `static/js/features/run-meta.js`）。 */
+const { createRunMetaFeature } = globalThis.PWFeatureRunMeta;
 
 /* 纯模型住在 `static/js/model/*.js`，由页面按固定顺序先装载（见 `index.html`），这里只
  * 取它们的命名空间 —— 组合根不再保留这些函数的第二份实现。模型不读 DOM、不发请求、
@@ -2157,63 +2159,15 @@ const runPanels = createRunPanelsFeature({
 });
 const { DOMAIN_TEXT, renderAssertions, renderPanic } = runPanels;
 
-/* ------------------------------------------------------------------ run meta */
-/* ===========================================  / D6：历史里的那一台设备
- *
- * 一句话：**回放只看它自己那份 manifest**。当前嗅探结果与当前台架配置一律不得
- * 参与改写 —— 否则"上一次跑的是哪一块板"就永远说不清了（需求 §7）。
- *
- * 三种情形分开写，不混成一句：
- *  · 新 run（有 `device` 块）⇒ 报**当时记下的**序号与口；
- *  · 旧 run（没有）⇒ 如实说"按旧格式回放"，并把当时记下的 `target`/`port` 摆出来
- *    （旧 run 里的"板 A / 板 B"、device key 继续兼容展示，**不迁移、不补全**）；
- *  · 两者都没有 ⇒ 说"这一趟没记下设备"，不编一个。
+/* ------------------------------------------------------------------ run meta（功能域）
+ * 实现住在 `static/js/features/run-meta.js`：run 摘要那几行事实的渲染。
+ * 这里只把依赖接上，再把名字交给调用点（别名 = 同一个实现）。
  */
-
-/* 历史表那一格里的小徽标：新 run 报"#3 COM<n>"，旧 run 报"旧格式"（悬停看详情）。 */
-
-function renderRunMeta(run) {
-  const idEl = $("runId");
-  const subEl = $("runSub");
-  if (!run) {
-    idEl.textContent = "尚未发起任何 run";
-    subEl.textContent = "";
-    delete subEl.dataset.result;
-    return;
-  }
-  idEl.textContent = `run ${run.run_id}`;
-  /* 用户口径（2026-10-11）：这一行只回答“**结果是什么**”。
-   * 从前它把“当时怎么跑的”也铺在同一行：板 <TARGET>（**内部目标键**）、`#2`（本次嗅探的
-   * 显示序号）、`复位脉冲 否`（当时的选项）、`设备：#2 COM<n>（已确认身份）`（口在设备栏上
-   * 已经写着）—— 那些属于**详情**，不是“现在该看什么”。一个事实都没删：
-   * 它们全在 `#runSub` 的悬停提示里逐字可查。 */
-  const parts = [`结果 ${run.result || "进行中"}`];
-  if (run.assertion_summary) {
-    parts.push(`断言 ${run.assertion_summary.passed}/${run.assertion_summary.total}`);
-  }
-  parts.push(`耗时 ${formatDuration(run.duration_ms)}`);
-  parts.push(`采集 ${run.observe_seconds ?? "?"} s`);
-  subEl.textContent = parts.join(" · ");
-  /* 结果值只给**样式用**（用户口径 2026-10-13：主状态 PASS 就说绿、FAIL 说红）：
-     这句话本身一个字没变，`txt` 与悬停里的事实都照旧。 */
-  if (run.result) subEl.dataset.result = String(run.result);
-  else delete subEl.dataset.result;
-  const detail = [
-    `run ${run.run_id}`,
-    `目标 ${run.target || "?"}`,
-    `通信口 ${run.port || "?"}`,
-    `复位脉冲 ${run.reset_pulse ? "是" : "否"}`,
-  ];
-  const origin = run.client ? run.client.label || run.client.id : "";
-  if (origin) detail.push(`发起者 ${origin}`);
-  const runOptions = run.project_options || {};
-  if (Object.keys(runOptions).length) {
-    detail.push(`项目参数 ${Object.entries(runOptions).map(([key, value]) => `${key}=${value}`).join(", ")}`);
-  }
-  //  / D6：这一趟**自己记下**的设备（旧 run 会明写"按旧格式回放"）。
-  if (run.device) detail.push(recordedDeviceText(run.device));
-  subEl.title = detail.join(" · ");
-}
+const runMeta = createRunMetaFeature({
+  dom: (id) => document.getElementById(id),
+  models: { formatDuration, recordedDeviceText },
+});
+const { renderRunMeta } = runMeta;
 
 /* 消息一行两处：自动验证那一栏一个（窗口里），实时观察那一栏一个。
  * ⚠️ 自动验证的消息**只**进它自己那一栏：否则切到实时观察时会看到一条属于上一轮 run
@@ -2787,11 +2741,12 @@ const liveStream = createLiveStreamFeature({
   },
   hooks: {
     appendEvents, attachedView, continueLine, feed, loadRunOrReport, noteRunInAddress, receivingStore,
-    refreshRuns, refreshState, renderRunMeta, resetSources, settle, showMessage, stageBag, storeFor,
-    updateButtons, viewFor,
-    /* 运行面板域装配在后 ⇒ 延迟取。 */
+    refreshRuns, refreshState, resetSources, settle, showMessage, stageBag, storeFor, updateButtons,
+    viewFor,
+    /* 运行面板域与 run 摘要域装配在后 ⇒ 延迟取。 */
     renderAssertions: (...args) => runPanels.renderAssertions(...args),
     renderPanic: (...args) => runPanels.renderPanic(...args),
+    renderRunMeta: (...args) => runMeta.renderRunMeta(...args),
     /* 契约层域装配在后 ⇒ 延迟取。 */
     laneStore: (...args) => sourceIsolation.laneStore(...args),
     noteRenderedEvent: (...args) => sourceIsolation.noteRenderedEvent(...args),
