@@ -697,7 +697,11 @@ def check_sniff_progress_and_the_concurrency_gate() -> None:
           re.search(r"#sniffHint\s*\{[^}]*white-space:\s*nowrap", style_css) is not None
           and re.search(r"#sniffHint\s*\{[^}]*text-overflow:\s*ellipsis", style_css) is not None
           and re.search(r"#sniffHint\s*\{[^}]*overflow:\s*hidden", style_css) is not None
-          and '"sniffProgress"' not in re.search(r"const PANE_GAP_NODES = \[([^\]]*)\]", app_js).group(1),
+          # 这张“夹在中间的行”的清单已随阅读偏好搬进功能域 ⇒ 在拥有它的文件里查。
+          and '"sniffProgress"' not in re.search(
+              r"const PANE_GAP_NODES = \[([^\]]*)\]",
+              (CONSOLE_DIR / "static" / "js" / "features" / "reading-prefs.js").read_text(
+                  encoding="utf-8")).group(1),
           "")
     devices_js = (CONSOLE_DIR / "static" / "js" / "features" / "devices.js").read_text(encoding="utf-8")
     check("还没轮到的口有占位卡（看得见这一轮还剩几个、卡在谁身上）",
@@ -855,9 +859,11 @@ def check_case_surface_and_run_state_follow_the_truth() -> None:
     runs_js = (CONSOLE_DIR / "static" / "js" / "features" / "runs.js").read_text(encoding="utf-8")
     layout_js = (CONSOLE_DIR / "static" / "js" / "features" / "layout-forms.js").read_text(
         encoding="utf-8")
-    # 布局已经搬进功能域（`layout-forms.js`）：「不许再出现」的口径继续查组合根，
+    reading_js = (CONSOLE_DIR / "static" / "js" / "features" / "reading-prefs.js").read_text(
+        encoding="utf-8")
+    # 布局与阅读偏好都已搬进功能域：「不许再出现」的口径继续查组合根，
     # 而「手势与几何还在」要查**拥有它的那个文件**。
-    page_js = app_js + layout_js
+    page_js = app_js + layout_js + reading_js
 
     check("页面不列只能在实时观察跑的用例，且与服务端同一条判据",
           "function autotestCaseRunsHere(testCase)" in runs_js
@@ -972,15 +978,15 @@ def check_case_surface_and_run_state_follow_the_truth() -> None:
     # ⚠️ 用户实测（2026-10-17）：1～5 窗在窄一点的窗口上会**换行**（≤1044 px 的 2×2+1、
     #    ≤640 px 的单列），而「阅读位」只按一个窗格算高度 ⇒ 整块工作区变成 2～3 屏、
     #    第一行以外全被挤到屏幕外，提示却写"已对齐"；单行时底边还会掉出视口 17 px。
-    align = app_js.split("function alignReadingPosition()", 1)[1].split("\nfunction alignHint", 1)[0]
+    align = reading_js.split("function alignReadingPosition()", 1)[1].split("\nfunction alignHint", 1)[0]
     check("阅读位按行数决定要不要伸高度，并按网格底边校正",
-          "function paneRowCount()" in app_js
-          and "const rows = paneRowCount();" in app_js
+          "function paneRowCount()" in page_js
+          and "const rows = paneRowCount();" in page_js
           and "rows," in align
           and "grid.getBoundingClientRect().bottom" in align
-          and "for (let pass = 0; pass < 3; pass += 1) {" in app_js
-          and "窗口排成 ${plan.rows} 行，一屏装不下" in app_js
-          and app_js.count("setProperty(READING_HEIGHT_VAR") == 1,
+          and "for (let pass = 0; pass < 3; pass += 1) {" in page_js
+          and "窗口排成 ${plan.rows} 行，一屏装不下" in page_js
+          and page_js.count("setProperty(READING_HEIGHT_VAR") == 1,
           "多行：只对齐顶部（正文高度不动）；单行：写一次高度再按网格底边校正；高度只有一个写入口")
 
     # ⚠️ 用户口径（2026-10-17）：「阅读位」旁边的「分栏」按钮、它的弹出菜单、栏数徽标全部删掉 ——
@@ -1002,10 +1008,10 @@ def check_case_surface_and_run_state_follow_the_truth() -> None:
     # ⚠️ 用户实测（2026-10-17）：点「阅读位」四个窗口都对上了；接着把某个窗口收成标签，
     #    工作区立刻矮回去，而阅读位**没人再对一次** —— 看上去就是“一折叠，阅读位就失效”。
     check("折叠/展开之后阅读位自动重算（不用点第二遍）",
-          "function reapplyReadingPosition()" in app_js
-          and "if (!app.readingEngaged) return false;" in app_js
-          and "app.readingEngaged = true;" in app_js
-          and "app.readingEngaged = false;" in app_js
+          "function reapplyReadingPosition()" in reading_js
+          and "if (!app.readingEngaged) return false;" in reading_js
+          and "app.readingEngaged = true;" in reading_js
+          and "app.readingEngaged = false;" in reading_js
           # `applyLayout` 已搬进布局形态域 ⇒ 在**拥有它的文件**里看这两个调用点
           and "reapplyReadingPosition();" in layout_js.split("function applyLayout(store)", 1)[1].split(
               "\nfunction setFocus", 1)[0]
@@ -1015,11 +1021,11 @@ def check_case_surface_and_run_state_follow_the_truth() -> None:
 
     # ⚠️ 用户实测（2026-10-17）：底边对上了，但**每个窗格最底下那一行只剩半行** ——
     #    高度一变 `scrollTop` 不会自己跟到底（实测 maxScroll 567、scrollTop 558）。
-    align_body = app_js.split("function alignReadingPosition()", 1)[1].split("\nfunction alignHint", 1)[0]
+    align_body = reading_js.split("function alignReadingPosition()", 1)[1].split("\nfunction alignHint", 1)[0]
     check("阅读位之后把跟在尾部的窗格重新贴到底（最后一行不许只剩半行）",
-          "function settlePaneTails(" in app_js
-          and "if (!el || !source.followTail) continue;" in app_js
-          and "if (over > 0) el.scrollTop = Math.max(0, el.scrollTop - over);" in app_js
+          "function settlePaneTails(" in page_js
+          and "if (!el || !source.followTail) continue;" in page_js
+          and "if (over > 0) el.scrollTop = Math.max(0, el.scrollTop - over);" in page_js
           and "settlePaneTails();" in align_body
           and "requestAnimationFrame(() => settlePaneTails());" in align_body,
           "")
@@ -1345,6 +1351,17 @@ def check_raw_terminal_view() -> None:
         name for name in moved_layout if re.search(r"^function %s\(" % name, app_js_raw, re.M)
     ]
     check("布局形态的实现只在功能域里（组合根不留第二份）", not left_layout, "；".join(left_layout))
+
+    moved_reading = [
+        "savePrefs", "applyPrefs", "bumpFont", "jumpToLatest", "togglePause", "clearReadingHeight",
+        "applyReadingHeight", "readingPane", "paneChromeHeight", "paneGapParts",
+        "syncPaneViewportBudget", "syncPaneFootHeight", "paneRowCount", "settlePaneTails",
+        "alignReadingPosition", "reapplyReadingPosition", "alignHint", "setAllFindsFolded",
+    ]
+    left_reading = [
+        name for name in moved_reading if re.search(r"^function %s\(" % name, app_js_raw, re.M)
+    ]
+    check("阅读偏好的实现只在功能域里（组合根不留第二份）", not left_reading, "；".join(left_reading))
 
 
 def check_frontend_models_live_outside_the_page() -> None:
@@ -1961,10 +1978,17 @@ def check_structure_gates() -> None:
         str(properties),
     )
 
+    # 存储读写只经 `readPref` / `writePref`：计数按**整页的代码**（组合根 + 功能域，去掉注释）
+    # 算 —— `savePrefs()` 已搬进阅读偏好域，它里面那处 `globalThis.localStorage` 变成模块里的了。
+    feature_code = "".join(
+        strip_js_comments(path.read_text(encoding="utf-8"))
+        for path in sorted((CONSOLE_DIR / "static" / "js" / "features").glob("*.js")))
+    storage_code = app_code + feature_code
     check(
         "存储读写只经 readPref / writePref（localStorage 六处、sessionStorage 两处）",
-        app_code.count("localStorage") == 6 and app_code.count("sessionStorage") == 2,
-        "localStorage %d、sessionStorage %d" % (app_code.count("localStorage"), app_code.count("sessionStorage")),
+        storage_code.count("localStorage") == 6 and storage_code.count("sessionStorage") == 2,
+        "localStorage %d、sessionStorage %d" % (
+            storage_code.count("localStorage"), storage_code.count("sessionStorage")),
     )
 
     counts = {}
@@ -2025,6 +2049,7 @@ def check_structure_gates() -> None:
             "importsDir", "sessionsDir", "sessionDir", "artifactsMeta", "viewing",
         ],
         "layout-forms.js": ["draggingSplit"],
+        "reading-prefs.js": ["readingEngaged", "alignHintTimer", "foldStep"],
     }
     for name, fields in owned_by_feature.items():
         path = feature_dir / name
