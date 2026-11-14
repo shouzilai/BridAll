@@ -1797,6 +1797,116 @@ def check_selection_boundary_is_static() -> None:
     )
 
 
+#: `app.js` 里允许与模型导出同名的函数：**薄转口**（转调模型，不做第二份计算）。
+#: 迁移期允许新增，但必须登记在这里并写明理由 —— 未登记的同类函数会让判据变红。
+THIN_WRAPPERS = {
+    "termApplyBytes": "页面侧薄转口：把字节交给 js/model/terminal.js 的状态机",
+}
+
+#: `index.html` 里允许**重复出现**的 DOM id。当前这一项是**既有缺陷**（两个下拉框同 id），
+#: 判据只锁住“不许变多”。修掉重复后必须把这一项删掉（判据要求登记与实测一致）。
+KNOWN_DUPLICATE_IDS = {"observeLineEnding": 2}
+
+
+def strip_js_comments(source: str) -> str:
+    """去掉 `//` 与 `/* */` 注释。
+
+    判据只看**代码**：注释里写着“本模块不碰 localStorage”不该被算成碰了。
+    """
+    without_block = re.sub(r"/\*.*?\*/", "", source, flags=re.S)
+    return re.sub(r"(?m)(^|[^:\\])//[^\n]*", r"\1", without_block)
+
+
+def check_structure_gates() -> None:
+    """组合根收缩的前置判据：依赖方向、无第二份实现、单一 owner、兼容面不漂。
+
+    这一组**不证明功能正确**，它保证的是“改完之后结构还成立”：模型不回调页面、页面不留第二份
+    实现、SSE 只有一个建连口、存储只走两个函数、DOM id 不会偷偷变多、装载顺序与目录一致。
+    每条都按“声明 == 实测”写：往 app.js 里塞一份重复实现、第二个 `createStream(`、一处新的
+    `localStorage`，或再写一个重复 id，都会当场变红。
+    """
+    print("\n[21] 结构契约：依赖方向、无第二份实现、单一 owner、兼容面锁定")
+    static_dir = CONSOLE_DIR / "static"
+    app_source = (static_dir / "app.js").read_text(encoding="utf-8")
+    app_code = strip_js_comments(app_source)
+    index_html = (static_dir / "index.html").read_text(encoding="utf-8")
+    model_dir = static_dir / "js" / "model"
+    model_paths = sorted(model_dir.glob("*.js"))
+
+    forbidden = re.compile(r"\b(document|fetch|EventSource|localStorage|sessionStorage|setTimeout|setInterval)\b")
+    offenders = []
+    for path in model_paths:
+        code = strip_js_comments(path.read_text(encoding="utf-8"))
+        hits = sorted({match.group(1) for match in forbidden.finditer(code)})
+        if hits:
+            offenders.append("%s：%s" % (path.name, "、".join(hits)))
+    check("模型不碰 DOM / 网络 / 存储 / 定时器（注释不算）", not offenders, "；".join(offenders))
+
+    exports = {}
+    for path in model_paths:
+        block = re.search(
+            r"global\.(PWModel\w+) = Object\.freeze\(\{(.*?)\n  \}\);",
+            path.read_text(encoding="utf-8"),
+            re.S,
+        )
+        if block:
+            exports[block.group(1)] = sorted(set(re.findall(r"[A-Za-z0-9_]+", block.group(2))))
+    check(
+        "每个模型都以 PWModel 命名空间导出",
+        len(exports) == len(model_paths),
+        "导出 %d 个 / 文件 %d 个" % (len(exports), len(model_paths)),
+    )
+    names = sorted({name for exported in exports.values() for name in exported})
+    second = [
+        name for name in names
+        if name not in THIN_WRAPPERS and re.search(r"^function %s\(" % re.escape(name), app_code, re.M)
+    ]
+    check("模型导出的名字在页面里没有第二份实现（薄转口须登记）", not second, "；".join(second))
+    stale = [name for name in THIN_WRAPPERS if not re.search(r"^function %s\(" % re.escape(name), app_code, re.M)]
+    check("薄转口登记表没有失效项", not stale, "；".join(stale))
+
+    check(
+        "SSE 只有一处建连（createStream 恰好一次）",
+        len(re.findall(r"\bcreateStream\(", app_code)) == 1,
+        "createStream %d 处" % len(re.findall(r"\bcreateStream\(", app_code)),
+    )
+    check("connectStream 只有一处定义", len(re.findall(r"(?m)^function connectStream\(", app_code)) == 1, "")
+
+    properties = re.findall(r'Object\.defineProperty\(app, "([A-Za-z]+)"', app_code)
+    check(
+        "三屏隔离的转口恰好五个、键集合不变",
+        sorted(properties) == ["artifactsMeta", "log", "review", "viewing", "windowContract"],
+        str(properties),
+    )
+
+    check(
+        "存储读写只经 readPref / writePref（localStorage 六处、sessionStorage 两处）",
+        app_code.count("localStorage") == 6 and app_code.count("sessionStorage") == 2,
+        "localStorage %d、sessionStorage %d" % (app_code.count("localStorage"), app_code.count("sessionStorage")),
+    )
+
+    counts = {}
+    for identifier in re.findall(r'\bid="([^"]+)"', index_html):
+        counts[identifier] = counts.get(identifier, 0) + 1
+    duplicates = {name: count for name, count in counts.items() if count > 1}
+    check("重复 DOM id 只有已登记的那一项（修好后要删登记）", duplicates == KNOWN_DUPLICATE_IDS, str(duplicates))
+
+    scripts = re.findall(r"<script[^>]*src=\"([^\"]+)\"", index_html)
+    page_models = [src.rsplit("/", 1)[-1] for src in scripts if src.startswith("/static/js/model/")]
+    on_disk = sorted(path.name for path in model_paths)
+    check(
+        "页面装载的模型集合与 static/js/model 目录一致",
+        sorted(page_models) == on_disk,
+        "页面 %s；目录 %s" % (sorted(page_models), on_disk),
+    )
+    app_at = index_html.index("/static/app.js")
+    check(
+        "每个模型都在 app.js 之前装载",
+        all(index_html.index("/static/js/model/" + name) < app_at for name in page_models),
+        "",
+    )
+
+
 def main() -> int:
     print("Web 验收（无硬件、无 pyserial）")
     check_demo_pages()
@@ -1819,13 +1929,14 @@ def main() -> int:
     check_backspace_is_selectable()
     check_report_download_link()
     check_selection_boundary_is_static()
+    check_structure_gates()
     print()
     if FAILURES:
         print(f"RESULT: {len(FAILURES)} 条失败 —— " + "；".join(FAILURES))
         return 1
     print(
         "RESULT: 全部通过（页面 / 三模式 / 历史回放 / 枚举与配置合并 / 嗅探 / 嗅探进度与并发闸门 / 前端纯模型 / 传输层唯一出口 / 偏好键兼容 / 运行前摘要 / 危险动作确认 / 空回车 / "
-        "连接生命周期 / 收发 / 串口参数 / 公共传输实现与失败面）"
+        "连接生命周期 / 收发 / 串口参数 / 公共传输实现与失败面 / 结构契约（依赖方向、单一 owner、兼容面锁定））"
     )
     return 0
 
