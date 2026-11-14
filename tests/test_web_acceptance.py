@@ -1378,6 +1378,19 @@ def check_raw_terminal_view() -> None:
     check("搜索/过滤/复制的实现只在功能域里（组合根不留第二份）", not left_search,
           "；".join(left_search))
 
+    moved_stage = [
+        "renderSteps", "resetTestSteps", "applyTestStep", "applyTestRefs", "restoreSessionStages",
+        "useLiveStageBatch", "syncLiveStageConclusion", "restoreLiveStagesFromState",
+        "stageListHost", "wireStagePane", "toggleStagePause", "stageJumpToLatest",
+        "stageVisibleItems", "applyStageFilter", "stageMarkHit", "stageGotoHit", "stageIndicators",
+        "renderStepCards", "scheduleStepTicker",
+    ]
+    left_stage = [
+        name for name in moved_stage if re.search(r"^function %s\(" % name, app_js_raw, re.M)
+    ]
+    check("阶段卡与阶段窗的实现只在功能域里（组合根不留第二份）", not left_stage,
+          "；".join(left_stage))
+
 
 def check_frontend_models_live_outside_the_page() -> None:
     """前端纯模型分文件装载：页面按序引入、app.js 不留第二份实现、静态子目录与 gzip 可用。"""
@@ -2066,6 +2079,7 @@ def check_structure_gates() -> None:
         "layout-forms.js": ["draggingSplit"],
         "reading-prefs.js": ["readingEngaged", "alignHintTimer", "foldStep"],
         "search-filter.js": ["lastPane"],
+        "stage-pane.js": ["testStepTimer"],
     }
     for name, fields in owned_by_feature.items():
         path = feature_dir / name
