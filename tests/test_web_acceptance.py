@@ -1188,9 +1188,11 @@ def check_raw_terminal_view() -> None:
         encoding="utf-8")
     stream_js = (CONSOLE_DIR / "static" / "js" / "features" / "live-stream.js").read_text(
         encoding="utf-8")
-    # 终端视图已搬进功能域：这一组的静态判据在**六个文件**里找实现（谁拥有就查谁）
+    store_dom_js = (
+        CONSOLE_DIR / "static" / "js" / "features" / "store-dom.js").read_text(encoding="utf-8")
+    # 终端视图已搬进功能域：这一组的静态判据在**八个文件**里找实现（谁拥有就查谁）
     app_js = (app_js_raw + terminal_view_js + live_test_panel_js + raw_results_js + search_filter_js
-              + stream_js)
+              + stream_js + store_dom_js)
     terminal_js = (CONSOLE_DIR / "static" / "js" / "model" / "terminal.js").read_text(encoding="utf-8")
     index_html = (CONSOLE_DIR / "static" / "index.html").read_text(encoding="utf-8")
     observe_py = (CONSOLE_DIR / "observe.py").read_text(encoding="utf-8")
@@ -1468,17 +1470,18 @@ def check_frontend_models_live_outside_the_page() -> None:
         "",
     )
     log_source_js = (model_dir / "log-source.js").read_text(encoding="utf-8")
-    # 命中清单那一层已搬进功能域：`appendLineBody(body, row.text, row.ranges)` 在结果层域里。
+    # 画行正文的两处都在功能域里：命中清单在结果层域，行正文套 DOM 在工作台 DOM 层域。
     raw_results_js = (
         static_dir / "js" / "features" / "raw-results.js").read_text(encoding="utf-8")
-    page_js = app_js + raw_results_js
+    store_dom_js = (static_dir / "js" / "features" / "store-dom.js").read_text(encoding="utf-8")
+    page_js = app_js + raw_results_js + store_dom_js
     check(
         "行正文按终端语义画（退格真的删字，不把控制字节摆出来）",
         "function visibleLineText(text)" in log_source_js
         and "visibleLineText," in log_source_js
-        and "function appendLineBody(node, text, ranges)" in app_js
-        and "appendLineBody(node, item.text, item.ranges)" in app_js
-        and "appendLineBody(node, item.text, null)" in app_js
+        and "function appendLineBody(node, text, ranges)" in store_dom_js
+        and "appendLineBody(node, item.text, item.ranges)" in store_dom_js
+        and "appendLineBody(node, item.text, null)" in store_dom_js
         and "appendLineBody(body, row.text, row.ranges)" in page_js
         and "node.textContent = visibleControls(item.text)" not in page_js,
         "",
