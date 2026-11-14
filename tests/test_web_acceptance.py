@@ -1193,8 +1193,11 @@ def check_raw_terminal_view() -> None:
     pane_controls_js = (
         CONSOLE_DIR / "static" / "js" / "features" / "pane-controls.js").read_text(encoding="utf-8")
     # 终端视图已搬进功能域：这一组的静态判据在**九个文件**里找实现（谁拥有就查谁）
+    # 本机偏好域（键别名 / 读写封装 / 开箱那一份）也在这条链上。
+    prefs_js = (CONSOLE_DIR / "static" / "js" / "features" / "prefs.js").read_text(
+        encoding="utf-8")
     app_js = (app_js_raw + terminal_view_js + live_test_panel_js + raw_results_js + search_filter_js
-              + stream_js + store_dom_js + pane_controls_js)
+              + stream_js + store_dom_js + pane_controls_js + prefs_js)
     terminal_js = (CONSOLE_DIR / "static" / "js" / "model" / "terminal.js").read_text(encoding="utf-8")
     index_html = (CONSOLE_DIR / "static" / "index.html").read_text(encoding="utf-8")
     observe_py = (CONSOLE_DIR / "observe.py").read_text(encoding="utf-8")
@@ -1667,17 +1670,20 @@ def check_preferences_keep_the_old_key_working() -> None:
     print("\n[14] 偏好键兼容：`ba.*` 是新的，`pw.*` 仍读写")
     static_dir = CONSOLE_DIR / "static"
     app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    # 偏好的键别名与读写封装已搬进本机偏好域（`prefs.js`）⇒ 这一组查它，同时盯住组合根不长第二份。
+    prefs_js = (static_dir / "js" / "features" / "prefs.js").read_text(encoding="utf-8")
     index_html = (static_dir / "index.html").read_text(encoding="utf-8")
     doctor_html = (static_dir / "doctor.html").read_text(encoding="utf-8")
     doctor_js = (static_dir / "doctor.js").read_text(encoding="utf-8")
     check(
         "页面有键别名与读写封装",
-        "function prefAliasKey(key)" in app_js
-        and 'replace(/^pw\\./, "ba.")' in app_js
-        and "function readPref(key)" in app_js and "function writePref(key, value)" in app_js,
+        "function prefAliasKey(key)" in prefs_js
+        and 'replace(/^pw\\./, "ba.")' in prefs_js
+        and "function readPref(key)" in prefs_js and "function writePref(key, value)" in prefs_js
+        and "function readPref(" not in app_js and "function writePref(" not in app_js,
         "",
     )
-    direct = [line.strip() for line in app_js.splitlines()
+    direct = [line.strip() for line in prefs_js.splitlines()
               if "localStorage.getItem(" in line or "localStorage.setItem(" in line]
     check(
         "页面其余地方只经封装读写（不许绕过双写）",
@@ -1802,10 +1808,13 @@ def check_backspace_is_selectable() -> None:
     """退格键发哪个字节可选：有的 shell 只认 0x08，有的只认 0x7F。"""
     print("\n[18] 命令框：退格键可选 DEL 或 BS")
     index_html = (CONSOLE_DIR / "static" / "index.html").read_text(encoding="utf-8")
-    app_js = (CONSOLE_DIR / "static" / "app.js").read_text(encoding="utf-8")
-    # 发送路径已搬进命令输入域：偏好的读取还在组合根，发送的实现在新模块里 ⇒ 两处一起查。
-    page_js = app_js + (CONSOLE_DIR / "static" / "js" / "features" / "command-input.js").read_text(
+    prefs_js = (CONSOLE_DIR / "static" / "js" / "features" / "prefs.js").read_text(
         encoding="utf-8")
+    app_js = (CONSOLE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    # 发送路径已搬进命令输入域，偏好的读取搬进本机偏好域（`prefs.js`）⇒ 三处一起查。
+    page_js = (app_js + prefs_js
+               + (CONSOLE_DIR / "static" / "js" / "features" / "command-input.js").read_text(
+                   encoding="utf-8"))
     observe_py = (CONSOLE_DIR / "observe.py").read_text(encoding="utf-8")
     center_py = (CONSOLE_DIR / "observe_center.py").read_text(encoding="utf-8")
     server_py = (CONSOLE_DIR / "server.py").read_text(encoding="utf-8")
