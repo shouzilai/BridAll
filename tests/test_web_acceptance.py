@@ -1986,6 +1986,10 @@ def check_structure_gates() -> None:
         "live-test-panel.js": [
             "identDetailFor", "identDetailOpen", "identDetailSay", "liveTestPicked",
         ],
+        "offline-diagnosis.js": [
+            "sessions", "sessionsState", "sessionsError", "review", "importTask", "importRequest",
+            "importsDir", "sessionsDir", "sessionDir", "artifactsMeta", "viewing",
+        ],
     }
     for name, fields in owned_by_feature.items():
         path = feature_dir / name
