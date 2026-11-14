@@ -79,6 +79,8 @@ const { createModeSwitchFeature } = globalThis.PWFeatureModeSwitch;
 const { createServerStateFeature } = globalThis.PWFeatureServerState;
 /* 功能域：受控动作（实现在 `static/js/features/run-actions.js`）。 */
 const { createRunActionsFeature } = globalThis.PWFeatureRunActions;
+/* 功能域：提示条（实现在 `static/js/features/toast.js`）。 */
+const { createToastFeature } = globalThis.PWFeatureToast;
 
 /* 纯模型住在 `static/js/model/*.js`，由页面按固定顺序先装载（见 `index.html`），这里只
  * 取它们的命名空间 —— 组合根不再保留这些函数的第二份实现。模型不读 DOM、不发请求、
@@ -538,7 +540,7 @@ const sourceIsolation = createSourceIsolationFeature({
     logStore: () => attachedLog,
   },
   hooks: {
-    attachedView: (...args) => logViews.attachedView(...args), receivingStore: (...args) => logViews.receivingStore(...args), showMessage, storeFor: (...args) => logViews.storeFor(...args),
+    attachedView: (...args) => logViews.attachedView(...args), receivingStore: (...args) => logViews.receivingStore(...args), showMessage: (...args) => toast.showMessage(...args), storeFor: (...args) => logViews.storeFor(...args),
     updateButtons: (...args) => serverState.updateButtons(...args), updateLogIndicators: (...args) => paneControls.updateLogIndicators(...args), viewFor: (...args) => logViews.viewFor(...args),
     /* DOM 层域装配在后 ⇒ 延迟取。 */
     renderView: (...args) => storeDom.renderView(...args),
@@ -830,7 +832,7 @@ const devices = createDevicesFeature({
     sniffSkippedLine, selectedSniffCard, sniffProgressModel, escapeHtml, shortTime,
   },
   hooks: {
-    refreshState: (...args) => serverState.refreshState(...args), showMessage, updateButtons: (...args) => serverState.updateButtons(...args),
+    refreshState: (...args) => serverState.refreshState(...args), showMessage: (...args) => toast.showMessage(...args), updateButtons: (...args) => serverState.updateButtons(...args),
     /* 观察屏域装配在后面 ⇒ 延迟取。 */
     renderObserve: (observe) => renderObserve(observe),
     /* ⚠️ 这三样住在后面的运行域里（`runs` 是模块级 const）⇒ 必须**延迟取**，
@@ -914,7 +916,7 @@ const observeScreen = createObserveScreenFeature({
     observeNotice, observeStats, say, sayBlock, sayTitle, seg, selectedSniffCard,
   },
   hooks: {
-    receivingStore: (...args) => logViews.receivingStore(...args), showMessage, updateLogIndicators: (...args) => paneControls.updateLogIndicators(...args),
+    receivingStore: (...args) => logViews.receivingStore(...args), showMessage: (...args) => toast.showMessage(...args), updateLogIndicators: (...args) => paneControls.updateLogIndicators(...args),
     /* 行号基准域装配在后 ⇒ 延迟取。 */
     resetSources: (...args) => lineBase.resetSources(...args),
     /* 这三样住在布局形态域的 const 里 ⇒ 延迟取。 */
@@ -985,7 +987,7 @@ const offlineDiagnosis = createOfflineDiagnosisFeature({
     sessionEvidenceForPane: () => rangeWindow.SESSION_EVIDENCE_FOR_PANE,
   },
   hooks: {
-    showMessage, updateLogIndicators: (...args) => paneControls.updateLogIndicators(...args),
+    showMessage: (...args) => toast.showMessage(...args), updateLogIndicators: (...args) => paneControls.updateLogIndicators(...args),
     setMode: (...args) => modeSwitch.setMode(...args),
     /* 历史装载域装配在后 ⇒ 延迟取。 */
     renderHistory: (...args) => runHistory.renderHistory(...args),
@@ -1021,7 +1023,7 @@ const commandInput = createCommandInputFeature({
     takeTerminalBatch,
   },
   hooks: {
-    showMessage, updateButtons: (...args) => serverState.updateButtons(...args),
+    showMessage: (...args) => toast.showMessage(...args), updateButtons: (...args) => serverState.updateButtons(...args),
     writePref: (...args) => prefs.writePref(...args),
     renderObserve: (observe) => renderObserve(observe),
   },
@@ -1139,42 +1141,12 @@ const runMeta = createRunMetaFeature({
 });
 const { renderRunMeta } = runMeta;
 
-/* 消息一行两处：自动验证那一栏一个（窗口里），实时观察那一栏一个。
- * ⚠️ 自动验证的消息**只**进它自己那一栏：否则切到实时观察时会看到一条属于上一轮 run
- * 的旧消息（实测就是“失败于 用户取消”排在“未连接”下面，看着像实时观察失败了）。
- * ⚠️ 实时观察的消息也**只**进它自己那一栏（用户口径 2026-10-12）：这两个元素住在同一个
- * 控制面板里、且**同时可见** ⇒ 两个都写就是同一句话在屏幕上一字不差地说两遍
- * （用户看到的就是这个）。它们都是同一个面板的子节点，自动验证那一屏也看得见
- * `#observeMessage`，所以最初“要写两份”的理由已经不成立。 */
-function showMessage(text, kind, channel) {
-  const hosts = channel === "observe" ? ["observeMessage"]
-    : channel === "offline" ? ["offlineMessage"]
-    : ["runMessage"];
-  for (const id of hosts) {
-    const el = $(id);
-    if (!el) continue;
-    /* 记住**这一行是谁写的**：自动验证装载一次 run 时要收走自己上一轮留下的那一行，
-     * 但实时观察的话就挂在这个同一个元素上（上面那条 hosts 规则）—— 不能连它一起擦掉。 */
-    el.dataset.channel = channel || "run";
-    if (!text) {
-      el.hidden = true;
-      continue;
-    }
-    el.hidden = false;
-    el.textContent = text;
-    el.dataset.kind = kind || "";
-  }
-}
-
-/* 自动验证这一屏没有话要说时（PASS / 占位报告）把**自己**留下的那一行收掉。
- * ⚠️ 只收 `channel === "run"` 的那一行：实时观察的消息写在同一元素上，别把别人的话擦掉。 */
-function clearRunMessage() {
-  const el = $("runMessage");
-  if (!el || (el.dataset.channel || "run") !== "run") return;
-  el.hidden = true;
-  el.textContent = "";
-  el.dataset.kind = "";
-}
+/* ------------------------------------------------------------ 提示条（功能域）
+ * 实现住在 `static/js/features/toast.js`：一句话写进哪一栏（run / observe / offline），
+ * 以及“收走自己那一行”。这里只把依赖接上，再把名字交给调用点（别名 = 同一个实现）。
+ */
+const toast = createToastFeature({ dom: (id) => document.getElementById(id) });
+const { clearRunMessage, showMessage } = toast;
 
 /* ============================================== 模式化历史列表（RUNTIME_MODES §12）
  *
@@ -1211,7 +1183,7 @@ const runHistory = createRunHistoryFeature({
     tailByteRange, toLines, windowContract,
   },
   hooks: {
-    attachedView: (...args) => logViews.attachedView(...args), clearRunMessage, setMode: (...args) => modeSwitch.setMode(...args), showMessage, stageBag: (...args) => logViews.stageBag(...args), storeFor: (...args) => logViews.storeFor(...args), updateLogIndicators: (...args) => paneControls.updateLogIndicators(...args),
+    attachedView: (...args) => logViews.attachedView(...args), clearRunMessage: (...args) => toast.clearRunMessage(...args), setMode: (...args) => modeSwitch.setMode(...args), showMessage: (...args) => toast.showMessage(...args), stageBag: (...args) => logViews.stageBag(...args), storeFor: (...args) => logViews.storeFor(...args), updateLogIndicators: (...args) => paneControls.updateLogIndicators(...args),
     /* 其余全是别的功能域的 const 别名（装配在前/后）⇒ 一律延迟取。 */
     applyTestRefs: (...args) => stagePane.applyTestRefs(...args),
     applyTestStep: (...args) => stagePane.applyTestStep(...args),
@@ -1252,7 +1224,7 @@ const rangeWindow = createRangeWindowFeature({
     logStore: () => attachedLog,
   },
   hooks: {
-    showMessage, updateLogIndicators: (...args) => paneControls.updateLogIndicators(...args),
+    showMessage: (...args) => toast.showMessage(...args), updateLogIndicators: (...args) => paneControls.updateLogIndicators(...args),
     /* 历史装载域装配在后 ⇒ 延迟取。 */
     applySources: (...args) => runHistory.applySources(...args),
     /* DOM 层域装配在后 ⇒ 延迟取。 */
@@ -1273,7 +1245,7 @@ const locateScroll = createLocateScrollFeature({
   state: app,
   models: { SOURCE_BY_ID, locatePlan, paneFrameIssue, seqRowIndex, setSourceLines },
   hooks: {
-    showMessage,
+    showMessage: (...args) => toast.showMessage(...args),
     stageBag: (...args) => logViews.stageBag(...args),
     /* 这两个是别的功能域的 const 别名（装配在后）⇒ 延迟取。 */
     loadWindowRange: (...args) => rangeWindow.loadWindowRange(...args),
@@ -1334,7 +1306,7 @@ const liveStream = createLiveStreamFeature({
   },
   hooks: {
     attachedView: (...args) => logViews.attachedView(...args), continueLine: (...args) => lineBase.continueLine(...args), loadRunOrReport, noteRunInAddress, receivingStore: (...args) => logViews.receivingStore(...args),
-    refreshRuns: (...args) => serverState.refreshRuns(...args), refreshState: (...args) => serverState.refreshState(...args), showMessage, stageBag: (...args) => logViews.stageBag(...args), storeFor: (...args) => logViews.storeFor(...args), updateButtons: (...args) => serverState.updateButtons(...args), viewFor: (...args) => logViews.viewFor(...args),
+    refreshRuns: (...args) => serverState.refreshRuns(...args), refreshState: (...args) => serverState.refreshState(...args), showMessage: (...args) => toast.showMessage(...args), stageBag: (...args) => logViews.stageBag(...args), storeFor: (...args) => logViews.storeFor(...args), updateButtons: (...args) => serverState.updateButtons(...args), viewFor: (...args) => logViews.viewFor(...args),
     /* DOM 层域装配在后 ⇒ 延迟取。 */
     settle: (...args) => storeDom.settle(...args),
     /* 行号基准域装配在后 ⇒ 延迟取。 */
@@ -1387,7 +1359,7 @@ const serverState = createServerStateFeature({
   api: { getJson },
   models: { startReadiness },
   hooks: {
-    showMessage,
+    showMessage: (...args) => toast.showMessage(...args),
     /* 受控动作域装配在后 ⇒ 延迟取。 */
     renderRunPreview: (...args) => runActions.renderRunPreview(...args),
     /* 下面这些是各功能域的 const 别名（装配在前）⇒ 延迟取。 */
@@ -1426,7 +1398,7 @@ const runActions = createRunActionsFeature({
   api: { postJson },
   models: { runDeviceLine, runDeviceSelection, runPreviewLine },
   hooks: {
-    showMessage,
+    showMessage: (...args) => toast.showMessage(...args),
     /* `CLIENT` 是本文件后面的 const ⇒ 延迟取。 */
     client: () => CLIENT,
     projectOptionValues: (...args) => runs.projectValues(...args),
