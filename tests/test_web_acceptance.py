@@ -699,8 +699,9 @@ def check_sniff_progress_and_the_concurrency_gate() -> None:
           and re.search(r"#sniffHint\s*\{[^}]*overflow:\s*hidden", style_css) is not None
           and '"sniffProgress"' not in re.search(r"const PANE_GAP_NODES = \[([^\]]*)\]", app_js).group(1),
           "")
+    devices_js = (CONSOLE_DIR / "static" / "js" / "features" / "devices.js").read_text(encoding="utf-8")
     check("还没轮到的口有占位卡（看得见这一轮还剩几个、卡在谁身上）",
-          'sniff-card pending' in app_js
+          'sniff-card pending' in devices_js
           and re.search(r"\.sniff-card\.pending\s*\{", style_css) is not None,
           "")
 
@@ -1904,6 +1905,30 @@ def check_structure_gates() -> None:
         "每个模型都在 app.js 之前装载",
         all(index_html.index("/static/js/model/" + name) < app_at for name in page_models),
         "",
+    )
+
+    feature_dir = static_dir / "js" / "features"
+    feature_paths = sorted(feature_dir.glob("*.js")) if feature_dir.is_dir() else []
+    page_features = [src.rsplit("/", 1)[-1] for src in scripts if src.startswith("/static/js/features/")]
+    check(
+        "页面装载的功能域集合与 static/js/features 目录一致",
+        sorted(page_features) == sorted(path.name for path in feature_paths),
+        "页面 %s；目录 %s" % (sorted(page_features), sorted(path.name for path in feature_paths)),
+    )
+    check(
+        "每个功能域都在 app.js 之前装载",
+        all(index_html.index("/static/js/features/" + name) < app_at for name in page_features),
+        "",
+    )
+    devices_module = feature_dir / "devices.js"
+    devices_code = strip_js_comments(devices_module.read_text(encoding="utf-8")) if devices_module.exists() else ""
+    owned = ["sniff", "sniffBusy", "selectedCard", "sniffedHere", "sniffDoneTimer"]
+    leaked = [name for name in owned if re.search(r"(?m)^\s*app\.%s = " % name, app_code)]
+    check("设备域状态只由 features/devices.js 写（组合根里没有赋值）", not leaked, "；".join(leaked))
+    check(
+        "设备域的请求口只有一处（POST /api/sniff）",
+        devices_code.count('"/api/sniff"') == 1 and app_code.count('"/api/sniff"') == 0,
+        "模块 %d、组合根 %d" % (devices_code.count('"/api/sniff"'), app_code.count('"/api/sniff"')),
     )
 
 
