@@ -1157,9 +1157,12 @@ def check_raw_terminal_view() -> None:
     app_js_raw = (CONSOLE_DIR / "static" / "app.js").read_text(encoding="utf-8")
     terminal_view_js = (CONSOLE_DIR / "static" / "js" / "features" / "terminal-view.js").read_text(
         encoding="utf-8")
-    # 终端视图已搬进功能域：这一组的静态判据在**两个文件**里找实现（谁拥有就查谁），
-    # 末尾再单独钉住“它不在组合根里定义”。
-    app_js = app_js_raw + terminal_view_js
+    live_test_panel_js = (
+        CONSOLE_DIR / "static" / "js" / "features" / "live-test-panel.js").read_text(
+        encoding="utf-8")
+    # 终端视图已搬进功能域：这一组的静态判据在**三个文件**里找实现（谁拥有就查谁），
+    # `applyTerminalProjection(observe)` 的调用点在观察屏的渲染里（受控测试面板域）。
+    app_js = app_js_raw + terminal_view_js + live_test_panel_js
     terminal_js = (CONSOLE_DIR / "static" / "js" / "model" / "terminal.js").read_text(encoding="utf-8")
     index_html = (CONSOLE_DIR / "static" / "index.html").read_text(encoding="utf-8")
     observe_py = (CONSOLE_DIR / "observe.py").read_text(encoding="utf-8")
@@ -1980,6 +1983,9 @@ def check_structure_gates() -> None:
             "cmdHistory", "cmdCursor", "cmdEndingDevice", "cmdBackspaceDevice", "capture", "terminal",
         ],
         "observe-screen.js": ["observeCombo", "decodeRailFor"],
+        "live-test-panel.js": [
+            "identDetailFor", "identDetailOpen", "identDetailSay", "liveTestPicked",
+        ],
     }
     for name, fields in owned_by_feature.items():
         path = feature_dir / name
