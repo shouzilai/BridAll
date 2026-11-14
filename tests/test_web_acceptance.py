@@ -1599,7 +1599,9 @@ def check_dangerous_actions_confirm_in_page() -> None:
 def check_empty_enter_still_sends_a_newline() -> None:
     """命令框按回车且内容为空时：发一个换行（不是静默什么都不做）。"""
     print("\n[17] 命令框：空回车也要真的发出去")
-    app_js = (CONSOLE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    # 命令框已搬进功能域：这一组查的是**实现**，所以直接读拥有它的那个文件。
+    app_js = (CONSOLE_DIR / "static" / "js" / "features" / "command-input.js").read_text(
+        encoding="utf-8")
     body = app_js.split("async function consoleSend() {", 1)[1].split("function wireConsoleInput()", 1)[0]
     check(
         "空内容走按键路径（不是 return）",
@@ -1625,6 +1627,9 @@ def check_backspace_is_selectable() -> None:
     print("\n[18] 命令框：退格键可选 DEL 或 BS")
     index_html = (CONSOLE_DIR / "static" / "index.html").read_text(encoding="utf-8")
     app_js = (CONSOLE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    # 发送路径已搬进命令输入域：偏好的读取还在组合根，发送的实现在新模块里 ⇒ 两处一起查。
+    page_js = app_js + (CONSOLE_DIR / "static" / "js" / "features" / "command-input.js").read_text(
+        encoding="utf-8")
     observe_py = (CONSOLE_DIR / "observe.py").read_text(encoding="utf-8")
     center_py = (CONSOLE_DIR / "observe_center.py").read_text(encoding="utf-8")
     server_py = (CONSOLE_DIR / "server.py").read_text(encoding="utf-8")
@@ -1635,8 +1640,8 @@ def check_backspace_is_selectable() -> None:
         and 'value="bs"' in index_html,
         "",
     )
-    keys_posts = app_js.count('postJson("/api/observe/keys"')
-    with_bs = app_js.count("backspace: currentBackspace()")
+    keys_posts = page_js.count('postJson("/api/observe/keys"')
+    with_bs = page_js.count("backspace: currentBackspace()")
     check(
         "两条发键路径都带上退格键选择",
         keys_posts >= 2 and with_bs >= 2,
@@ -1644,8 +1649,8 @@ def check_backspace_is_selectable() -> None:
     )
     check(
         "选择记进偏好（刷新后还在）",
-        'saved.backspace === "bs" ? "bs" : "del"' in app_js
-        and "app.prefs.backspace = currentBackspace()" in app_js,
+        'saved.backspace === "bs" ? "bs" : "del"' in page_js
+        and "app.prefs.backspace = currentBackspace()" in page_js,
         "",
     )
     check(
@@ -1951,6 +1956,9 @@ def check_structure_gates() -> None:
             "metricPanes", "metricWindows", "metricScales", "metrics", "metricsViews", "metricsSession",
         ],
         "terminal-view.js": ["cmdTerminalDevice"],
+        "command-input.js": [
+            "cmdHistory", "cmdCursor", "cmdEndingDevice", "cmdBackspaceDevice", "capture", "terminal",
+        ],
     }
     for name, fields in owned_by_feature.items():
         path = feature_dir / name
