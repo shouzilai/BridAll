@@ -19,6 +19,8 @@ const { createCommandDockFeature } = globalThis.PWFeatureCommandDock;
 const { createTerminalViewFeature } = globalThis.PWFeatureTerminalView;
 /* 功能域：命令输入与窗口直输（实现在 `static/js/features/command-input.js`）。 */
 const { createCommandInputFeature } = globalThis.PWFeatureCommandInput;
+/* 功能域：主题（实现在 `static/js/features/theme.js`）。 */
+const { createThemeFeature } = globalThis.PWFeatureTheme;
 
 /* 纯模型住在 `static/js/model/*.js`，由页面按固定顺序先装载（见 `index.html`），这里只
  * 取它们的命名空间 —— 组合根不再保留这些函数的第二份实现。模型不读 DOM、不发请求、
@@ -3661,49 +3663,12 @@ const {
  *   ③ 档位是**显示**偏好，不是事实：服务端说的那些字一个都没被改写，也没被重算。
  *
  * ⚠️ 常量必须声明在 `app` 之前（ 的 TDZ 坑：模块求值时会读偏好）。 */
-const THEME_KEY = "pw.theme";
-const THEME_ORDER = ["dark", "warm"];
-/* 档位只管**「详情」里铺开多少**（用户口径 2026-10-11 验收 P1）：屏幕上的结论 chip 与这一档无关 ——
- * 验收提的“主界面仅保留身份结论”必须是**结构上**成立的，不能靠用户自己选到简洁档。
- *
- * ⚠️ 2026-10-12（用户口径）：页面上那个「详情」下拉框**已删**（默认简洁）—— 所以三条定义
- * 与下面那套句子机器仍**只留一处**，但它们不再由页头控件驱动：模型回归直接喂三档。 */
-/** 页面上**没有**档位控件（2026-10-12 起）：屏幕上固定用这一档。 */
-/* 一个片段要求的最低档位：结论 / 关键项 / 原始字段。 */
-
-function loadTheme() {
-  try {
-    const stored = readPref(THEME_KEY);
-    if (THEME_ORDER.includes(stored)) return stored;
-  } catch (error) {
-    /* 本机读不到就用默认主题 */
-  }
-  return "dark";
-}
-
-function setTheme(themeId) {
-  const next = THEME_ORDER.includes(themeId) ? themeId : "dark";
-  document.documentElement.dataset.theme = next;
-  document.documentElement.style.colorScheme = next === "warm" ? "light" : "dark";
-  try {
-    writePref(THEME_KEY, next);
-  } catch (error) {
-    /* 保存失败时仍按当前选择渲染 */
-  }
-  paintThemeButtons(next);
-  return next;
-}
-
-/* 两个主题入口的按下态（用户口径 2026-10-12）：月亮 = 深色调试、太阳 = 暖色工作台。
- * ⚠️ 图标是**内联 SVG**，含义在 `aria-label`/`title` 上 —— 不下任何字符画
- * （字符会跑进 `textContent`， 为此改过一轮）。 */
-function paintThemeButtons(themeId) {
-  const current = THEME_ORDER.includes(themeId) ? themeId : "dark";
-  for (const button of document.querySelectorAll(".theme-btn")) {
-    button.setAttribute("aria-pressed", String(button.dataset.themeId === current));
-  }
-  return current;
-}
+/* ---------------------------------------------- 主题（功能域）
+ * 实现住在 `static/js/features/theme.js`：深色/暖色两套、按下态与落盘。
+ * 这里只把偏好读写接上，再把名字交给调用点（别名 = 同一个实现）。
+ */
+const themeFeature = createThemeFeature({ readPref, writePref });
+const { loadTheme, setTheme, paintThemeButtons } = themeFeature;
 
 function loadSayLevel() {
   /* 用户口径 2026-10-12：**删掉「详情」选择栏、默认简洁** ⇒ 屏幕上固定用这一档。
