@@ -1714,8 +1714,10 @@ def check_run_preview_summarizes_before_start() -> None:
     print("\n[15] 本次将执行：页面内摘要（与选择同源）")
     static_dir = CONSOLE_DIR / "static"
     app_js = (static_dir / "app.js").read_text(encoding="utf-8")
-    # “本次将执行”那一行由服务端状态域在每轮回读后重算 ⇒ 它的调用点查那个文件。
-    app_js += (static_dir / "js" / "features" / "server-state.js").read_text(encoding="utf-8")
+    # “本次将执行”那一行由服务端状态域在每轮回读后重算 ⇒ 它的调用点查那个文件；
+    # 摘要本身与覆盖确认住在受控动作域（`run-actions.js`）。
+    for _extra in ("server-state.js", "run-actions.js"):
+        app_js += (static_dir / "js" / "features" / _extra).read_text(encoding="utf-8")
     index_html = (static_dir / "index.html").read_text(encoding="utf-8")
     style_css = (static_dir / "style.css").read_text(encoding="utf-8")
     runs_js = (static_dir / "js" / "model" / "runs.js").read_text(encoding="utf-8")
@@ -1751,6 +1753,8 @@ def check_dangerous_actions_confirm_in_page() -> None:
     print("\n[16] 危险动作：页面内确认层（不再用原生 confirm）")
     static_dir = CONSOLE_DIR / "static"
     app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    # 确认层与“只说四类事实”的那几句都搬进受控动作域（`run-actions.js`）。
+    app_js += (static_dir / "js" / "features" / "run-actions.js").read_text(encoding="utf-8")
     index_html = (static_dir / "index.html").read_text(encoding="utf-8")
     style_css = (static_dir / "style.css").read_text(encoding="utf-8")
     check(
