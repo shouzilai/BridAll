@@ -61,6 +61,8 @@ const { createRunMetaFeature } = globalThis.PWFeatureRunMeta;
 const { createLineBaseFeature } = globalThis.PWFeatureLineBase;
 /* 功能域：工作台 DOM 层（实现在 `static/js/features/store-dom.js`）。 */
 const { createStoreDomFeature } = globalThis.PWFeatureStoreDom;
+/* 功能域：历史列表与 run 装载（实现在 `static/js/features/run-history.js`）。 */
+const { createRunHistoryFeature } = globalThis.PWFeatureRunHistory;
 
 /* 纯模型住在 `static/js/model/*.js`，由页面按固定顺序先装载（见 `index.html`），这里只
  * 取它们的命名空间 —— 组合根不再保留这些函数的第二份实现。模型不读 DOM、不发请求、
@@ -1626,7 +1628,9 @@ const offlineDiagnosis = createOfflineDiagnosisFeature({
     sessionEvidenceForPane: () => rangeWindow.SESSION_EVIDENCE_FOR_PANE,
   },
   hooks: {
-    renderHistory, setMode, showMessage, updateLogIndicators,
+    setMode, showMessage, updateLogIndicators,
+    /* 历史装载域装配在后 ⇒ 延迟取。 */
+    renderHistory: (...args) => runHistory.renderHistory(...args),
     /* 派生视图域装配在后 ⇒ 延迟取。 */
     eventLine: (...args) => derivedViews.eventLine(...args),
     parseEventLog: (...args) => derivedViews.parseEventLog(...args),
@@ -1908,191 +1912,45 @@ function clearRunMessage() {
 /* 三种模式共用的一份列表模型（纯函数）：给定模式与数据，说出标题、提示、列、行和状态行。 */
 
 /* 把模型画到屏幕上。列定义先比签名再重画，避免每 2 s 把表头重建一遍（DOM 抖动）。 */
-function renderHistory() {
-  const head = $("runsHead");
-  const body = $("runsBody");
-  if (!head || !body) return;
-  const mode = MODE_IDS.includes(app.mode) ? app.mode : "auto";
-  const view = mode === "auto"
-    ? { runs: app.runs, state: app.runsState, error: app.runsError, now: Date.now() }
-    : { sessions: app.sessions, state: app.sessionsState, error: app.sessionsError, now: Date.now() };
-  const model = historyModel(mode, view);
-  const titleEl = $("historyTitle");
-  const hintEl = $("historyHint");
-  if (titleEl && titleEl.textContent !== model.title) titleEl.textContent = model.title;
-  if (hintEl && hintEl.textContent !== model.hint) hintEl.textContent = model.hint;
-  const signature = model.columns.join("|");
-  if (head.dataset.signature !== signature) {
-    head.innerHTML = `<tr>${model.columns.map((label) => `<th>${escapeHtml(label)}</th>`).join("")}</tr>`;
-    head.dataset.signature = signature;
-  }
-  body.textContent = "";
-  if (model.note) {
-    const tr = document.createElement("tr");
-    const td = document.createElement("td");
-    td.colSpan = model.columns.length;
-    td.className = model.state === "error" ? "bad" : "muted";
-    td.textContent = model.note;
-    tr.appendChild(td);
-    body.appendChild(tr);
-    return;
-  }
-  for (const row of model.rows) {
-    const tr = document.createElement("tr");
-    tr.className = "history-row";
-    tr.dataset.historyAction = row.action.kind;
-    tr.dataset.historyId = row.action.id;
-    tr.title = row.action.kind === "session"
-      ? "点这一行回看这次会话"
-      : "点这一行回看这次 run 的证据";
-    tr.innerHTML = row.cells.map((cell) => `<td>${cell}</td>`).join("");
-    body.appendChild(tr);
-  }
-}
-
-/* 一次历史列表点击。**只有两件事**：打开该 run 的证据，或去离线诊断回看该会话。
- * 证据下载链接（`<a>`）照旧走链接本身 —— 行点击不许把它的默认行为吃掉。 */
-function historyRowClick(event) {
-  const trigger = event.target.closest("[data-history-action]");
-  if (!trigger) return;
-  const link = event.target.closest("a");
-  if (link && !link.hasAttribute("data-history-action")) return;
-  const id = trigger.dataset.historyId || "";
-  if (!id) return;
-  if (link) event.preventDefault();
-  if (trigger.dataset.historyAction === "session") openHistorySession(id);
-  else openHistoryRun(id);
-}
-
-/* 打开一次历史观察：严格**复用现有离线诊断装载链**（`loadSession` → `applySessionDetail`
- * 会切到离线诊断那一屏）。它只发只读 GET（会话详情），不连接设备、不建会话、不改证据。 */
-async function openHistorySession(sessionId) {
-  await loadSession(sessionId);
-}
-
-/* 打开一次历史 run：与那一行里的“回看”链接同一条路（`#run=` → `loadRunOrReport`）。 */
-function openHistoryRun(runId) {
-  window.location.hash = `run=${encodeURIComponent(runId)}`;
-}
-
-/* 装载一次 run 到**自动验证那一屏**。
- *
- * `focus`（默认 true）= 这是一次**用户动作**（点历史里那一条 / URL 带 `#run=`）⇒
- * 切到那一屏给人看。**自动装载**（run 刚结束、页面初始装最新那次）必须传 `focus: false`：
- * 那两个场合下用户可能正看着离线包或实时那一屏 —— 真机验收量到的：run 一结束，
- * 页面把离线那一屏换成了 run，正在读的包当场消失（“自动装载不该拖走人“）。 */
-async function loadRun(runId, { focus = true } = {}) {
-  if (focus && app.mode !== "auto") setMode("auto");
-  const view = app.views.auto;
-  const store = storeFor(view);
-  view.viewing = runId;
-  view.review = null;    // 一屏里只有一个来源：装载 run 就不再是在回看会话
-  const detail = await getJson(`/api/runs/${encodeURIComponent(runId)}`);
-  // ：这一次 run 自己声明的能力（旧 run 没这个键 ⇒ `null` = 未声明，不猜）。
-  view.capabilities = (detail.manifest && detail.manifest.capabilities) || null;
-  const report = detail.report;
-  renderAssertions(report ? report.assertions : null);
-  renderTestResults(report?.tests, report?.test_summary);
-  const steps = detail.live && detail.steps ? detail.steps : (report ? report.steps : []);
-  renderSteps(steps);
-  //  T3：阶段卡片。回放与实时**共用** `applyTestStep` 这一条路径，
-  // 于是“刷新后看到的”与“跑的时候看到的”是同一套判断（含“终态不可回退”）。
-  // ⚠️ 这里会把事件流再解析一次（`buildRunSources` 也要用）：首屏只做一次，
-  //    且只发生在 run 详情这一条路径上，换来的是两条路径不必共享中间状态。
-  resetTestSteps(view);
-  for (const event of parseEventLog(detail.event_stream)) {
-    if (event.kind === "test_step") applyTestStep(event, view);
-    // ⚠️ 回放也必须合并补写：否则实时跑着看得到四窗坐标，刷新一下反而变少了。
-    if (event.kind === "test_step_refs") applyTestRefs(event, view);
-  }
-  stageBag(view).note = stageBag(view).seen ? "" : "这一轮没有阶段记录（旧 run 只有最终结果）";
-  // 不在眼前那一屏（后台装载）就不重画：`renderStepCards()` 画的是贴在工作台上的那一份。
-  if (attachedView() === view) renderStepCards();
-  if (detail.live) {
-    app.steps = steps || [];
-  }
-  renderRunMeta(
-    report
-      ? {
-          run_id: runId,
-          target: report.target,
-          port: report.port,
-          result: report.result,
-          duration_ms: report.duration_ms,
-          observe_seconds: report.observe_seconds,
-          reset_pulse: report.reset_pulse,
-          assertion_summary: report.assertion_summary,
-          //  / D6：**这一趟自己记下的设备**（由服务端按这一份 manifest 读出）。
-          device: detail.device || null,
-        }
-      : { run_id: runId, result: "running", observe_seconds: "?", device: detail.device || null }
-  );
-  // 四份证据各自装进自己那一路：一次整体装载，绝不把 A 的文本带进 B。
-  // ⚠️ L3：raw.bin 超阈值时**不再整份取回**（那正是要消灭的全量读取）——
-  //    改成区间窗口，只取尾部一段。
-  const windows = omittedWindows(detail, rangeWindow.RUN_EVIDENCE_FOR_PANE);
-  loadRunSources(view, store, detail, windows.raw ? "" : await fetchRawEvidence(runId), windows);
-  renderMetrics(detail.metrics, "auto");
-  renderPanic(report ? report.panic : null, report ? report.fault_evidence : null);
-  /* 用户口径（2026-10-11）：页脚那一行现在由**唯一一个写口**（2 s 轮询的 `refreshState`）
-   * 维护（两个写入方抢同一行，屏幕上就会每 2 秒跳一次）。这里只把“这一趟的证据在哪”
-   * 记下来，让它出现在那一行里；绝对路径进 title（`refreshState` 里写）。 */
-  app.runDir = detail.run_dir || "";
-  /* ⚠️ 用户口径（2026-10-12）：**占位报告不是失败**。`report.json` 在 run 开工时先写一份
-   *    `result = "INCOMPLETE"` 的占位（`runstore.create()`），跑完才被真判决覆盖 ——
-   *    于是「刷新页面就看到的那句『失败于 运行尚未结束（此文件是创建时的占位报告）』」
-   *    是拿占位当判决，它对使用没有任何影响（用户口径：删掉）。
-   *    真正的失败原因照旧写出来；这一屏没话要说时把上一轮那一行收掉（PASS 不留横幅）。 */
-  const placeholder = String((report && report.result) || "") === "INCOMPLETE";
-  if (report && report.failure_reason && !placeholder) {
-    showMessage(`失败于 ${report.failure_reason}`, "fail");
-  } else if (report && report.result !== "PASS" && !placeholder) {
-    showMessage(
-      `run ${runId} 结果 ${report.result}` +
-        (report.assertion_summary
-          ? ` · 断言 ${report.assertion_summary.passed}/${report.assertion_summary.total}`
-          : ""),
-      "fail"
-    );
-  } else {
-    // 结果 PASS（或这份报告还是占位）：**不留横幅**；上一轮留下的那一行也在这里收掉，
-    // 否则它会一直挂在屏幕上（用户口径 2026-10-12：那种常驻标识不要）。
-    clearRunMessage();
-  }
-  // ⚠️ **PASS 不再写常驻横幅**：结果就写在标题位上（`#runId` + `#runSub` 的“结果 PASS ·
-  //    断言 9/9”），再在下面重说一遍就是同一句话的第二、第三遍（用户口径 2026-10-11）。
-  //    失败/取消照旧写：那是“为什么是这样”的答案，屏幕上必须有。
-  // 解码窗底那一行说明跟着**这一屏看的对象**走 ⇒ 换 run 就重画一次
-  // （不然要等下一次 2 s 轮询，中间那一段说的还是上一个对象的事）。
-  renderDecodeWhy(app.observe);
-}
-
-/* raw.bin 是字节流（可能不是合法 UTF-8），所以它只能当二进制取回来再当文本看，
- * 下载入口仍然直接给原始字节。取不到时如实给空视图，不编造内容。 */
-function fetchRawEvidence(runId) {
-  return textGet(`/api/runs/${encodeURIComponent(runId)}/evidence/raw.bin`);
-}
-
-function loadRunSources(view, store, detail, rawText, windows) {
-  applyHistoricalSources(store, view, buildRunSources(detail, rawText), detail, windows || {});
-  // 详情里的产物元数据决定"全文搜索能选哪几份证据"（不另编一份清单）。
-  view.artifactsMeta = detail.artifacts_meta || [];
-  // 后台装载（不在眼前那一份）不去碰搜索栏 —— 否则会把用户当前那一屏的候选换掉。
-  if (store === attachedLog) renderFullSearchChoices();
-}
-
-/* 四窗内容只有这一条装载路径（run 的历史视图与离线回看共用）：
- * 一次整体装载，绝不把 A 的来源带进 B。 */
-function applySources(store, payload) {
-  for (const meta of SOURCES) {
-    /* 派生视图的**行身份**列（事件号）与内容一起来：有它 ⇒ 这一窗按事件号定位；
-     * 没它 ⇒ 它按真行号定位（run 的 tool.log、原始串口…，）。 */
-    setSourceLines(store, meta.id, payload[meta.id] || [], payload[`${meta.id}_seqs`] || null);
-    rebuildSource(store, meta.id);
-    refreshModuleOptions(store.sources[meta.id]);   // 换来源后模块候选项跟着换
-  }
-  updateLogIndicators(store);
-}
+/* ---------------------------------------------------- 历史列表与 run 装载（功能域）
+ * 实现住在 `static/js/features/run-history.js`：三种模式共用的列表组件、点一行走哪条装载链。
+ * 这里只把依赖接上，再把名字交给调用点（别名 = 同一个实现）。
+ */
+const runHistory = createRunHistoryFeature({
+  dom: (id) => document.getElementById(id),
+  state: app,
+  api: { getJson, rangeGet, textGet },
+  models: {
+    MODE_IDS, SOURCES, appendMany, escapeHtml, historyModel, lineBaseIndex, mergeByteRanges,
+    olderMergePlan, omittedWindows, parseContentRangeTotal, previousByteRange, setSourceLines,
+    tailByteRange, toLines, windowContract,
+  },
+  hooks: {
+    attachedView, clearRunMessage, setMode, showMessage, stageBag, storeFor, updateLogIndicators,
+    /* 其余全是别的功能域的 const 别名（装配在前/后）⇒ 一律延迟取。 */
+    applyTestRefs: (...args) => stagePane.applyTestRefs(...args),
+    applyTestStep: (...args) => stagePane.applyTestStep(...args),
+    renderStepCards: (...args) => stagePane.renderStepCards(...args),
+    renderSteps: (...args) => stagePane.renderSteps(...args),
+    resetTestSteps: (...args) => stagePane.resetTestSteps(...args),
+    renderAssertions: (...args) => runPanels.renderAssertions(...args),
+    renderPanic: (...args) => runPanels.renderPanic(...args),
+    renderRunMeta: (...args) => runMeta.renderRunMeta(...args),
+    renderMetrics: (...args) => metrics.renderMetrics(...args),
+    renderTestResults: (...args) => runs.renderTestResults(...args),
+    renderDecodeWhy: (...args) => observeScreen.renderDecodeWhy(...args),
+    renderFullSearchChoices: () => fullSearch.renderFullSearchChoices(),
+    loadSession: (...args) => offlineDiagnosis.loadSession(...args),
+    refreshModuleOptions: (...args) => searchFilter.refreshModuleOptions(...args),
+    rebuildSource: (...args) => storeDom.rebuildSource(...args),
+    buildRunSources: (...args) => derivedViews.buildRunSources(...args),
+    parseEventLog: (...args) => derivedViews.parseEventLog(...args),
+  },
+});
+const {
+  applySources, fetchRawEvidence, historyRowClick, loadRun, loadRunSources, openHistoryRun,
+  openHistorySession, renderHistory,
+} = runHistory;
 
 /* ---------------------------------------------------- 区间窗口（运行时）（功能域）
  * 实现住在 `static/js/features/range-window.js`：按字节段取证据、补窗口、装载历史证据。
@@ -2109,7 +1967,9 @@ const rangeWindow = createRangeWindowFeature({
     logStore: () => attachedLog,
   },
   hooks: {
-    applySources, showMessage, updateLogIndicators,
+    showMessage, updateLogIndicators,
+    /* 历史装载域装配在后 ⇒ 延迟取。 */
+    applySources: (...args) => runHistory.applySources(...args),
     /* DOM 层域装配在后 ⇒ 延迟取。 */
     rebuildSource: (...args) => storeDom.rebuildSource(...args),
   },
