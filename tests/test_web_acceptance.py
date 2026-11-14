@@ -1930,12 +1930,21 @@ def check_structure_gates() -> None:
     owned_by_feature = {
         "devices.js": ["sniff", "sniffBusy", "selectedCard", "sniffedHere", "sniffDoneTimer"],
         "runs.js": ["webCatalog"],
+        "metrics.js": [
+            "metricPanes", "metricWindows", "metricScales", "metrics", "metricsViews", "metricsSession",
+        ],
     }
     for name, fields in owned_by_feature.items():
         path = feature_dir / name
         code = strip_js_comments(path.read_text(encoding="utf-8")) if path.exists() else ""
-        leaked = [field for field in fields if re.search(r"(?m)^\s*app\.%s = " % field, app_code)]
-        missing = [field for field in fields if not re.search(r"\bapp\.%s = " % field, code)]
+        leaked = [
+            field for field in fields
+            if re.search(r"(?m)^\s*app\.%s(?:\[[^\]]*\]|\.[A-Za-z_]\w*)? = " % field, app_code)
+        ]
+        missing = [
+            field for field in fields
+            if not re.search(r"\bapp\.%s(?:\[[^\]]*\]|\.[A-Za-z_]\w*)? = " % field, code)
+        ]
         check(
             "%s 的状态只由 features/%s 写（组合根无赋值、域内确有赋值）" % (name, name),
             not leaked and not missing,
