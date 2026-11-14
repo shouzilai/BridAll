@@ -47,6 +47,8 @@ const { createLiveStreamFeature } = globalThis.PWFeatureLiveStream;
 const { createStalePageFeature } = globalThis.PWFeatureStalePage;
 /* 功能域：当前窗口观感的调参接口（实现在 `static/js/features/pane-tune.js`）。 */
 const { createPaneTuneFeature } = globalThis.PWFeaturePaneTune;
+/* 功能域：滚轮边界与选区范围（实现在 `static/js/features/pane-edges.js`）。 */
+const { createPaneEdgesFeature } = globalThis.PWFeaturePaneEdges;
 
 /* 纯模型住在 `static/js/model/*.js`，由页面按固定顺序先装载（见 `index.html`），这里只
  * 取它们的命名空间 —— 组合根不再保留这些函数的第二份实现。模型不读 DOM、不发请求、
@@ -1818,7 +1820,9 @@ const layoutForms = createLayoutFormsFeature({
     paneGapNodes: () => readingPrefs.paneGapNodes(),
   },
   hooks: {
-    edgeWheelTarget, stageBag, storeFor, updateLogIndicators,
+    stageBag, storeFor, updateLogIndicators,
+    /* 窗格边界域装配在后 ⇒ 延迟取。 */
+    edgeWheelTarget: (...args) => paneEdges.edgeWheelTarget(...args),
     /* 这五样住在阅读偏好域的 const 里（装配在后）⇒ 延迟取。 */
     clearReadingHeight: () => readingPrefs.clearReadingHeight(),
     reapplyReadingPosition: () => readingPrefs.reapplyReadingPosition(),
@@ -1931,85 +1935,17 @@ const {
   togglePause,
 } = readingPrefs;
 
-/* ------------------------------------------------- 滚轮边界与选区范围 */
-/* 滚轮落到窗口边界时不要把滚动交给主页面（否则看着日志页面会突然跑掉），
- * 换成一次轻轻的上下晃动，说明“已经到头了”。 */
-let lastEdgeNudge = 0;
-function edgeNudge(el, up) {
-  const now = Date.now();
-  if (now - lastEdgeNudge < 220) return;   // 触控板惯性会连发上百个事件
-  lastEdgeNudge = now;
-  const cls = up ? "edge-nudge-up" : "edge-nudge-down";
-  el.classList.remove("edge-nudge-up", "edge-nudge-down");
-  void el.offsetWidth;                     // 强制一次重排，让动画能重播
-  el.classList.add(cls);
-  setTimeout(() => el.classList.remove(cls), 200);
-}
-
-/* 滚轮在当前滚动位置上该不该被拦下？
- * 返回 1 = 已经到底（还在往下滚）、-1 = 已经到顶（还在往上滚）、null = 里面还能滚。
- * 故意做成纯函数：宿主回归能直接喂几个滚动位置把边界判定钉住。 */
-
-/* 让一个滚动容器“到边界就别把滚动链给主页面”（反倒轻轻晃一下说明到头了）。
- *
- * ⚠️ **四处共用这一处**：四个日志窗口、全文搜索的结果列表、历史运行那一窗。
- *    各写一遍一定会漂（“窗口里的滚轮到顶会晃、结果列表里却把整页带跑”）。
- *    `el.dataset.edgeWheel` 是幂等标记：接两次也只挂一个监听。
+/* ------------------------------------------------- 滚轮边界与选区范围（功能域）
+ * 实现住在 `static/js/features/pane-edges.js`：滚轮到边界不带走页面、拖选只选本窗口。
+ * 这里只把依赖接上（`wheelEdge` 是纯模型），再把名字交给调用点。
  */
-function edgeWheelTarget(el) {
-  if (!el || el.dataset.edgeWheel === "1") return el;
-  el.dataset.edgeWheel = "1";
-  el.addEventListener("wheel", (event) => {
-    if (event.ctrlKey) return;               // Ctrl+滚轮是浏览器缩放，不抢
-    const edge = wheelEdge(el, event.deltaY);
-    if (edge === null) return;                // 还能滚：交给浏览器原生滚动
-    event.preventDefault();                   // 到头了：滚轮不再链给主页面
-    edgeNudge(el, edge < 0);
-  }, { passive: false });
-  return el;
-}
-
-/* 鼠标拖动选择时只允许选本窗口里的文本，别把别的窗口和整页一起圈进来。
- * 不在 mousedown 中切 user-select：部分 Chromium 会因此取消原生选区。选区变化时
- * 直接把越界端点夹回当前窗口，既保留原生拖选，也不会圈进相邻窗口。 */
-let selectingPane = null;
-function beginPaneSelection(id) {
-  selectingPane = id;
-  document.body.classList.add("pane-selecting");
-}
-function endPaneSelection() {
-  selectingPane = null;
-  document.body.classList.remove("pane-selecting");
-}
-
-/* 把选区夹在 host 的内容范围内：伸出窗口的那一端收回到窗口边界。 */
-function clampSelection(host) {
-  const selection = window.getSelection();
-  if (!host || !selection || !selection.rangeCount) return;
-  const range = selection.getRangeAt(0);
-  if (host.contains(range.startContainer) && host.contains(range.endContainer)) return;
-  try {
-    const bounds = document.createRange();
-    bounds.selectNodeContents(host);
-    // 每个端点：本来就在窗口里就照原样，否则收到窗口开头（在窗口之前）或末尾。
-    const settle = (node, offset) => {
-      if (host.contains(node)) return [node, offset];
-      const cmp = bounds.comparePoint(node, offset);   // -1 在窗口之前 / 0 在边界上 / 1 之后
-      return cmp <= 0
-        ? [bounds.startContainer, bounds.startOffset]
-        : [bounds.endContainer, bounds.endOffset];
-    };
-    const start = settle(range.startContainer, range.startOffset);
-    const end = settle(range.endContainer, range.endOffset);
-    const clamped = document.createRange();
-    clamped.setStart(start[0], start[1]);
-    clamped.setEnd(end[0], end[1]);
-    selection.removeAllRanges();
-    selection.addRange(clamped);
-  } catch (error) {
-    // 拿不到边界就不动它：宁可这一次没夹住，也不能把用户的选区弄坏。
-  }
-}
+const paneEdges = createPaneEdgesFeature({
+  dom: (id) => document.getElementById(id),
+  models: { wheelEdge },
+});
+const {
+  beginPaneSelection, clampSelection, edgeNudge, edgeWheelTarget, endPaneSelection,
+} = paneEdges;
 
 /* ------------------------------------------------------------ 高亮调试接口（功能域）
  * 实现住在 `static/js/features/pane-tune.js`：观感参数（CSS 变量）的控制台调参口。
@@ -2172,8 +2108,9 @@ function buildWorkspace(store) {
   // 在窗口**外面**按下鼠标（或者上一次拖拽没收到 mouseup）：立刻取消“只在某个窗口里选”的约束，
   // 否则页头/其它区域会一直选不动。捕获阶段先跑，窗口自己的 mousedown 随后再重新设置。
   document.addEventListener("mousedown", (event) => {
-    if (!selectingPane) return;
-    const host = store.sources[selectingPane] && store.sources[selectingPane].el;
+    const dragging = paneEdges.selectingPaneId();
+    if (!dragging) return;
+    const host = store.sources[dragging] && store.sources[dragging].el;
     const target = event.target instanceof Element ? event.target : null;
     if (!host || !target || !host.contains(target)) endPaneSelection();
   }, true);
@@ -2181,8 +2118,9 @@ function buildWorkspace(store) {
   // ⚠️ 不要改用 `selectstart` + preventDefault 去拦：Chrome 的 selectstart 目标是
   // 选择根（常常是 body）而不是被拖的那一行，一拦就变成“窗口里根本选不中”。
   document.addEventListener("selectionchange", () => {
-    if (!selectingPane) return;
-    const source = store.sources[selectingPane];
+    const dragging = paneEdges.selectingPaneId();
+    if (!dragging) return;
+    const source = store.sources[dragging];
     if (source) clampSelection(source.el);
   });
 
