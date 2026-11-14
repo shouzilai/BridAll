@@ -1154,7 +1154,12 @@ def check_warm_log_surfaces_are_light() -> None:
 def check_raw_terminal_view() -> None:
     """原始串口的终端视图（O14B）：按字节重放回车/退格/光标，只换显示不改证据。"""
     print("\n[11] 原始串口终端视图：按字节重放光标、回车与退格")
-    app_js = (CONSOLE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    app_js_raw = (CONSOLE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    terminal_view_js = (CONSOLE_DIR / "static" / "js" / "features" / "terminal-view.js").read_text(
+        encoding="utf-8")
+    # 终端视图已搬进功能域：这一组的静态判据在**两个文件**里找实现（谁拥有就查谁），
+    # 末尾再单独钉住“它不在组合根里定义”。
+    app_js = app_js_raw + terminal_view_js
     terminal_js = (CONSOLE_DIR / "static" / "js" / "model" / "terminal.js").read_text(encoding="utf-8")
     index_html = (CONSOLE_DIR / "static" / "index.html").read_text(encoding="utf-8")
     observe_py = (CONSOLE_DIR / "observe.py").read_text(encoding="utf-8")
@@ -1300,6 +1305,15 @@ def check_raw_terminal_view() -> None:
     )
 
 
+    moved = [
+        "termState", "termReset", "terminalOn", "setTerminalView", "backfillTerminalRows",
+        "applyTerminalProjection", "termApplyBytes", "termFeedEvent", "termFeedLineLegacy",
+        "termRawView", "updateTerminalHits", "renderTerminalNow",
+    ]
+    left = [name for name in moved if re.search(r"^function %s\(" % name, app_js_raw, re.M)]
+    check("终端视图的实现只在功能域里（组合根不留第二份）", not left, "；".join(left))
+
+
 def check_frontend_models_live_outside_the_page() -> None:
     """前端纯模型分文件装载：页面按序引入、app.js 不留第二份实现、静态子目录与 gzip 可用。"""
     print("\n[12] 前端纯模型：分文件装载、唯一实现、静态子目录与 gzip")
@@ -1387,11 +1401,13 @@ def check_frontend_models_live_outside_the_page() -> None:
                       + (model_dir / "raw-results.js").read_text(encoding="utf-8")),
         "",
     )
+    terminal_view_js = (static_dir / "js" / "features" / "terminal-view.js").read_text(encoding="utf-8")
     check(
         "终端状态机只有一份：页面只把字节转发进模型",
-        "function termApplyBytes(bytes) {\n  termApplyBytesInto(termState(), bytes);\n  return termState();\n}" in app_js
-        and "termApplyBytesInto(state, termHexBytes(event.bytes_hex))" in app_js
-        and "termApplyBytesInto(state, new TextEncoder()" in app_js,
+        "function termApplyBytes(bytes) {\n  termApplyBytesInto(termState(), bytes);\n  return termState();\n}"
+        in terminal_view_js
+        and "termApplyBytesInto(state, termHexBytes(event.bytes_hex))" in terminal_view_js
+        and "termApplyBytesInto(state, new TextEncoder()" in terminal_view_js,
         "",
     )
     body = "const value = 1;\n".encode("utf-8") * 200
@@ -1803,7 +1819,8 @@ def check_selection_boundary_is_static() -> None:
 #: `app.js` 里允许与模型导出同名的函数：**薄转口**（转调模型，不做第二份计算）。
 #: 迁移期允许新增，但必须登记在这里并写明理由 —— 未登记的同类函数会让判据变红。
 THIN_WRAPPERS = {
-    "termApplyBytes": "页面侧薄转口：把字节交给 js/model/terminal.js 的状态机",
+    # 目前为空：原先唯一的转口（终端字节重放）已随终端视图域搬出组合根。
+    # 新增转口时写在这里，并写明“它只是转调模型”。
 }
 
 #: `index.html` 里允许**重复出现**的 DOM id。当前这一项是**既有缺陷**（两个下拉框同 id），
@@ -1933,6 +1950,7 @@ def check_structure_gates() -> None:
         "metrics.js": [
             "metricPanes", "metricWindows", "metricScales", "metrics", "metricsViews", "metricsSession",
         ],
+        "terminal-view.js": ["cmdTerminalDevice"],
     }
     for name, fields in owned_by_feature.items():
         path = feature_dir / name
