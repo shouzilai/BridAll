@@ -16,12 +16,13 @@
     const app = state;
     const { getJson, postJson } = api;
     const {
-      SEARCH_JUMP_PAD_BYTES, byteText, findLineIndex, searchDoneText, searchHitLabel, searchJumpRange,
-      searchRunningText, setSourceLines,
+      SEARCH_JUMP_PAD_BYTES, byteText, findLineIndex, largestSearchEvidenceIn, searchDoneText,
+      searchEvidenceChoicesIn, searchHitLabel, searchJumpRange, searchPaneIn, searchRunningText,
+      setSourceLines,
     } = models;
     const {
-      alignReadingPosition, clearReadingHeight, largestSearchEvidence, loadWindowRange,
-      refreshView, scrollLineIntoView, searchEvidenceChoices, searchPaneFor, syncPaneViewportBudget,
+      alignReadingPosition, clearReadingHeight, loadWindowRange, refreshView, scrollLineIntoView,
+      syncPaneViewportBudget,
     } = hooks;
 
 /* ------------------------------------------------- 全文件搜索（L4：运行时） */
@@ -39,6 +40,21 @@ function searchEvidenceMap() {
     ? rangeWindow.SESSION_EVIDENCE_FOR_PANE
     : rangeWindow.RUN_EVIDENCE_FOR_PANE;
 }
+
+/* 三个**薄包装**：只把“现在在看 run 还是会话”这件事补成参数，判定逻辑一行都不留在这里
+ * （留第二份就是两处会漂的实现 —— 实现在 `static/js/model/search.js`）。 */
+function searchPaneFor(evidence) {
+  return searchPaneIn(evidence, searchEvidenceMap());
+}
+
+function searchEvidenceChoices(rows) {
+  return searchEvidenceChoicesIn(rows, Object.values(searchEvidenceMap()));
+}
+
+function largestSearchEvidence(rows) {
+  return largestSearchEvidenceIn(rows, Object.values(searchEvidenceMap()));
+}
+
 
 /* 这次全文搜索针对哪一份实体：run 还是会话 —— 由"现在在看什么"决定。 */
 function searchEntity() {
@@ -310,7 +326,8 @@ async function gotoSearchHit(hit, row) {
     return Object.freeze({
       cancelFullSearch, cancelSearchPoll, focusPaneOnQuery, gotoSearchHit, markChosenHit,
       pollFullSearch, preferredSearchEvidence, renderFullSearchChoices, renderFullSearchResults,
-      renderFullSearchStatus, searchEntity, searchEvidenceMap, startFullSearch, wireFullSearch,
+      largestSearchEvidence, renderFullSearchStatus, searchEntity, searchEvidenceChoices,
+      searchEvidenceMap, searchPaneFor, startFullSearch, wireFullSearch,
     });
   }
 

@@ -1264,23 +1264,6 @@ const {
   windowRangesAfter,
 } = rangeWindow;
 
-/* ------------------------------------------------- 全文件搜索（L4：纯函数） */
-/* 这一组只负责"把事实说成一句话"与"算出该取哪一段字节"：实现住在
- * `static/js/model/search.js`（纯函数，不碰网络也不碰 DOM、不碰定时器）。
- * 下面三个是**薄包装** —— 它们只把"现在在看 run 还是会话"这件事补成参数，
- * 判定逻辑一行都不留在这里（留第二份就是两处会漂的实现）。 */
-function searchPaneFor(evidence) {
-  return searchPaneIn(evidence, searchEvidenceMap());
-}
-
-function searchEvidenceChoices(rows) {
-  return searchEvidenceChoicesIn(rows, Object.values(searchEvidenceMap()));
-}
-
-function largestSearchEvidence(rows) {
-  return largestSearchEvidenceIn(rows, Object.values(searchEvidenceMap()));
-}
-
 /* ------------------------------------------------------------ 定位与滚动（功能域）
  * 实现住在 `static/js/features/locate-scroll.js`：阶段卡“定位”四窗滚动、高亮与逐条说明。
  * 这里只把依赖接上，再把名字交给调用点（别名 = 同一个实现）。
@@ -1311,11 +1294,11 @@ const fullSearch = createFullSearchFeature({
   state: app,
   api: { getJson, postJson },
   models: {
-    SEARCH_JUMP_PAD_BYTES, byteText, findLineIndex, searchDoneText, searchHitLabel, searchJumpRange,
-    searchRunningText, setSourceLines,
+    SEARCH_JUMP_PAD_BYTES, byteText, findLineIndex, largestSearchEvidenceIn, searchDoneText,
+    searchEvidenceChoicesIn, searchHitLabel, searchJumpRange, searchPaneIn, searchRunningText,
+    setSourceLines,
   },
   hooks: {
-    largestSearchEvidence, searchEvidenceChoices, searchPaneFor,
     /* 定位与滚动域现在也是 const 别名 ⇒ 延迟取。 */
     scrollLineIntoView: (...args) => locateScroll.scrollLineIntoView(...args),
     /* 这四样住在前面的功能域 const 里 ⇒ 延迟取。 */
@@ -1665,7 +1648,7 @@ globalThis.PWLogWorkspace = {
     findLineIndex,
     // 命中上下文 → 可用来比对的候选片段（纯函数；省略号与单独 CR 都在这里处理）。
     textCandidates: searchTextCandidates,
-    paneFor: searchPaneFor,
+    paneFor: fullSearch.searchPaneFor,
     entity: searchEntity,
     start: startFullSearch,
     cancel: cancelFullSearch,
@@ -1922,7 +1905,7 @@ globalThis.PWLogWorkspace = {
     derivedArtifacts: DERIVED_ARTIFACTS,
     /* P5/P6：全文件搜索“要搜哪一份证据”的候选与默认值（纯函数，喂它详情里的
      * `artifacts_meta` 就行）。会话详情以前不带这一项 ⇒ 回看会话时下拉框是空的。 */
-    searchChoices: searchEvidenceChoices,
+    searchChoices: fullSearch.searchEvidenceChoices,
     preferredSearchEvidence: preferredSearchEvidence,
     import: {
       taskId: importTaskId,

@@ -1529,6 +1529,7 @@ def check_frontend_models_live_outside_the_page() -> None:
         static_dir / "js" / "features" / "raw-results.js").read_text(encoding="utf-8")
     store_dom_js = (static_dir / "js" / "features" / "store-dom.js").read_text(encoding="utf-8")
     page_js = app_js + raw_results_js + store_dom_js
+    full_search_js = (static_dir / "js" / "features" / "full-search.js").read_text(encoding="utf-8")
     check(
         "行正文按终端语义画（退格真的删字，不把控制字节摆出来）",
         "function visibleLineText(text)" in log_source_js
@@ -1560,9 +1561,11 @@ def check_frontend_models_live_outside_the_page() -> None:
     check("app.js 里没有第二份实现", not second, "；".join(second))
     check(
         "搜索结果、证据候选与范围都从模型里取（不是页面自己算）",
-        "searchPaneIn(evidence, searchEvidenceMap())" in app_js
-        and "searchEvidenceChoicesIn(rows, Object.values(searchEvidenceMap()))" in app_js
-        and "largestSearchEvidenceIn(rows, Object.values(searchEvidenceMap()))" in app_js,
+        # 三个薄包装搬进全文件搜索域（`full-search.js`）⇒ 在那里查，组合根不许留第二份。
+        "searchPaneIn(evidence, searchEvidenceMap())" in full_search_js
+        and "searchEvidenceChoicesIn(rows, Object.values(searchEvidenceMap()))" in full_search_js
+        and "largestSearchEvidenceIn(rows, Object.values(searchEvidenceMap()))" in full_search_js
+        and "searchPaneIn(" not in app_js,
         "",
     )
     check(
