@@ -1190,9 +1190,11 @@ def check_raw_terminal_view() -> None:
         encoding="utf-8")
     store_dom_js = (
         CONSOLE_DIR / "static" / "js" / "features" / "store-dom.js").read_text(encoding="utf-8")
-    # 终端视图已搬进功能域：这一组的静态判据在**八个文件**里找实现（谁拥有就查谁）
+    pane_controls_js = (
+        CONSOLE_DIR / "static" / "js" / "features" / "pane-controls.js").read_text(encoding="utf-8")
+    # 终端视图已搬进功能域：这一组的静态判据在**九个文件**里找实现（谁拥有就查谁）
     app_js = (app_js_raw + terminal_view_js + live_test_panel_js + raw_results_js + search_filter_js
-              + stream_js + store_dom_js)
+              + stream_js + store_dom_js + pane_controls_js)
     terminal_js = (CONSOLE_DIR / "static" / "js" / "model" / "terminal.js").read_text(encoding="utf-8")
     index_html = (CONSOLE_DIR / "static" / "index.html").read_text(encoding="utf-8")
     observe_py = (CONSOLE_DIR / "observe.py").read_text(encoding="utf-8")
@@ -1297,9 +1299,11 @@ def check_raw_terminal_view() -> None:
     )
     check(
         "条件变更与当前命中都会重画终端，且计数归终端自己写",
-        'if (id === "raw" && terminalOn()) renderTerminalNow();' in app_js
-        and 'if (source.el.id === "lines-raw" && terminalOn()) renderTerminalNow();' in app_js
-        and 'const terminalOwns = Boolean(source.el && source.el.id === "lines-raw" && terminalOn());' in app_js,
+        # 三处分别住在三个域里：重画由 DOM 层触发、行视图那条在搜索域、计数归工作台控件域。
+        'if (id === "raw" && terminalOn()) renderTerminalNow();' in store_dom_js
+        and 'if (source.el.id === "lines-raw" && terminalOn()) renderTerminalNow();' in search_filter_js
+        and 'const terminalOwns = Boolean(source.el && source.el.id === "lines-raw" && terminalOn());'
+        in pane_controls_js,
         "",
     )
 
