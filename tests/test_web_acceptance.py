@@ -1438,6 +1438,25 @@ def check_raw_terminal_view() -> None:
     check("实时流（SSE）的实现只在功能域里（组合根不留第二份）", not left_stream,
           "；".join(left_stream))
 
+    moved_locate = [
+        "locateStage", "locatePaneLines", "locateContextLines", "markEventSeqRow",
+        "markLineRange", "centerLineInPane", "scrollLineIntoView",
+    ]
+    left_locate = [
+        name for name in moved_locate if re.search(r"^function %s\(" % name, app_js_raw, re.M)
+    ]
+    check("定位与滚动的实现只在功能域里（组合根不留第二份）", not left_locate,
+          "；".join(left_locate))
+    # 证据引用 → 窗口 id 的对照表随实现一起搬走：组合根不再持有第二份。
+    check(
+        "定位与滚动：来源→窗口的对照表随实现搬进功能域",
+        "PANE_FOR_EVIDENCE_REF = {" not in app_js_raw
+        and 'PANE_FOR_EVIDENCE_REF = { tool: "tool"' in (
+            CONSOLE_DIR / "static" / "js" / "features" / "locate-scroll.js"
+        ).read_text(encoding="utf-8"),
+        "",
+    )
+
 
 def check_frontend_models_live_outside_the_page() -> None:
     """前端纯模型分文件装载：页面按序引入、app.js 不留第二份实现、静态子目录与 gzip 可用。"""
