@@ -586,109 +586,12 @@ const IMPORT_POLL_MAX = 300;
 /* 设备流是无限的，视图必须有上限；但截断必须**记账**，不然“看到的就是全部”
  * 会变成一句没人能核实的话。 */
 
-/* --------------------------------------- 历史证据的区间窗口（ / L3） */
-/* 一份证据可能几百 MB，页面**不能**把整份装进来。所以历史装载改成"窗口"：
- * 默认只取尾部一段，往前翻一页取相邻的更早一段，并且永远说清"现在看的是哪一段"。
- *
- * 三条不变量（宿主回归直接核对下面的纯函数）：
- *
- * 1. **尾部窗口大小不在这里写死**：服务端详情里带 `evidence_contract.tail_window_bytes`
- *    （core 的 `large_evidence` 是唯一出处）。只有对端太老、没带这个字段时才退回
- *    `FALLBACK_TAIL_BYTES` —— 而"退回"这件事本身要看得见（`windowContract().from`），
- *    不然"页面用的到底是谁的数"就没人说得清。
- * 2. **旧响应绝不写进新对象**：每次装载递增 `win.generation`，回来时对不上就丢掉；
- *    换来源时显式 `abort()` 在飞的请求（需求 §5.3）。
- * 3. **边界行只标记、不假装完整**：字节起点落在行中间时，顶上那一行标成不完整，
- *    绝不把它当成一条完整的证据行（需求 PERF-HIST-05）。
+/* --------------------------------------- 历史证据的区间窗口（L3）
+ * 三条不变量（尾部窗口大小只认服务端契约、旧响应绝不写进新对象、边界行只标记不假装完整）
+ * 与全部纯函数（字节换算、区间合并、尾部/更前一页、契约出处、诚实标注、更早一段的拼接计划）
+ * 住在 `js/model/locate.js`；装载与状态在 `static/js/features/range-window.js`；
+ * 串口半行续写（`continueLine`）与别的行事件一起在 `static/js/features/line-base.js`。
  */
-
-/* 字节数 → 人话。证据用 1024 进制（写成 MiB 而不是 MB，免得和十进制混）。 */
-
-/* 区间合并：**重叠或相接**都合并（连着就是同一段字节）。
- * ⚠️ 与 core 的 `large_evidence.merge_ranges()` 同一条规则：中间缺至少一个字节的两段
- * 绝不合并 —— 合并会把"这里没加载"说成"已加载"，而页面正是拿它告诉用户看的是哪一段。 */
-
-/* 尾部窗口：最后 `bytes` 字节（文件更小就整份）。0 字节 ⇒ null。 */
-
-/* 向前翻一页：已加载区间里**最靠前那一段之前**的一段。到头（已经在 0 字节）⇒ null。 */
-
-/* 服务端给的契约：尾部窗口大小 + 它的**出处**。 */
-
-/* 从 `Content-Range` 里取文件总大小：正常形式是 `bytes a-b/total`；
- * 区间不可能满足时服务端发的是「星号 + 斜杠 + total」那一种 —— 两种都要认。
- * ⚠️ 这条注释里**不能**直接写出那两个字面字符：注释会在那里提前结束（踩过一次）。 */
-
-/* 区间窗口的**诚实标注**（纯函数，宿主回归直接核对文字）：
- * 总大小 / 已加载字节 / 省略方向 / 顶行是否不完整。
- * 一句也不许把"只加载了尾部一段"说成"完整日志"（需求 §3.3）。 */
-
-/* 把"更早的一段"接到模型前面（纯函数：不碰 DOM，也不改传进来的数组）。
- *
- * 返回 `{ head, headPartial, stitchWith }`：
- * - `head`：要插到模型最前面的行；
- * - `headPartial`：这段的第一行是不是半行（字节起点落在行中间）；
- * - `stitchWith`：这段的尾巴要与模型第几行拼成一条完整行（-1 = 不用拼）。
- *
- * ⚠️ 拼接是**必须**的：相邻两段之间没有重叠，所以更早那一段的最后一个片段正好是
- * 模型第一行的开头 —— 不拼就是把同一行显示成两条，而且两条都不完整。 */
-
-/* 决定"更早的一段"到底怎么接上去（纯函数，宿主回归直接驱动）。
- *
- * ⚠️ 这里有一条**真机上摔出来的**规矩：只有模型**还保留着尾部窗口的第一行**
- * （`modelBaseIndex === 0`，也就是说没被行数上限裁过）时，拼接才有意义。
- * 模型有上限（`MAX_LINES`），前置了一大段之后最先被裁掉的恰好就是那行 ——
- * 那时候再把尾部片段拼到"现在的第一行"上，就是给一行**凭空加一个它没有的开头**
- * （真机上看到的是 `[I][I][demo] line=…`）。拼不成时那个片段只能如实留着。
- */
-
-
-/* 文本 → 展示行。末尾的换行是行终止符，不是“一行空内容”。 */
-
-
-/* 每个窗口一份完整状态：**没有**“当前源”这种全局概念，
- * 所以暂停/未读/跟随都不可能跨窗口连坐。 */
-
-/* “这个窗口正看着自己的尾巴” —— 只有这种情况，新行才不需要提示、才跟着滚。 */
-
-/* 往模型里追加。`lines` 里元素可以是字符串，也可以是 `{ text, ts }`（一条一行自己的时刻）。
- * `ts` 是整个批次的时刻（一次串口读到的 N 行共享**到达那一刻**）——
- * 这不是偷懒：`io_events.jsonl` 里记的就是"这一次读到的这些字节"，同一批行本来就同时到达。
- * 两种都给时，行自己的 `ts` 优先。 */
-
-
-/* 串口半行会为了低延迟分批到达：后续批次是上一条视觉行的续写，不是新行。
- * `lineNo`（可选）= 这一行在证据里的行号：接得上才接（见 `streamLineFrame`）。 */
-function continueLine(store, id, text, ts, { lineNo = null } = {}) {
-  const source = store.sources[id];
-  if (!source || !source.lines.length) {
-    // 半行成了这一窗的第一行（刷新正好落在半行中间）：它自己就把基准说清了。
-    return feed(store, id, text, ts, { lineNo, continuation: true });
-  }
-  const frame = streamLineFrame(source, lineNo, source.lines.length, true);
-  if (frame.issue) {
-    /* ⚠️ 行号对不上：**照样接在最后一行**，只把“行号不可信”这件事记下来。
-     *    以前这里“照实另起一行”—— 于是一次未成形的退格/回显就把后半段变成独立的一行，
-     *    接着每一截都判不中、每一截再各起一行，屏幕上就是一字符一行（真机实测）。
-     *    续行事件的含义是服务端给的：它是**这一行已经显示过的那截之后的尾巴**，
-     *    接在最后一行在语义上永远成立；行号只是标注，它不准就标注不准。 */
-    applyStreamFrame(source, frame);
-  } else if (frame.base !== null) {
-    applyStreamFrame(source, frame);
-  }
-  const last = source.lines.length - 1;
-  source.lines[last] += String(text ?? "");
-  const absolute = source.baseIndex + last;
-  if (!source.times.has(absolute) && ts) source.times.set(absolute, ts);
-  if (source.paused) {
-    source.needsRebuild = true;
-  } else {
-    const scrollTop = source.el ? source.el.scrollTop : 0;
-    renderView(store, id);
-    if (source.el && !source.followTail) source.el.scrollTop = scrollTop;
-  }
-  updateLogIndicators(store);
-  return 0;
-}
 
 
 /* --------------------------------------------- 派生视图：搜索、过滤、折叠（功能域）
@@ -749,7 +652,7 @@ const lineBase = createLineBaseFeature({
     eventLine: (...args) => derivedViews.eventLine(...args),
   },
 });
-const { appendEvents, feed, resetSources, statParts } = lineBase;
+const { appendEvents, continueLine, feed, resetSources, statParts } = lineBase;
 
 /* ------------------------------------------------------------ 工作台控件（功能域）
  * 实现住在 `static/js/features/pane-controls.js`：每个窗口自己那一套控件的状态与文案。
@@ -1601,7 +1504,7 @@ const liveStream = createLiveStreamFeature({
     shedAfterFlush, shedDrain, shedPush, shedText, shedVisible, stageEventMode,
   },
   hooks: {
-    attachedView: (...args) => logViews.attachedView(...args), continueLine, loadRunOrReport, noteRunInAddress, receivingStore: (...args) => logViews.receivingStore(...args),
+    attachedView: (...args) => logViews.attachedView(...args), continueLine: (...args) => lineBase.continueLine(...args), loadRunOrReport, noteRunInAddress, receivingStore: (...args) => logViews.receivingStore(...args),
     refreshRuns, refreshState, showMessage, stageBag: (...args) => logViews.stageBag(...args), storeFor: (...args) => logViews.storeFor(...args), updateButtons, viewFor: (...args) => logViews.viewFor(...args),
     /* DOM 层域装配在后 ⇒ 延迟取。 */
     settle: (...args) => storeDom.settle(...args),

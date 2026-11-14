@@ -18,7 +18,7 @@
       SOURCE_IDS, appendMany, applyStreamFrame, compileExclude, excludeActive, excludedCount,
       setSourceLines, streamLineFrame, toLines, windowNote,
     } = models;
-    const { cancelWindow, eventLine, rebuildSource, settle, updateLogIndicators } = hooks;
+    const { cancelWindow, eventLine, rebuildSource, renderView, settle, updateLogIndicators } = hooks;
 
 /* ------------------------------------------- 流式行的**行号基准**（）
  *
@@ -203,7 +203,41 @@ function statParts(source) {
 }
 
 
-    return Object.freeze({ appendEvents, feed, resetSources, statParts });
+function continueLine(store, id, text, ts, { lineNo = null } = {}) {
+  const source = store.sources[id];
+  if (!source || !source.lines.length) {
+    // 半行成了这一窗的第一行（刷新正好落在半行中间）：它自己就把基准说清了。
+    return feed(store, id, text, ts, { lineNo, continuation: true });
+  }
+  const frame = streamLineFrame(source, lineNo, source.lines.length, true);
+  if (frame.issue) {
+    /* ⚠️ 行号对不上：**照样接在最后一行**，只把“行号不可信”这件事记下来。
+     *    以前这里“照实另起一行”—— 于是一次未成形的退格/回显就把后半段变成独立的一行，
+     *    接着每一截都判不中、每一截再各起一行，屏幕上就是一字符一行（真机实测）。
+     *    续行事件的含义是服务端给的：它是**这一行已经显示过的那截之后的尾巴**，
+     *    接在最后一行在语义上永远成立；行号只是标注，它不准就标注不准。 */
+    applyStreamFrame(source, frame);
+  } else if (frame.base !== null) {
+    applyStreamFrame(source, frame);
+  }
+  const last = source.lines.length - 1;
+  source.lines[last] += String(text ?? "");
+  const absolute = source.baseIndex + last;
+  if (!source.times.has(absolute) && ts) source.times.set(absolute, ts);
+  if (source.paused) {
+    source.needsRebuild = true;
+  } else {
+    const scrollTop = source.el ? source.el.scrollTop : 0;
+    renderView(store, id);
+    if (source.el && !source.followTail) source.el.scrollTop = scrollTop;
+  }
+  updateLogIndicators(store);
+  return 0;
+}
+
+    return Object.freeze({
+      appendEvents, continueLine, feed, resetSources, statParts,
+    });
   }
 
   global.PWFeatureLineBase = Object.freeze({ createLineBaseFeature });

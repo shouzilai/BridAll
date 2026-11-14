@@ -1472,6 +1472,15 @@ def check_raw_terminal_view() -> None:
         app_js_raw.count("const attachedLog = { sources: viewFor(app.mode).sources };") == 1,
         "",
     )
+    # 串口半行续写与别的行事件同住一个域：组合根不再留第二份。
+    check(
+        "行号基准：串口半行续写只在功能域里",
+        not re.search(r"^function continueLine\(", app_js_raw, re.M)
+        and "function continueLine(" in (
+            CONSOLE_DIR / "static" / "js" / "features" / "line-base.js"
+        ).read_text(encoding="utf-8"),
+        "",
+    )
 
 
 def check_frontend_models_live_outside_the_page() -> None:
