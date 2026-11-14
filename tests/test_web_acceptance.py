@@ -1175,10 +1175,13 @@ def check_raw_terminal_view() -> None:
     raw_results_js = (
         CONSOLE_DIR / "static" / "js" / "features" / "raw-results.js").read_text(
         encoding="utf-8")
-    # 终端视图已搬进功能域：这一组的静态判据在**四个文件**里找实现（谁拥有就查谁），
+    search_filter_js = (
+        CONSOLE_DIR / "static" / "js" / "features" / "search-filter.js").read_text(
+        encoding="utf-8")
+    # 终端视图已搬进功能域：这一组的静态判据在**五个文件**里找实现（谁拥有就查谁），
     # `applyTerminalProjection(observe)` 的调用点在观察屏的渲染里（受控测试面板域），
-    # 命中清单与「跳回终端」住在结果层域。
-    app_js = app_js_raw + terminal_view_js + live_test_panel_js + raw_results_js
+    # 命中清单与「跳回终端」住在结果层域，搜索框与复制住在搜索域。
+    app_js = app_js_raw + terminal_view_js + live_test_panel_js + raw_results_js + search_filter_js
     terminal_js = (CONSOLE_DIR / "static" / "js" / "model" / "terminal.js").read_text(encoding="utf-8")
     index_html = (CONSOLE_DIR / "static" / "index.html").read_text(encoding="utf-8")
     observe_py = (CONSOLE_DIR / "observe.py").read_text(encoding="utf-8")
@@ -1362,6 +1365,18 @@ def check_raw_terminal_view() -> None:
         name for name in moved_reading if re.search(r"^function %s\(" % name, app_js_raw, re.M)
     ]
     check("阅读偏好的实现只在功能域里（组合根不留第二份）", not left_reading, "；".join(left_reading))
+
+    moved_search = [
+        "moduleOptions", "refreshModuleOptions", "hasSelectionIn", "toggleExclude", "paneNotice",
+        "refreshView", "paintCurrentHit", "gotoHit", "copyText", "terminalVisibleText",
+        "copyView", "selectAllInPane", "clearCriteria", "altClickExpand", "focusPaneSearch",
+        "setFindFolded", "closeMenus", "setLastPane", "menuLabel", "menuButton", "buildMenu",
+    ]
+    left_search = [
+        name for name in moved_search if re.search(r"^function %s\(" % name, app_js_raw, re.M)
+    ]
+    check("搜索/过滤/复制的实现只在功能域里（组合根不留第二份）", not left_search,
+          "；".join(left_search))
 
 
 def check_frontend_models_live_outside_the_page() -> None:
@@ -2050,6 +2065,7 @@ def check_structure_gates() -> None:
         ],
         "layout-forms.js": ["draggingSplit"],
         "reading-prefs.js": ["readingEngaged", "alignHintTimer", "foldStep"],
+        "search-filter.js": ["lastPane"],
     }
     for name, fields in owned_by_feature.items():
         path = feature_dir / name
