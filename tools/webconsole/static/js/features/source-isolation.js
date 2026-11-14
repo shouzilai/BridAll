@@ -312,9 +312,19 @@ function snapshotSession(snapshot) {
   return snapshot.last && snapshot.last.session_id ? snapshot.last : null;
 }
 
+
+/* “还没收到会话”时把重放暂存区清空并挂起（Hook 契约的 `forgetSession()` 用它），
+ * 返回清空后暂存区的条数（一直是 0，返回值只为让判据能直接读）。 */
+function resetReplayHold() {
+  app.replayHold.waiting = true;
+  app.replayHold.events = [];
+  return app.replayHold.events.length;
+}
+
     return Object.freeze({
       DOM_REF_KEYS,
       attachView, currentLiveSessionId, flushHeldReplayLines, holdReplayLine, isAttached,
+      resetReplayHold,
       laneStore, noteRenderedEvent, noteSkippedReplay, noteUnclassified, replayedLineBelongsToCurrentSession,
       shareDomRefs, snapshotSession, windowSourceViolations,
     });

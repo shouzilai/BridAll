@@ -552,6 +552,7 @@ const sourceIsolation = createSourceIsolationFeature({
 });
 const {
   attachView, currentLiveSessionId, flushHeldReplayLines, holdReplayLine, isAttached, laneStore,
+  resetReplayHold,
   noteRenderedEvent, noteSkippedReplay, noteUnclassified, replayedLineBelongsToCurrentSession,
   shareDomRefs, snapshotSession, windowSourceViolations,
 } = sourceIsolation;
@@ -931,6 +932,7 @@ const {
   loadSayLevel, sayLevel, sayLevelRow, observeStatSay, observeStatCompact, renderIdentDetail,
   screenDecodeCapability, assemblyForFirmware, currentRunFirmware, applyDecodeRailDefault,
   renderDecodeWhy, evidenceSession, startLiveWindows, renderObserveTargets, notifyObserve,
+  markObserveSession, clearObserveSession, seedSayLevel, setSayLevel,
 } = observeScreen;
 
 /* ---------------------------------------------- 受控测试面板 + 串口参数行（功能域）
@@ -1301,8 +1303,8 @@ const liveStream = createLiveStreamFeature({
   state: app,
   api: { createStream },
   models: {
-    SHED_BATCH_BUDGET_MS, SHED_FLUSH_MIN_MS, SHED_QUEUED_KINDS, SHED_QUEUE_MAX, eventToSource,
-    shedAfterFlush, shedDrain, shedPush, shedText, shedVisible, stageEventMode,
+    SHED_BATCH_BUDGET_MS, SHED_FLUSH_MIN_MS, SHED_QUEUED_KINDS, SHED_QUEUE_MAX, createShedState,
+    eventToSource, shedAfterFlush, shedDrain, shedPush, shedText, shedVisible, stageEventMode,
   },
   hooks: {
     attachedView: (...args) => logViews.attachedView(...args), continueLine: (...args) => lineBase.continueLine(...args), loadRunOrReport, noteRunInAddress, receivingStore: (...args) => logViews.receivingStore(...args),
@@ -1335,8 +1337,8 @@ const liveStream = createLiveStreamFeature({
   },
 });
 const {
-  applyEvent, connectStream, flushRealtime, handleEvent, nowMs, rebaseEventCursor, scheduleFlush,
-  updateShedIndicator, updateStepFromEvent,
+  applyEvent, connectStream, flushRealtime, handleEvent, nowMs, rebaseEventCursor, resetShed,
+  scheduleFlush, updateShedIndicator, updateStepFromEvent,
 } = liveStream;
 
 /* ------------------------------------------------- 页面是不是旧的（功能域）
@@ -1646,16 +1648,8 @@ globalThis.PWLogWorkspace = {
     state: () => app.shed,
     queued: () => app.queue.length,
     flush: flushRealtime,
-    reset: () => {
-      app.queue = [];
-      app.shed = createShedState();
-      if (app.flushTimer) {
-        clearTimeout(app.flushTimer);
-        app.flushTimer = null;
-      }
-      updateShedIndicator();
-      return app.shed;
-    },
+    /* 清零的实现在降载域里（它才是这几个字段的 owner）。 */
+    reset: () => resetShed(),
   },
   SOURCES,
   MAX_LINES,
@@ -1844,18 +1838,15 @@ globalThis.PWLogWorkspace = {
     /* 模型回归要能摆出"现在跑的是哪一次会话"（那道闸的依据）。只动一个字段：
      * 不跑 `renderObserve` 那一堆 DOM 工作 —— 判据要的是路由，不是重画。
      * `setSession` = "状态到了"（顺带把存着的行判一遍）；`forgetSession` = "还没收到状态"。 */
+    /* 会话字段归实时观察屏域、重放暂存区归来源隔离域 ⇒ 这里只按顺序调它们。 */
     setSession: (sessionId) => {
-      app.observe = sessionId ? { session: { session_id: sessionId } } : null;
-      app.observeSeen = true;
+      markObserveSession(sessionId);
       flushHeldReplayLines();
       return currentLiveSessionId();
     },
     forgetSession: () => {
-      app.observe = null;
-      app.observeSeen = false;
-      app.replayHold.waiting = true;
-      app.replayHold.events = [];
-      return app.replayHold.events.length;
+      clearObserveSession();
+      return resetReplayHold();
     },
     heldReplay: () => app.replayHold.events.length,
     flushHeldReplay: flushHeldReplayLines,
@@ -2052,19 +2043,6 @@ function isTypingTarget(target) {
   return Boolean(target.closest && target.closest('.log-lines[data-capture="1"]'));
 }
 
-/* 换档：**只剩模型回归这一条驱动路**（页面上没有控件）。
- * 用户口径 2026-10-12：把页头那个「详情」选择栏删掉、默认简洁 —— 连“选项怎么画”那个函数
- * 与两个元素 id 一起删了（不留一份没人用的实现）。
- * 它只改内存里那一档并重画那几句状态句：**不重新取数、不重开串口、不动任何证据**。
- * ⚠️ 不再写本机偏好（那个偏好键随控件一起删了）：刷新之后屏幕一律回到简洁档。 */
-function setSayLevel(id) {
-  if (!SAY_LEVEL_IDS.includes(id)) return sayLevel();
-  app.sayLevel = id;
-  if (app.observe) renderObserve(app.observe);
-  renderDecodeWhy(app.observe);
-  return id;
-}
-
 function boot() {
   Object.assign(CLIENT, clientIdentity());
   buildWorkspace(app.log);
@@ -2097,7 +2075,7 @@ function boot() {
     button.addEventListener("click", () => setTheme(button.dataset.themeId));
   }
   // 状态句的档位固定在「简洁」（页面上没有那个控件了：`loadSayLevel()` 只说这一件事）。
-  app.sayLevel = loadSayLevel();
+  seedSayLevel(loadSayLevel());
   // 「详情」入口（P1）：只改本屏的显示（把已经算好的那段原文摊开/收起），不发任何请求。
   if ($("identDetailBtn")) {
     $("identDetailBtn").addEventListener("click", () => toggleIdentDetail());

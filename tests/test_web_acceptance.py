@@ -2191,7 +2191,9 @@ def check_structure_gates() -> None:
         "command-input.js": [
             "cmdHistory", "cmdCursor", "cmdEndingDevice", "cmdBackspaceDevice", "capture", "terminal",
         ],
-        "observe-screen.js": ["observeCombo", "decodeRailFor"],
+        "observe-screen.js": [
+            "observeCombo", "decodeRailFor", "observe", "observeSeen", "sayLevel",
+        ],
         "live-test-panel.js": [
             "identDetailFor", "identDetailOpen", "identDetailSay", "liveTestPicked",
         ],
@@ -2203,8 +2205,11 @@ def check_structure_gates() -> None:
         "reading-prefs.js": ["readingEngaged", "alignHintTimer", "foldStep"],
         "search-filter.js": ["lastPane"],
         "stage-pane.js": ["testStepTimer"],
+        "source-isolation.js": ["replayHold"],
         "full-search.js": ["fullSearch", "fullSearchMisses", "fullSearchTimer"],
-        "live-stream.js": ["lastSeq", "replayTruncated", "source"],
+        "live-stream.js": [
+            "lastSeq", "replayTruncated", "source", "queue", "shed", "flushTimer",
+        ],
     }
     for name, fields in owned_by_feature.items():
         path = feature_dir / name

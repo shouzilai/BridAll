@@ -425,10 +425,38 @@ function notifyObserve(observe) {
   showMessage(notice.text, notice.kind, "observe");
 }
 
+
+/* 模型回归要能摆出“现在跑的是哪一次会话”（那道闸的依据）：只动这两个字段，
+ * 不跑 `renderObserve` 那一堆 DOM 工作 —— 判据要的是路由，不是重画。 */
+function markObserveSession(sessionId) {
+  app.observe = sessionId ? { session: { session_id: sessionId } } : null;
+  app.observeSeen = true;
+}
+
+function clearObserveSession() {
+  app.observe = null;
+  app.observeSeen = false;
+}
+
+/* 状态句的档位（页面上没有控件）：`seedSayLevel` 只落值（`boot()` 用，不重画），
+ * `setSayLevel` 落值并按需重画那几句状态句。两条路都只改内存，不取数、不碰证据。 */
+function seedSayLevel(id) {
+  app.sayLevel = id;
+}
+
+function setSayLevel(id) {
+  if (!SAY_LEVEL_IDS.includes(id)) return sayLevel();
+  app.sayLevel = id;
+  if (app.observe) renderObserve(app.observe);
+  renderDecodeWhy(app.observe);
+  return id;
+}
+
     return Object.freeze({
       loadSayLevel, sayLevel, sayLevelRow, observeStatSay, observeStatCompact, renderIdentDetail,
       screenDecodeCapability, assemblyForFirmware, currentRunFirmware, applyDecodeRailDefault,
       renderDecodeWhy, evidenceSession, startLiveWindows, renderObserveTargets, notifyObserve,
+      markObserveSession, clearObserveSession, seedSayLevel, setSayLevel,
     });
   }
 

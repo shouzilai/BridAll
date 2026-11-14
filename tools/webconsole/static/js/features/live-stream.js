@@ -28,8 +28,8 @@
     const app = state;
     const { createStream } = api;
     const {
-      SHED_BATCH_BUDGET_MS, SHED_FLUSH_MIN_MS, SHED_QUEUED_KINDS, SHED_QUEUE_MAX, eventToSource,
-      shedAfterFlush, shedDrain, shedPush, shedText, shedVisible, stageEventMode,
+      SHED_BATCH_BUDGET_MS, SHED_FLUSH_MIN_MS, SHED_QUEUED_KINDS, SHED_QUEUE_MAX, createShedState,
+      eventToSource, shedAfterFlush, shedDrain, shedPush, shedText, shedVisible, stageEventMode,
     } = models;
     const {
       appendEvents, applyMetrics, applyTestRefs, applyTestStep, attachedView, continueLine, feed,
@@ -356,9 +356,23 @@ function connectStream() {
 }
 
 
+/* 把这一批记账**清零**（队列、阈值状态、在飞的 flush 定时器），并把状态行重画一次。
+ * 这是 Hook 契约里 `shed.reset()` 的唯一实现 —— 组合根不再自己写这几个字段。 */
+function resetShed() {
+  app.queue = [];
+  app.shed = createShedState();
+  if (app.flushTimer) {
+    clearTimeout(app.flushTimer);
+    app.flushTimer = null;
+  }
+  updateShedIndicator();
+  return app.shed;
+}
+
+
     return Object.freeze({
       applyEvent, connectStream, flushRealtime, handleEvent, nowMs, rebaseEventCursor,
-      scheduleFlush, updateShedIndicator, updateStepFromEvent,
+      resetShed, scheduleFlush, updateShedIndicator, updateStepFromEvent,
     });
   }
 
