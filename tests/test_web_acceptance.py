@@ -1160,9 +1160,13 @@ def check_raw_terminal_view() -> None:
     live_test_panel_js = (
         CONSOLE_DIR / "static" / "js" / "features" / "live-test-panel.js").read_text(
         encoding="utf-8")
-    # 终端视图已搬进功能域：这一组的静态判据在**三个文件**里找实现（谁拥有就查谁），
-    # `applyTerminalProjection(observe)` 的调用点在观察屏的渲染里（受控测试面板域）。
-    app_js = app_js_raw + terminal_view_js + live_test_panel_js
+    raw_results_js = (
+        CONSOLE_DIR / "static" / "js" / "features" / "raw-results.js").read_text(
+        encoding="utf-8")
+    # 终端视图已搬进功能域：这一组的静态判据在**四个文件**里找实现（谁拥有就查谁），
+    # `applyTerminalProjection(observe)` 的调用点在观察屏的渲染里（受控测试面板域），
+    # 命中清单与「跳回终端」住在结果层域。
+    app_js = app_js_raw + terminal_view_js + live_test_panel_js + raw_results_js
     terminal_js = (CONSOLE_DIR / "static" / "js" / "model" / "terminal.js").read_text(encoding="utf-8")
     index_html = (CONSOLE_DIR / "static" / "index.html").read_text(encoding="utf-8")
     observe_py = (CONSOLE_DIR / "observe.py").read_text(encoding="utf-8")
@@ -1316,6 +1320,15 @@ def check_raw_terminal_view() -> None:
     left = [name for name in moved if re.search(r"^function %s\(" % name, app_js_raw, re.M)]
     check("终端视图的实现只在功能域里（组合根不留第二份）", not left, "；".join(left))
 
+    moved_results = [
+        "rawResultSource", "renderRawResults", "termRowForLine", "highlightTerminalRow",
+        "jumpToRawResult", "wireResultLayer",
+    ]
+    left_results = [
+        name for name in moved_results if re.search(r"^function %s\(" % name, app_js_raw, re.M)
+    ]
+    check("结果层的实现只在功能域里（组合根不留第二份）", not left_results, "；".join(left_results))
+
 
 def check_frontend_models_live_outside_the_page() -> None:
     """前端纯模型分文件装载：页面按序引入、app.js 不留第二份实现、静态子目录与 gzip 可用。"""
@@ -1352,6 +1365,10 @@ def check_frontend_models_live_outside_the_page() -> None:
         "",
     )
     log_source_js = (model_dir / "log-source.js").read_text(encoding="utf-8")
+    # 命中清单那一层已搬进功能域：`appendLineBody(body, row.text, row.ranges)` 在结果层域里。
+    raw_results_js = (
+        static_dir / "js" / "features" / "raw-results.js").read_text(encoding="utf-8")
+    page_js = app_js + raw_results_js
     check(
         "行正文按终端语义画（退格真的删字，不把控制字节摆出来）",
         "function visibleLineText(text)" in log_source_js
@@ -1359,8 +1376,8 @@ def check_frontend_models_live_outside_the_page() -> None:
         and "function appendLineBody(node, text, ranges)" in app_js
         and "appendLineBody(node, item.text, item.ranges)" in app_js
         and "appendLineBody(node, item.text, null)" in app_js
-        and "appendLineBody(body, row.text, row.ranges)" in app_js
-        and "node.textContent = visibleControls(item.text)" not in app_js,
+        and "appendLineBody(body, row.text, row.ranges)" in page_js
+        and "node.textContent = visibleControls(item.text)" not in page_js,
         "",
     )
     check(
