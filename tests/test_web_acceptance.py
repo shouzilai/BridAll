@@ -861,9 +861,11 @@ def check_case_surface_and_run_state_follow_the_truth() -> None:
         encoding="utf-8")
     reading_js = (CONSOLE_DIR / "static" / "js" / "features" / "reading-prefs.js").read_text(
         encoding="utf-8")
-    # 布局与阅读偏好都已搬进功能域：「不许再出现」的口径继续查组合根，
+    stream_js = (CONSOLE_DIR / "static" / "js" / "features" / "live-stream.js").read_text(
+        encoding="utf-8")
+    # 布局、阅读偏好、实时流都已搬进功能域：「不许再出现」的口径继续查组合根，
     # 而「手势与几何还在」要查**拥有它的那个文件**。
-    page_js = app_js + layout_js + reading_js
+    page_js = app_js + layout_js + reading_js + stream_js
 
     check("页面不列只能在实时观察跑的用例，且与服务端同一条判据",
           "function autotestCaseRunsHere(testCase)" in runs_js
@@ -969,9 +971,9 @@ def check_case_surface_and_run_state_follow_the_truth() -> None:
           f"{empty_choice}/{finished_choice}/{running_choice}")
 
     check("服务重启后页面自己复位事件游标并重连",
-          "function rebaseEventCursor()" in app_js
+          "function rebaseEventCursor()" in stream_js
           and 'if (buildMovedReason === "restart" || app.lastSeq > watermarkSeq) rebaseEventCursor();'
-          in app_js
+          in page_js
           and "const liveRun = state.active_run || state.last_run || null;" in app_js,
           "")
 
@@ -1046,6 +1048,10 @@ def check_window_source_isolation_contract() -> None:
     """
     print("\n[9] 五窗来源隔离：事件→窗口的映射与串窗自检")
     app_js = (CONSOLE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    # `applyEvent` 与它的路由已经搬进实时流域（`live-stream.js`）⇒ 涉及实现的那几条查它。
+    stream_js = (CONSOLE_DIR / "static" / "js" / "features" / "live-stream.js").read_text(
+        encoding="utf-8")
+    page_js = app_js + stream_js
     # 映射表与 eventToSource 住在纯模型里（`static/js/model/event-route.js`），
     # 组合根只解构使用 —— 判据跟着模型走，同时盯住 app.js 不再长出第二份。
     event_route_js = (CONSOLE_DIR / "static" / "js" / "model" / "event-route.js").read_text(encoding="utf-8")
@@ -1053,9 +1059,9 @@ def check_window_source_isolation_contract() -> None:
         "事件→窗口的映射是一张显式表，未分类的不进任何窗",
         "const EVENT_WINDOW_BY_KIND = Object.freeze({" in event_route_js
         and "function eventToSource(event)" in event_route_js
-        and "function eventToSource(event)" not in app_js
-        and "routed.source === null" in app_js
-        and "noteUnclassified(event, routed.reason)" in app_js,
+        and "function eventToSource(event)" not in page_js
+        and "routed.source === null" in page_js
+        and "noteUnclassified(event, routed.reason)" in page_js,
         "",
     )
     check(
@@ -1069,7 +1075,7 @@ def check_window_source_isolation_contract() -> None:
         "同一事件号进了两个窗口能被抓出来",
         "function noteRenderedEvent(event, source)" in app_js
         and "renderLedger: new Map()" in app_js
-        and 'if (routed.source !== "control") noteRenderedEvent(event, routed.source);' in app_js
+        and 'if (routed.source !== "control") noteRenderedEvent(event, routed.source);' in page_js
         and "function windowSourceViolations(store, ledger = app.renderLedger)" in app_js,
         "",
     )
@@ -1077,7 +1083,7 @@ def check_window_source_isolation_contract() -> None:
         r"const EVENT_WINDOW_BY_KIND = Object\.freeze\(\{(.*?)\n\s*\}\);", event_route_js, re.S
     )
     mapped = set(re.findall(r'^\s*"?([a-z_.]+)"?:\s*"[a-z]+"', table_match.group(1), re.M)) if table_match else set()
-    body = app_js.split("function applyEvent(event, touched) {", 1)
+    body = page_js.split("function applyEvent(event, touched) {", 1)
     handled = set(re.findall(r'case "([a-z_.]+)":', body[1].split("\n}\n", 1)[0])) if len(body) > 1 else set()
     missing = sorted(handled - mapped)
     check(
@@ -1178,10 +1184,11 @@ def check_raw_terminal_view() -> None:
     search_filter_js = (
         CONSOLE_DIR / "static" / "js" / "features" / "search-filter.js").read_text(
         encoding="utf-8")
-    # 终端视图已搬进功能域：这一组的静态判据在**五个文件**里找实现（谁拥有就查谁），
-    # `applyTerminalProjection(observe)` 的调用点在观察屏的渲染里（受控测试面板域），
-    # 命中清单与「跳回终端」住在结果层域，搜索框与复制住在搜索域。
-    app_js = app_js_raw + terminal_view_js + live_test_panel_js + raw_results_js + search_filter_js
+    stream_js = (CONSOLE_DIR / "static" / "js" / "features" / "live-stream.js").read_text(
+        encoding="utf-8")
+    # 终端视图已搬进功能域：这一组的静态判据在**六个文件**里找实现（谁拥有就查谁）
+    app_js = (app_js_raw + terminal_view_js + live_test_panel_js + raw_results_js + search_filter_js
+              + stream_js)
     terminal_js = (CONSOLE_DIR / "static" / "js" / "model" / "terminal.js").read_text(encoding="utf-8")
     index_html = (CONSOLE_DIR / "static" / "index.html").read_text(encoding="utf-8")
     observe_py = (CONSOLE_DIR / "observe.py").read_text(encoding="utf-8")
@@ -1412,6 +1419,16 @@ def check_raw_terminal_view() -> None:
     ]
     check("全文件搜索运行时的实现只在功能域里（组合根不留第二份）", not left_full_search,
           "；".join(left_full_search))
+
+    moved_stream = [
+        "handleEvent", "scheduleFlush", "flushRealtime", "nowMs", "updateShedIndicator",
+        "applyEvent", "updateStepFromEvent", "rebaseEventCursor", "connectStream",
+    ]
+    left_stream = [
+        name for name in moved_stream if re.search(r"^function %s\(" % name, app_js_raw, re.M)
+    ]
+    check("实时流（SSE）的实现只在功能域里（组合根不留第二份）", not left_stream,
+          "；".join(left_stream))
 
 
 def check_frontend_models_live_outside_the_page() -> None:
@@ -1980,6 +1997,12 @@ def check_structure_gates() -> None:
     static_dir = CONSOLE_DIR / "static"
     app_source = (static_dir / "app.js").read_text(encoding="utf-8")
     app_code = strip_js_comments(app_source)
+    # **整页的代码**（组合根 + 功能域，去掉注释）：有些“只许一处”的东西（存储读写、
+    # SSE 建连口）已经跟着实现搬进功能域了，按整页统计才算是真的“只有一处”。
+    feature_code = "".join(
+        strip_js_comments(path.read_text(encoding="utf-8"))
+        for path in sorted((CONSOLE_DIR / "static" / "js" / "features").glob("*.js")))
+    page_code = app_code + feature_code
     index_html = (static_dir / "index.html").read_text(encoding="utf-8")
     model_dir = static_dir / "js" / "model"
     model_paths = sorted(model_dir.glob("*.js"))
@@ -2018,10 +2041,11 @@ def check_structure_gates() -> None:
 
     check(
         "SSE 只有一处建连（createStream 恰好一次）",
-        len(re.findall(r"\bcreateStream\(", app_code)) == 1,
-        "createStream %d 处" % len(re.findall(r"\bcreateStream\(", app_code)),
+        len(re.findall(r"\bcreateStream\(", page_code)) == 1,
+        "createStream %d 处" % len(re.findall(r"\bcreateStream\(", page_code)),
     )
-    check("connectStream 只有一处定义", len(re.findall(r"(?m)^function connectStream\(", app_code)) == 1, "")
+    check("connectStream 只有一处定义",
+          len(re.findall(r"(?m)^function connectStream\(", page_code)) == 1, "")
 
     properties = re.findall(r'Object\.defineProperty\(app, "([A-Za-z]+)"', app_code)
     check(
@@ -2030,12 +2054,9 @@ def check_structure_gates() -> None:
         str(properties),
     )
 
-    # 存储读写只经 `readPref` / `writePref`：计数按**整页的代码**（组合根 + 功能域，去掉注释）
-    # 算 —— `savePrefs()` 已搬进阅读偏好域，它里面那处 `globalThis.localStorage` 变成模块里的了。
-    feature_code = "".join(
-        strip_js_comments(path.read_text(encoding="utf-8"))
-        for path in sorted((CONSOLE_DIR / "static" / "js" / "features").glob("*.js")))
-    storage_code = app_code + feature_code
+    # 存储读写只经 `readPref` / `writePref`：计数按**整页的代码**算 ——
+    # `savePrefs()` 已搬进阅读偏好域，它里面那处 `globalThis.localStorage` 变成模块里的了。
+    storage_code = page_code
     check(
         "存储读写只经 readPref / writePref（localStorage 六处、sessionStorage 两处）",
         storage_code.count("localStorage") == 6 and storage_code.count("sessionStorage") == 2,
@@ -2105,6 +2126,7 @@ def check_structure_gates() -> None:
         "search-filter.js": ["lastPane"],
         "stage-pane.js": ["testStepTimer"],
         "full-search.js": ["fullSearch", "fullSearchMisses", "fullSearchTimer"],
+        "live-stream.js": ["lastSeq", "replayTruncated", "source"],
     }
     for name, fields in owned_by_feature.items():
         path = feature_dir / name

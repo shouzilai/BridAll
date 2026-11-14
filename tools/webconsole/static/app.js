@@ -41,6 +41,8 @@ const { createStagePaneFeature } = globalThis.PWFeatureStagePane;
 const { createRangeWindowFeature } = globalThis.PWFeatureRangeWindow;
 /* 功能域：全文件搜索运行时（实现在 `static/js/features/full-search.js`）。 */
 const { createFullSearchFeature } = globalThis.PWFeatureFullSearch;
+/* 功能域：实时流 SSE 与降载（实现在 `static/js/features/live-stream.js`）。 */
+const { createLiveStreamFeature } = globalThis.PWFeatureLiveStream;
 
 /* 纯模型住在 `static/js/model/*.js`，由页面按固定顺序先装载（见 `index.html`），这里只
  * 取它们的命名空间 —— 组合根不再保留这些函数的第二份实现。模型不读 DOM、不发请求、
@@ -3370,321 +3372,40 @@ const {
  * ⚠️ 用户口径 2026-10-12：屏幕上只留**结果与“数据不完整”的警告**；
  *    批处理次数/耗时/队列水位这些实现记账进悬停（它们只影响显示）。 */
 
-/* --------------------------------------------------------------------- SSE */
-/* 事件入口（L5）。高频行事件**先排队**、控制事件**立刻**执行：
- * 批处理是为了让界面跟得上，不是为了让"点一下"等半秒。
- * ⚠️ 续行事件（一条长行被拆成几次读）仍然走立即路径：它改的是**最后一行**、不是追加，
- * 跟批处理不是一件事，而且频率低得多。 */
-function handleEvent(event) {
-  if (event.seq) {
-    if (event.seq <= app.lastSeq) return;
-    app.lastSeq = event.seq;
-  }
-  if (SHED_QUEUED_KINDS.has(event.kind) && !event.continuation) {
-    const pushed = shedPush(app.queue, app.shed, [event]);
-    app.queue = pushed.queue;
-    app.shed = pushed.shed;
-    updateShedIndicator();
-    scheduleFlush();
-    return;
-  }
-  // 顺序要紧：先把攒着的高频事件写完再处理这一条 ——
-  // 否则"run 结束了"会插到它前面那批还没落 DOM 的行之前。
-  flushRealtime();
-  applyEvent(event, null);
-}
-
-function scheduleFlush() {
-  if (app.flushTimer) return;   // 已经排过了：这一批会一起写（**合并**就是在这里发生的）
-  app.flushTimer = setTimeout(() => {
-    app.flushTimer = null;
-    flushRealtime();
-  }, Math.max(SHED_FLUSH_MIN_MS, Math.round(app.shed.delayMs)));
-}
-
-/* 把队列里的事件一次性交给模型，再**一次**落 DOM。返回写了多少条。 */
-function flushRealtime() {
-  if (app.flushTimer) {
-    clearTimeout(app.flushTimer);
-    app.flushTimer = null;
-  }
-  const drained = shedDrain(app.queue, app.shed);
-  app.queue = drained.queue;
-  let shed = drained.shed;
-  const items = drained.items;
-  if (!items.length) {
-    app.shed = shed;
-    updateShedIndicator();
-    return 0;
-  }
-  const startedAt = nowMs();
-  /* ⚠️ ：一批里**可能混着两条路的行**（实时观察在收 + run 刚开始）。
-   * 所以落 DOM 的账要**按份记**，不能拿一个全局的"此刻是谁"去 settle。 */
-  const touchedByStore = new Map();
-  const touchedFor = (store) => {
-    let counts = touchedByStore.get(store);
-    if (!counts) {
-      counts = new Map();
-      touchedByStore.set(store, counts);
-    }
-    return counts;
-  };
-  const metrics = new Map();
-  let metricsSkipped = 0;
-  for (const event of items) {
-    if (event.kind === "app_events" && event.metrics) {
-      const mode = String(event.origin || event.lane || "") === "live" ? "live" : "auto";
-      if (metrics.has(mode)) metricsSkipped += 1;
-      metrics.set(mode, event.metrics);
-    }
-    applyEvent(event, touchedFor);
-  }
-  for (const [store, counts] of touchedByStore) {
-    for (const [id, added] of counts) settle(store, id, added);
-  }
-  if (touchedByStore.size) updateButtons();
-  // 指标按**批**节流：一批最多画一次（数据本身仍然完整地留在证据文件里）。
-  for (const [mode, payload] of metrics) applyMetrics(payload, mode);
-  shed = shedAfterFlush(shed, items.length, nowMs() - startedAt);
-  shed.metricsSkipped = shed.metricsSkipped + metricsSkipped;
-  app.shed = shed;
-  updateShedIndicator();
-  return items.length;
-}
-
-function nowMs() {
-  return typeof performance !== "undefined" && performance.now
-    ? performance.now()
-    : Date.now();
-}
-
-/* 降载的记账**只在实时观察那一屏**有意义（那是唯一“一边收一边显示”的场合）。
- * 用户报的：读证据（离线诊断 / 自动验证）时旁边一直挂着一串“批 718 · 合并 5841 条 · 间隔 16 ms…”，
- * 那不是他现在要看的东西。
- * ⚠️ 唯一的例外必须留着：**真丢过东西**（队列满丢弃 / 服务端广播挤掉）时，哪一屏都说 ——
- * 那是“你看到的不是全部”的事实，不能因为切了屏就不提。 */
-
-/* 降载的记账写在状态行旁边：**没有降载时不写空话**，一旦有合并/丢弃/落后就必须写。 */
-function updateShedIndicator() {
-  const row = $("shedStat");
-  if (!row) return;
-  const text = shedVisible(app.shed, attachedView().mode) ? shedText(app.shed, app.running) : "";
-  row.textContent = text;
-  row.hidden = !text;
-  const state = !text
-    ? ""
-    : (app.shed.overflow || app.shed.broadcastDropped)
-      ? "warn"
-      : app.shed.slowBatches
-        ? "busy"
-        : "ok";
-  if (state) row.dataset.state = state;
-  else delete row.dataset.state;
-  row.title = [
-    "实时降载只影响这里的显示；采集与证据落盘不经过它。",
-    `批 ${app.shed.batches} 次 · 合并 ${app.shed.coalesced} 条 · 慢批 ${app.shed.slowBatches} 次`,
-    `间隔 ${Math.round(app.shed.delayMs)} ms（预算 ${SHED_BATCH_BUDGET_MS} ms/批）· 最近一批 ${Math.round(app.shed.lastMs)} ms · 峰值 ${Math.round(app.shed.maxMs)} ms`,
-    `队列上限 ${SHED_QUEUE_MAX} 条：满时丢**最旧**的（本轮已丢 ${app.shed.overflow}）`,
-    `指标图按批节流：本批跳过 ${app.shed.metricsSkipped} 次（数据仍在证据文件里）`,
-  ].join("\n");
-}
-
-/* 一条事件真正生效的地方。`touched` 非空 = 批量路径：**只进模型**，
- * 由 `flushRealtime()` 结束时统一落 DOM（大流量下卡住的正是"一行一次 DOM 写"）。
- * `touched` 是一个**按份取账本**的函数（）：一批里可能混着两条路的行。 */
-function applyEvent(event, touched) {
-  const defer = Boolean(touched);
-  const store = laneStore(event);
-  if (store === null) {
-    /* 上一次会话的积压：不进任何窗口（`laneStore` 已经说过一次为什么）。
-     * 控制类事件（状态/消息）也走同一道闸 —— **状态不许来自历史**。 */
-    if (!defer) updateButtons();
-    return;
-  }
-  // 契约闸：未分类的事件**不进任何窗口**，也不允许被任何一个 `case` 兜底捡走。
-  const routed = eventToSource(event);
-  if (routed.source === null) {
-    noteUnclassified(event, routed.reason);
-    if (!defer) updateButtons();
-    return;
-  }
-  const add = (id, added) => {
-    if (!touched || !added) return;
-    const counts = touched(store);
-    counts.set(id, (counts.get(id) || 0) + added);
-  };
-  switch (event.kind) {
-    case "run_started":
-      app.running = true;
-      app.runId = event.run_id;
-      /* 这一次 run 的行归**自动验证**那一份（）：
-       * 用户此刻可能正在看离线包或实时观察 —— 那些窗口一动不动。 */
-      app.receivingMode = "auto";
-      app.views.auto.viewing = event.run_id;
-      app.views.auto.review = null;
-      resetSources(receivingStore());
-      renderAssertions([]);
-      renderTestResults(undefined, undefined);
-      renderMetrics(null, "auto");
-      renderPanic(null);
-      renderSteps([]);
-      showMessage(event.message, "");
-      renderRunMeta({ run_id: event.run_id, result: "running", observe_seconds: $("observeSeconds").value });
-      break;
-    case "step":
-      updateStepFromEvent(event);
-      break;
-    case "test_step":
-      // 被测阶段（）：一条事件一次更新，卡片按 id 折叠。
-      // ⚠️ T7：阶段卡只属于产生它的那一路 ⇒ 按**事件自己的来源**落进那一屏（run ⇒ auto、
-      //    会话 ⇒ live）。以前是按“当前在看哪一屏”判的，于是人只要看着实时屏，
-      //    一次 run 的阶段事件就被**丢掉**了（切回去是空的）。
-      {
-        const view = viewFor(stageEventMode(event));
-        const firstOfThisPane = !stageBag(view).seen;
-        applyTestStep(event, view);
-        //  / 需求 §8.4：普通观察没有阶段时这一窗是竖排标签，**首条有效
-        // test_step 到达就把它展开**（受控测试正好是“平时没有阶段、跑起来才有”的用法：
-        // 受控测试的 PROGRESS 走的就是这条 test_step 事件）。之后仍可手动收起/展开。
-        if (firstOfThisPane) expandPane(storeFor(view), "stage");
-        if (app.mode === stageEventMode(event)) renderStepCards();
-      }
-      break;
-    case "test_step_refs":
-      // T5 补写（decode 之后）：**只补坐标**，状态/耗时/判定一概不动。
-      applyTestRefs(event, viewFor(stageEventMode(event)));
-      if (app.mode === stageEventMode(event)) renderStepCards();
-      break;
-    case "live_test":
-      // 受控批次的生命周期（`event=started|execution|finished`）：页面只用它回答
-      // “屏幕上是哪一批”。阶段卡本身仍只由 `test_step` 喂 —— 不另建通道。
-      // ⚠️ 一定要在**批次开始**那一刻清：等到收口再清就晚了 —— 第二批的 `test_step`
-      //    会被上一批的终态挡掉（同一组 case_id），屏幕上还停在上一批的结果。
-      if (String(event.event) === "started" && useLiveStageBatch(event.batch_id)
-          && app.mode === "live") {
-        renderStepCards();
-      }
-      break;
-    case "tool":
-      // ⚠️ 会话的「工具输出」窗口是 `io_events.jsonl` 的**派生视图**（跳过分块、离线还多一行
-      //    标题）⇒ 它没有与文件对齐的行号，服务端也不给它 `line_no`（）。
-      //    ⇒ 它按**行号**定位永远不成立（契约：拒绝，不拿一个差不多的行号跳过去）。
-      //    但这一行的**身份**是服务端那条 io 事件 ⇒ 带上它的事件号（）：
-      //    阶段卡上的 `{ source: "tool", event_seq: N }` 就是按它落到这一行的。
-      // ⚠️ 终端直输是**一次一个键**，这里**不合并**：一条 TX 一行（行身份就是那条 io 事件）。
-      add("tool", feed(store, "tool", event.line, event.ts, { defer, event_seq: event.event_seq }));
-      break;
-    case "raw":
-      if (event.continuation) {
-        continueLine(store, "raw", event.line, event.ts, { lineNo: event.line_no });
-      } else {
-        add("raw", feed(store, "raw", event.line, event.ts, { defer, lineNo: event.line_no }));
-      }
-      // 终端视图只吃下一行的 `term`（实时字节块）：行事件再喂一次就会双喂（实测字符被打散）。
-      break;
-    case "term":
-      // 终端视图的**实时字节块**（与 raw.bin 同源）：敲字符、退格、回车到了就画。
-      termFeedEvent(event);
-      break;
-    case "decoded":
-      add("decoded", feed(store, "decoded", event.line, event.ts, { defer, lineNo: event.line_no }));
-      break;
-    case "app_events":
-      // 事件只追加未见过的行；视图是否跟着走由暂停/离底状态决定。
-      // 指标序列与事件同源（后台一次解析），所以“图上的数”与“事件里的数”不会是两次解析；
-      // 批量路径下由 `flushRealtime()` 一批画一次（节流）。
-      add("events", appendEvents(store, event.events, event.ts, { defer, lineNo: event.line_no }));
-      if (event.metrics && !defer) {
-        const mode = String(event.origin || event.lane || "") === "live" ? "live" : "auto";
-        applyMetrics(event.metrics, mode);
-      }
-      break;
-    case "replay":
-      /* 服务端的积压自述（）：**跳过了才说**，没跳过就安静 ——
-       * 每次开页面都报一句"重放了 N 条"只会变成噪音。 */
-      if (event.skipped) {
-        // ⚠️ 截断这件事**要记下来**（）：从 SSE 接上来的窗从此不能假定"窗口第一行
-        //    就是文件第 1 行"。**带行号的窗不受影响**（基准由第一行的 `line_no` 落），
-        //    没带行号的窗（老服务 / run 那一路）才按 `paneFrameIssue` 逐窗降级。
-        app.replayTruncated = true;
-        showMessage(event.message, "warn", "observe");
-      }
-      break;
-    case "panic":
-      renderPanic(event.summary, (event.finding || {}).backtrace);
-      break;
-    case "assert": {
-      // 与回放**同一条路径**：先把行收进模型，再整屏重画（域小结跟着对）。
-      // 以前是直接往 DOM 追加一张卡 —— 那样“两个结论分开念”就只在回放里成立。
-      app.assertionRows.push(event.assertion);
-      renderAssertions(app.assertionRows);
-      break;
-    }
-    case "info":
-    case "error":
-      showMessage(event.message, event.kind === "error" ? "fail" : "");
-      break;
-    case "observe_state":
-      // 实时观察的状态迁移：连接/断开/重连，以及“被其他模式占用/串口消失”。
-      // 状态与计数器都由服务端给，页面不自己推算（“大约连上了”不是一种状态）。
-      if (event.observe) renderObserve(event.observe);
-      break;
-    case "request_rejected":
-      // Another tab (or an agent) tried to take the board and was refused. Say so
-      // here too, otherwise their rejected click is invisible in this tab.
-      showMessage(event.message, "warn");
-      break;
-    case "run_finished":
-      app.running = false;
-      showMessage(event.message, event.result === "PASS" ? "pass" : "fail");
-      noteRunInAddress(event.run_id);
-      refreshState();
-      refreshRuns();
-      // ⚠️ 自动装载：**不要**切走用户的屏（他可能正在看离线包或实时观察）。
-      loadRunOrReport(event.run_id, { focus: false });
-      break;
-    default:
-      break;
-  }
-  // 落窗的账：正文类事件记下它进了哪一窗（同一事件号进两窗 = 串窗，能被当场抓出来）。
-  if (routed.source !== "control") noteRenderedEvent(event, routed.source);
-  // 批量路径下由 `flushRealtime()` 一批调一次（按钮状态不需要每行都重算）。
-  if (!defer) updateButtons();
-}
-
-function updateStepFromEvent(event) {
-  const existing = app.steps.find((step) => step.name === event.step);
-  if (existing) {
-    existing.status = event.status;
-    if (event.detail !== undefined) existing.detail = event.detail;
-    if (event.duration_ms !== undefined) existing.duration_ms = event.duration_ms;
-  } else {
-    app.steps.push({ name: event.step, status: event.status, detail: event.detail || "", duration_ms: event.duration_ms });
-  }
-  renderSteps(app.steps);
-}
-
-/* 把事件游标退回“什么都不知道”并重连：
- * 服务重启后新总线的序号是小的，而页面手里的是旧的**大**号 —— 不复位就永远接不上。
- * 从 0 重连就是让服务端给一段**有界积压**（`replay_window`），而不是把整包重发。 */
-function rebaseEventCursor() {
-  app.lastSeq = 0;
-  connectStream();
-  return true;
-}
-
-function connectStream() {
-  if (app.source) app.source.close();
-  const source = createStream(`/api/stream?since=${app.lastSeq}`, {
-    onMessage: (message) => handleEvent(JSON.parse(message.data)),
-    onError: (failed) => {
-      failed.close();
-      if (app.source === failed) app.source = null;
-      setTimeout(connectStream, 2000);
-    },
-  });
-  app.source = source;
-}
+/* --------------------------------------------------------------------- SSE（功能域）
+ * 实现住在 `static/js/features/live-stream.js`：建连与重连、事件游标、实时降载与批次写 DOM。
+ * 这里只把依赖接上，再把名字交给调用点（别名 = 同一个实现）。
+ */
+const liveStream = createLiveStreamFeature({
+  dom: (id) => document.getElementById(id),
+  state: app,
+  api: { createStream },
+  models: {
+    SHED_BATCH_BUDGET_MS, SHED_FLUSH_MIN_MS, SHED_QUEUED_KINDS, SHED_QUEUE_MAX, eventToSource,
+    shedAfterFlush, shedDrain, shedPush, shedText, shedVisible, stageEventMode,
+  },
+  hooks: {
+    appendEvents, attachedView, continueLine, feed, laneStore, loadRunOrReport, noteRenderedEvent,
+    noteRunInAddress, noteUnclassified, receivingStore, refreshRuns, refreshState, renderAssertions,
+    renderPanic, renderRunMeta, resetSources, settle, showMessage, stageBag, storeFor, updateButtons,
+    viewFor,
+    /* 这些是别的功能域的 const 别名（装配在前/后）⇒ 延迟取。 */
+    applyMetrics: (...args) => metrics.applyMetrics(...args),
+    renderMetrics: (...args) => metrics.renderMetrics(...args),
+    applyTestRefs: (...args) => stagePane.applyTestRefs(...args),
+    applyTestStep: (...args) => stagePane.applyTestStep(...args),
+    renderStepCards: (...args) => stagePane.renderStepCards(...args),
+    renderSteps: (...args) => stagePane.renderSteps(...args),
+    useLiveStageBatch: (...args) => stagePane.useLiveStageBatch(...args),
+    renderObserve: (...args) => liveTestPanel.renderObserve(...args),
+    renderTestResults: (...args) => runs.renderTestResults(...args),
+    termFeedEvent: (...args) => terminalView.termFeedEvent(...args),
+  },
+});
+const {
+  applyEvent, connectStream, flushRealtime, handleEvent, nowMs, rebaseEventCursor, scheduleFlush,
+  updateShedIndicator, updateStepFromEvent,
+} = liveStream;
 
 /* ------------------------------------------------- 页面是不是旧的（） */
 /* 前端改动是**每次请求重读**的（刷新页面就能拿到新的），服务重启会丢掉进程内的状态；
