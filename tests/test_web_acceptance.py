@@ -1401,6 +1401,18 @@ def check_raw_terminal_view() -> None:
     check("区间窗口运行时的实现只在功能域里（组合根不留第二份）", not left_range,
           "；".join(left_range))
 
+    moved_full_search = [
+        "searchEvidenceMap", "searchEntity", "cancelSearchPoll", "renderFullSearchStatus",
+        "startFullSearch", "wireFullSearch", "preferredSearchEvidence", "renderFullSearchChoices",
+        "renderFullSearchResults", "markChosenHit", "pollFullSearch", "cancelFullSearch",
+        "focusPaneOnQuery", "gotoSearchHit",
+    ]
+    left_full_search = [
+        name for name in moved_full_search if re.search(r"^function %s\(" % name, app_js_raw, re.M)
+    ]
+    check("全文件搜索运行时的实现只在功能域里（组合根不留第二份）", not left_full_search,
+          "；".join(left_full_search))
+
 
 def check_frontend_models_live_outside_the_page() -> None:
     """前端纯模型分文件装载：页面按序引入、app.js 不留第二份实现、静态子目录与 gzip 可用。"""
@@ -2092,6 +2104,7 @@ def check_structure_gates() -> None:
         "reading-prefs.js": ["readingEngaged", "alignHintTimer", "foldStep"],
         "search-filter.js": ["lastPane"],
         "stage-pane.js": ["testStepTimer"],
+        "full-search.js": ["fullSearch", "fullSearchMisses", "fullSearchTimer"],
     }
     for name, fields in owned_by_feature.items():
         path = feature_dir / name
