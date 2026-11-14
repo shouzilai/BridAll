@@ -1837,13 +1837,16 @@ def check_report_download_link() -> None:
     print("\n[19] 断言区：report.json 直达下载")
     index_html = (CONSOLE_DIR / "static" / "index.html").read_text(encoding="utf-8")
     app_js = (CONSOLE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    # 断言渲染已搬进运行面板域（`run-panels.js`）⇒ 这一组查那个文件。
+    panels_js = (CONSOLE_DIR / "static" / "js" / "features" / "run-panels.js").read_text(
+        encoding="utf-8")
     check(
         "断言区有证据链接容器，且排在结论之前",
         'id="assertLinks"' in index_html
         and index_html.index('id="assertLinks"') < index_html.index('id="paneAssert"'),
         "",
     )
-    body = app_js.split("function renderAssertions(assertions) {", 1)[1].split("\n}", 1)[0]
+    body = panels_js.split("function renderAssertions(assertions) {", 1)[1].split("\n}", 1)[0]
     check(
         "链接由结论渲染这一条路生成（不是写死的静态 <a>）",
         "/api/runs/${encodeURIComponent(app.viewing)}/evidence/report.json?download=1" in body
