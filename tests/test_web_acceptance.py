@@ -1842,6 +1842,26 @@ def strip_js_comments(source: str) -> str:
     return re.sub(r"(?m)(^|[^:\\])//[^\n]*", r"\1", without_block)
 
 
+def _object_bodies(source: str, key: str) -> list[str]:
+    """取 `key: { … }` 花括号内部的那段文本（按花括号配对，能跨行）。"""
+    bodies = []
+    for match in re.finditer(r"\b%s: \{" % re.escape(key), source):
+        depth = 0
+        at = match.end() - 1
+        start = at + 1
+        while at < len(source):
+            char = source[at]
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    bodies.append(source[start:at])
+                    break
+            at += 1
+    return bodies
+
+
 def check_structure_gates() -> None:
     """组合根收缩的前置判据：依赖方向、无第二份实现、单一 owner、兼容面不漂。
 
@@ -1959,6 +1979,7 @@ def check_structure_gates() -> None:
         "command-input.js": [
             "cmdHistory", "cmdCursor", "cmdEndingDevice", "cmdBackspaceDevice", "capture", "terminal",
         ],
+        "observe-screen.js": ["observeCombo", "decodeRailFor"],
     }
     for name, fields in owned_by_feature.items():
         path = feature_dir / name
@@ -1990,6 +2011,19 @@ def check_structure_gates() -> None:
         if others:
             cross[path.name] = others
     check("功能域之间不互相引用（依赖只经 app 的接线）", not cross, str(cross))
+
+    # 接线里 `hooks: {…}` 的**简写项**必须指向组合根里的 `function` 声明：
+    # 指向一个 `const`（比如后装配的另一个域的别名）会在模块求值时撞 TDZ，
+    # 页面直接 ReferenceError、三个入口全切不动 —— 静态判据以前抓不到，只有 E2E 会红。
+    shorthand = []
+    for body in _object_bodies(app_code, "hooks"):
+        for part in body.split(","):
+            name = part.strip()
+            if re.fullmatch(r"[A-Za-z_]\w*", name) and not re.search(
+                r"^(?:async )?function %s\(" % name, app_code, re.M
+            ):
+                shorthand.append(name)
+    check("功能域 hooks 只引用函数声明（跨域依赖必须延迟取）", not shorthand, "；".join(sorted(set(shorthand))))
 
 
 def main() -> int:
