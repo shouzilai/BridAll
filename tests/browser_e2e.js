@@ -486,6 +486,141 @@ async function runReaderControls(page) {
   const errOff = String(await page.getAttribute('#errorsonly-raw', 'aria-pressed') || '');
   check('[ctrl] 只看错误开关是二态', errOn === 'true' && errOff === 'false', JSON.stringify({ errOn, errOff }));
 
+  // ---- 级别筛选：点 [E] ⇒ 只剩错误级（可见行变少），点「全部」⇒ 行都回来
+  await openMenu();
+  const levelBefore = await visibleRows();
+  await page.click('#panel-raw button:text-is("E")');
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 250)));
+  const levelAfter = await visibleRows();
+  const levelPressed = String(
+    await page.getAttribute('#panel-raw button:text-is("E")', 'aria-pressed') || '',
+  );
+  await page.click('#panel-raw button:text-is("全部")');
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 250)));
+  const levelBack = await visibleRows();
+  check(
+    '[ctrl] 级别筛选：点 E 只剩错误级，点「全部」行都回来',
+    levelPressed === 'true' && levelAfter < levelBefore && levelBack === levelBefore,
+    JSON.stringify({ levelBefore, levelAfter, levelBack, levelPressed }),
+  );
+
+  // ---- 模块筛选：候选项只来自窗口里**真实出现过的**模块（不预设）；没有就如实写“没有模块标记”
+  await openMenu();
+  const modulePick = await page.evaluate(async () => {
+    const select = document.getElementById('module-raw');
+    if (!select) return { ok: false, reason: '没有模块下拉' };
+    const options = Array.from(select.options);
+    const values = options.map((one) => String(one.value || '')).filter((one) => one && one !== 'all');
+    if (!values.length) {
+      /* 纯串口行没有模块标记：这时下拉里只能有「全部」+ 一条**禁用**的说明项（不猜模块名）。 */
+      const placeholder = options.find((one) => String(one.value || '') === '');
+      return {
+        ok: Boolean(placeholder) && placeholder.disabled === true
+          && String(placeholder.textContent || '').includes('没有模块标记'),
+        empty: true,
+        options: options.map((one) => String(one.textContent || '')),
+        value: String(select.value || ''),
+      };
+    }
+    const rows = () => Array.from((document.getElementById('lines-raw') || { children: [] }).children)
+      .filter((row) => row.getBoundingClientRect().height > 0).length;
+    const before = rows();
+    select.value = values[0];
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const after = rows();
+    const kept = String(select.value || '');
+    select.value = 'all';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    return { ok: true, empty: false, chosen: values[0], before, after, kept, back: rows() };
+  });
+  check(
+    '[ctrl] 模块筛选：候选项只来自真实数据（没有就如实说），选中后视图跟着变、能回到「全部」',
+    modulePick.ok === true
+      && (modulePick.empty === true
+        || (modulePick.kept === modulePick.chosen
+          && modulePick.after <= modulePick.before && modulePick.back === modulePick.before)),
+    JSON.stringify(modulePick),
+  );
+
+  // ---- 折叠筛选行：收起只是藏控件（条件照旧生效），再点回来
+  await page.fill('#search-raw', 'echo');
+  let foldedHits = '0/0';
+  try {
+    await page.waitForFunction(
+      () => Number(String((document.getElementById('hits-raw') || {}).textContent || '')
+        .split('/')[1] || 0) > 0,
+      null, { timeout: 15000 },
+    );
+    foldedHits = String(await page.textContent('#hits-raw') || '').trim();
+  } catch (error) {
+    foldedHits = String(await page.textContent('#hits-raw') || '').trim();
+  }
+  const foldBefore = await page.evaluate(() => ({
+    hidden: document.getElementById('find-raw').hidden,
+  }));
+  await page.click('#fold-raw');
+  const folded = await page.evaluate(() => ({
+    hidden: document.getElementById('find-raw').hidden,
+    expanded: String(document.getElementById('fold-raw').getAttribute('aria-expanded') || ''),
+    hits: String((document.getElementById('hits-raw') || {}).textContent || '').trim(),
+  }));
+  await page.click('#fold-raw');
+  const unfold = await page.evaluate(() => ({
+    hidden: document.getElementById('find-raw').hidden,
+    expanded: String(document.getElementById('fold-raw').getAttribute('aria-expanded') || ''),
+  }));
+  check(
+    '[ctrl] 折叠筛选行：收起只藏控件（条件与命中计数还在），再点回来',
+    foldBefore.hidden === false && folded.hidden === true && folded.expanded === 'false'
+      && folded.hits === foldedHits && foldedHits !== '0/0'
+      && unfold.hidden === false && unfold.expanded === 'true',
+    JSON.stringify({ foldBefore, folded, unfold, foldedHits }),
+  );
+
+  // ---- 终端视图切换：只换显示（终端顶上来，行视图让位），再点回来复原
+  const viewState = () => page.evaluate(() => {
+    const on = (node) => Boolean(node) && getComputedStyle(node).display !== 'none';
+    return {
+      term: on(document.getElementById('term-raw')),
+      lines: on(document.getElementById('lines-raw')),
+      pressed: String((document.getElementById('terminal-raw') || {}).getAttribute
+        ? document.getElementById('terminal-raw').getAttribute('aria-pressed') : ''),
+    };
+  });
+  const termBefore = await viewState();
+  await page.click('#terminal-raw');
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 200)));
+  const termOn = await viewState();
+  await page.click('#terminal-raw');
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 200)));
+  const termBack = await viewState();
+  check(
+    '[ctrl] 终端/行视图切换：终端看得见时行视图让位，切回来复原',
+    termBefore.term === false && termBefore.lines === true
+      && termOn.term === true && termOn.lines === false && termOn.pressed === 'true'
+      && termBack.term === false && termBack.lines === true,
+    JSON.stringify({ termBefore, termOn, termBack }),
+  );
+
+  // ---- 清除条件：搜索 / 正则 / 级别 / 模块 / 只看错误 / 排除 一次清空
+  await openMenu();
+  await page.click('#clear-raw');
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 300)));
+  const cleared = await page.evaluate(() => ({
+    query: String((document.getElementById('search-raw') || {}).value || ''),
+    hits: String((document.getElementById('hits-raw') || {}).textContent || '').trim(),
+    module: String((document.getElementById('module-raw') || {}).value || ''),
+    errors: String(document.getElementById('errorsonly-raw').getAttribute('aria-pressed') || ''),
+  }));
+  check(
+    '[ctrl] 清除条件：搜索框回空、命中回 0/0、级别与模块回「全部」',
+    cleared.query === '' && cleared.hits === '0/0'
+      && cleared.module === 'all' && cleared.errors === 'false',
+    JSON.stringify(cleared),
+  );
+
   // ---- 暂停 / 跳尾：暂停期间新行不进来（挂出提示），跳尾把它补齐
   await page.click('#pause-raw');
   const paused = await page.evaluate(
