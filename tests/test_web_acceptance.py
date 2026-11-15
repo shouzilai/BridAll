@@ -32,6 +32,8 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import io
+import zipfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -3053,6 +3055,62 @@ def _object_bodies(source: str, key: str) -> list[str]:
     return bodies
 
 
+def check_joint_bundle_roundtrip() -> None:
+    """联合观察整包（MULTIOBS-001 / M5）：一目录一路、清单写明成员，坏输入明确报错。"""
+    print("\n[M5] 联合观察整包导出")
+    import joint_bundle
+
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        for session_id, payload in (("20260101-000000-live-a", b"AA"), ("20260101-000000-live-b", b"BB")):
+            folder = root / session_id
+            folder.mkdir()
+            (folder / "raw.bin").write_bytes(payload)
+            (folder / "manifest.json").write_text('{"schema": 1}', encoding="utf-8")
+        detail = {
+            "joint_id": "20260101-000000-joint",
+            "members": [
+                {"instance_id": "inst-1", "session_id": "20260101-000000-live-a"},
+                {"instance_id": "inst-2", "session_id": "20260101-000000-live-b"},
+                {"instance_id": "inst-3", "session_id": ""},
+            ],
+        }
+        data = joint_bundle.build_bundle(root, detail)
+        with zipfile.ZipFile(io.BytesIO(data)) as bundle:
+            names = bundle.namelist()
+            manifest = json.loads(bundle.read("joint.json").decode("utf-8"))
+            first = bundle.read("sessions/20260101-000000-live-a/raw.bin")
+            second = bundle.read("sessions/20260101-000000-live-b/raw.bin")
+        check(
+            "整包是一目录一路（两路证据各在自己的目录里，不合并）",
+            names.count("joint.json") == 1
+            and "sessions/20260101-000000-live-a/raw.bin" in names
+            and "sessions/20260101-000000-live-b/raw.bin" in names
+            and first == b"AA" and second == b"BB",
+            f"{names}",
+        )
+        check(
+            "清单写明成员与会话目录（空会话号不写进去）",
+            manifest.get("schema") == joint_bundle.SCHEMA
+            and [row["session_id"] for row in manifest.get("sessions", [])]
+            == ["20260101-000000-live-a", "20260101-000000-live-b"]
+            and manifest["joint"]["joint_id"] == "20260101-000000-joint",
+            json.dumps(manifest.get("sessions", []), ensure_ascii=False),
+        )
+        try:
+            joint_bundle.build_bundle(root, {"members": [{"session_id": "nope-not-here"}]})
+            raised = ""
+        except joint_bundle.BundleError as error:
+            raised = str(error)
+        check("缺会话目录时明确报错（不生成半份包）", "缺少会话目录" in raised, raised)
+        try:
+            joint_bundle.build_bundle(root, {"members": []})
+            empty = ""
+        except joint_bundle.BundleError as error:
+            empty = str(error)
+        check("没有成员时就拒绝导出", "没有可导出的成员" in empty, empty)
+
+
 def check_structure_gates() -> None:
     """组合根收缩的前置判据：依赖方向、无第二份实现、单一 owner、兼容面不漂。
 
@@ -3287,6 +3345,7 @@ def main() -> int:
     check_live_lifecycle()
     check_multi_device_instances()
     check_joint_sessions_and_graceful_stop()
+    check_joint_bundle_roundtrip()
     check_disk_guard_lines()
     check_serial_settings()
     check_sniff_transport_and_failure_modes()

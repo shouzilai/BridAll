@@ -65,6 +65,7 @@ try:  # imported as ``webconsole.server``
     from . import platform_info
     from . import runner_registry
     from . import session_review
+    from . import joint_bundle
     from . import web_catalog
     from . import web_assembly
     #  / D1：设备嗅探（core 的形状 + core 的执行器 + core 的占用状态常量）。
@@ -108,6 +109,7 @@ except ImportError:  # executed as a plain script
     import platform_info  # type: ignore[no-redef]
     import runner_registry  # type: ignore[no-redef]
     import session_review  # type: ignore[no-redef]
+    import joint_bundle  # type: ignore[no-redef]
     import web_catalog  # type: ignore[no-redef]
     import web_assembly  # type: ignore[no-redef]
     import device_sniff  # type: ignore[no-redef]
@@ -616,6 +618,22 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                         "joints": list(reader()) if callable(reader) else [],
                         "sessions_dir": str(self.sessions_dir),
                     }
+                )
+            if segment[:3] == ["api", "observe", "joints"] and len(segment) == 5 \
+                    and segment[4] == "bundle":
+                # 联合观察**整包**（需求 §5）：清单 + 逐路证据，一目录一路（不合并字节）。
+                reader = getattr(self.observe, "joint_detail", None)
+                detail = reader(segment[3]) if callable(reader) else None
+                if detail is None:
+                    return self._send_error_json(404, f"没有这次联合观察：{segment[3]}")
+                try:
+                    body = joint_bundle.build_bundle(self.sessions_dir, detail)
+                except joint_bundle.BundleError as error:
+                    return self._send_error_json(409, str(error))
+                return self._send_bytes(
+                    body,
+                    "application/zip",
+                    download_name=f"joint-{segment[3]}.zip",
                 )
             if segment[:3] == ["api", "observe", "joints"] and len(segment) == 4:
                 # 一份联合观察的详情：成员 + 每路证据是否收口 + **该怎么说中断**（M5 读口）。

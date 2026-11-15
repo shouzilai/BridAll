@@ -265,6 +265,17 @@ function renderJointDetail() {
     say,
   ].filter(Boolean).join(" · ");
   head.dataset.kind = kind;
+  /* 整包导出（需求 §5）：清单 + 逐路证据，一目录一路（不合并字节）。
+     ⚠️ 链接只在这里出现：它属于**选中的那次联合观察**，不是全局按钮。 */
+  const bundleLink = document.createElement("a");
+  bundleLink.className = "joint-bundle";
+  bundleLink.href = `/api/observe/joints/${encodeURIComponent(String(detail.joint_id || ""))}/bundle`;
+  bundleLink.setAttribute("download", "");
+  bundleLink.dataset.jointId = String(detail.joint_id || "");
+  bundleLink.textContent = "导出整包";
+  bundleLink.title = "把这几次设备的证据一起导出：清单（成员、起止、中断结论）+ 每一路自己的会话目录";
+  head.appendChild(document.createTextNode(" · "));
+  head.appendChild(bundleLink);
   const list = document.createElement("ul");
   /* 与实时观察**同一套设备容器结构**（需求 §4/§7.4「离线同结构回看」）：
      外面一层 `.device-stages`、每一路一块 `.device-stage`（共享同一份样式）。 */

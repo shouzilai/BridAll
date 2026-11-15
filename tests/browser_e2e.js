@@ -2374,6 +2374,20 @@ async function runDesktop(browser) {
       && jointStructure.eachHasMore === true && jointStructure.times >= 2,
     JSON.stringify(jointStructure),
   );
+  const jointBundle = await page.evaluate(() => {
+    const link = document.querySelector('#jointDetail .joint-bundle');
+    if (!link) return { ok: false, reason: '没有导出整包入口' };
+    const href = String(link.getAttribute("href") || "");
+    return {
+      ok: /\/api\/observe\/joints\/.+\/bundle$/.test(href) && link.hasAttribute("download"),
+      href: href.slice(0, 90),
+    };
+  });
+  check(
+    '[M5-joint] 选中联合会话后能“导出整包”（链接指向这次联合观察）',
+    jointBundle.ok === true,
+    JSON.stringify(jointBundle),
+  );
   await shot(page, 'desktop-06-joint-review.png');
   await page.click('.mode-btn[data-mode="live"]');
 
