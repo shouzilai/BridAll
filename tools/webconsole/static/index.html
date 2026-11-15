@@ -292,6 +292,17 @@
     <span class="observe-stat" id="sessionStat">还没有选择会话</span>
     <div class="observe-note" id="sessionNote" hidden></div>
   </div>
+  <!-- 联合观察（MULTIOBS-001 / M5）：多设备同时观察过的那几次，只读回看。
+       ⚠️ 一次都没有时整块 `hidden`（单设备用户看不见它），也不在页面上留一行“暂无”。 -->
+  <div class="joint-line" id="jointLine" hidden>
+    <label class="field" title="本机记录过的联合观察（新的在前）：「中断」= 这次没有收口记录（进程异常退出，或此刻还在进行）">
+      联合观察
+      <select id="jointPick" aria-label="要回看的联合观察"></select>
+    </label>
+    <button id="jointLoad">看这几路</button>
+    <span class="offline-count" id="jointCount">—</span>
+  </div>
+  <div class="joint-detail" id="jointDetail" hidden></div>
   <div class="import-line">
     <label class="field" title="只接受本工具导出的诊断包（zip）">诊断包
       <input type="file" id="importFile" accept=".zip,application/zip" aria-label="要导入的诊断包">

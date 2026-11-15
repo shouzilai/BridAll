@@ -1111,6 +1111,38 @@ def check_joint_sessions_and_graceful_stop() -> None:
             and joint_rows[0]["interrupted"] is False,
             json.dumps(joint_rows, ensure_ascii=False)[:200],
         )
+
+        # ---- 联合回看接进页面（MULTIOBS / M5 界面）：读口用已有的两条只读路由，不自造数据
+        static_root = CONSOLE_DIR / "static"
+        page_text = "\n".join(
+            (static_root / name).read_text(encoding="utf-8")
+            for name in ("app.js", "js/features/offline-diagnosis.js")
+        )
+        screen_text = (static_root / "js/features/offline-diagnosis.js").read_text(encoding="utf-8")
+        html_text = (static_root / "index.html").read_text(encoding="utf-8")
+        check(
+            "联合回看读的就是那两条只读路由（清单 + 单次详情）",
+            'getJson("/api/observe/joints")' in screen_text
+            and "getJson(`/api/observe/joints/${encodeURIComponent(" in screen_text,
+            "",
+        )
+        kinds = ("none", "running", "crashed_after_seal", "crashed")
+        check(
+            "服务端给的四种结论都有人话（页面不自己判断中断）",
+            all(f"{kind}:" in screen_text for kind in kinds) and "interruption_kind" in screen_text,
+            "",
+        )
+        check(
+            "一次联合都没有时整块隐藏（单设备看不到空面板）",
+            'id="jointLine" hidden' in html_text and "if (!rows.length)" in screen_text,
+            "",
+        )
+        check(
+            "进离线屏与「刷新清单」都会重读联合清单",
+            'refreshJoints(true);' in page_text
+            and 'button.dataset.mode === "offline"' in page_text,
+            "",
+        )
     finally:
         stopping.close()
 

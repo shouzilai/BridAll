@@ -174,8 +174,157 @@ function renderSessionOptions() {
   }
 }
 
+/* ---------------------------------------------- 联合观察回看（MULTIOBS-001 / M5）
+ * 一次联合观察 = 两路以上同时在看的那一段（`<会话根>/joints.jsonl`，只追加）。
+ *
+ * 页面**不猜**“这次算不算中断”：那句话由服务端按“本进程还在写哪一路 + 会话有没有封口”
+ * 算出来（`interruption_kind`），这里只把四种结论翻成人话，一个字都不自己判断。
+ * ⚠️ 一次都没有时整块隐藏 —— 单设备用户不该看见一个空面板。
+ */
+
+/* 四种结论的人话（服务端给的 `interruption_kind` 只有这四个值）。 */
+const JOINT_KIND_SAY = {
+  none: "已收口",
+  running: "还在进行",
+  crashed_after_seal: "每路都收尾了，联合没写收口（收尾前退出）",
+  crashed: "有成员没有收尾（被强杀 / 还在写）",
+};
+
+/** 联合清单里那一行怎么念（时段 · 几路 · 收口与否）。**不用** `interrupted` 当结论。 */
+function jointOptionLabel(row) {
+  const opened = String(row.opened_utc || "");
+  const closed = String(row.closed_utc || "");
+  const members = Array.isArray(row.members) ? row.members.length : 0;
+  const state = closed ? "已收口" : "中断";
+  const span = opened && closed ? `${shortStamp(opened)} → ${shortStamp(closed)}` : shortStamp(opened);
+  return `${span || String(row.joint_id || "")} · ${members} 路 · ${state}`;
+}
+
+/* `2026-11-15T14:30:12Z` 这类时刻只留「11-15 14:30」：清单里一行要读完。 */
+function shortStamp(value) {
+  const text = String(value || "");
+  const match = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/.exec(text);
+  return match ? `${match[2]}-${match[3]} ${match[4]}:${match[5]}` : text;
+}
+
+function renderJoints() {
+  const line = $("jointLine");
+  if (!line) return;
+  const rows = Array.isArray(app.joints) ? app.joints : [];
+  if (!rows.length) {
+    line.hidden = true;
+    if ($("jointDetail")) {
+      $("jointDetail").hidden = true;
+      $("jointDetail").replaceChildren();
+    }
+    return;
+  }
+  line.hidden = false;
+  const select = $("jointPick");
+  if (select) {
+    const signature = rows.map((row) => `${row.joint_id}:${row.closed_utc || ""}`).join("|");
+    if (select.dataset.signature !== signature) {
+      const keep = select.value;
+      select.textContent = "";
+      for (const row of rows) {
+        const option = document.createElement("option");
+        option.value = String(row.joint_id || "");
+        option.textContent = jointOptionLabel(row);
+        select.appendChild(option);
+      }
+      if (keep && rows.some((row) => String(row.joint_id || "") === keep)) select.value = keep;
+      select.dataset.signature = signature;
+    }
+    if ($("jointLoad")) $("jointLoad").disabled = !select.value;
+  }
+  if ($("jointCount")) {
+    const interrupted = rows.filter((row) => !row.closed_utc).length;
+    $("jointCount").textContent = `本机 ${rows.length} 次联合观察${interrupted ? ` · ${interrupted} 次没有收口记录` : ""}`;
+  }
+  renderJointDetail();
+}
+
+function renderJointDetail() {
+  const host = $("jointDetail");
+  if (!host) return;
+  const detail = app.jointDetail;
+  if (!detail) {
+    host.hidden = true;
+    host.replaceChildren();
+    return;
+  }
+  host.hidden = false;
+  const kind = String(detail.interruption_kind || "");
+  const say = JOINT_KIND_SAY[kind] || (kind ? kind : "未知");
+  const head = document.createElement("div");
+  head.className = "joint-head";
+  head.textContent = [
+    String(detail.joint_id || ""),
+    shortStamp(detail.opened_utc) + (detail.closed_utc ? ` → ${shortStamp(detail.closed_utc)}` : ""),
+    say,
+  ].filter(Boolean).join(" · ");
+  head.dataset.kind = kind;
+  const list = document.createElement("ul");
+  list.className = "joint-members";
+  for (const member of detail.members || []) {
+    const item = document.createElement("li");
+    item.className = "joint-member";
+    item.dataset.instanceId = String(member.instance_id || "");
+    /* 每一路只写这一路的**事实**：谁、哪个口、哪次会话、证据收没收口。
+       ⚠️ “还在写”来自本进程（`live`）；“有收口”来自会话 manifest（`session_closed`）。 */
+    const state = member.live
+      ? "还在写"
+      : member.session_closed ? "已收口" : "没有收口记录";
+    item.textContent = [
+      String(member.label || member.device_key || member.port || member.instance_id || ""),
+      String(member.port || ""),
+      String(member.session_id || "（没有会话号）"),
+      state,
+    ].filter(Boolean).join(" · ");
+    item.title = [
+      `实例 ${member.instance_id || ""}`,
+      `固件 ${member.firmware_id || ""}`,
+      member.end_reason ? `收口原因 ${member.end_reason}` : "",
+      `RX ${Number(member.rx_bytes || 0)} B / TX ${Number(member.tx_bytes || 0)} B`,
+    ].filter((part) => String(part || "").trim()).join(" · ");
+    list.appendChild(item);
+  }
+  host.replaceChildren(head, list);
+}
+
+/** 读一次联合清单（`force` = 不论读过没有都再读一次）。失败就把服务端那句话说出来。 */
+async function refreshJoints(force) {
+  if (!force && app.jointsLoaded) return;
+  try {
+    const payload = await getJson("/api/observe/joints");
+    app.joints = Array.isArray(payload.joints) ? payload.joints : [];
+    app.jointsLoaded = true;
+  } catch (error) {
+    app.joints = Array.isArray(app.joints) ? app.joints : [];
+    app.jointsLoaded = true;  // 不因为读失败就每 2 s 重试打服务端
+    showMessage(`读联合观察清单失败：${(error && error.message) || error}`, "warn", "offline");
+  }
+  renderJoints();
+}
+
+/** 读一次联合详情（只读；`joint_id` 拿不到就说清楚，不亮一个空面板）。 */
+async function loadJoint(jointId) {
+  const wanted = String(jointId || ($("jointPick") && $("jointPick").value) || "");
+  if (!wanted) return;
+  try {
+    const payload = await getJson(`/api/observe/joints/${encodeURIComponent(wanted)}`);
+    app.jointDetail = payload.joint || null;
+  } catch (error) {
+    app.jointDetail = null;
+    showMessage(`读这次联合观察失败：${(error && error.message) || error}`, "warn", "offline");
+  }
+  renderJointDetail();
+}
+
 function renderOffline() {
   if (!$("offlinePanel")) return;
+  if (!app.jointsLoaded) refreshJoints(false);
+  renderJoints();
   const select = $("sessionPick");
   const sessionId = offlineSelectedId(app.review, select ? select.value : "");
   const row = (app.sessions || []).find((item) => item.session_id === sessionId) || null;
@@ -548,6 +697,7 @@ function applySessionDetail(detail) {
       buildSessionSources, bundleHref, bundleTarget, renderBundleEntry, renderSessionOptions,
       renderOffline, refreshSessions, importBundle, cancelImport, importInterruption, importTaskId,
       renderImportState, loadSession, applySessionDetail,
+      renderJoints, refreshJoints, loadJoint, jointOptionLabel,
     });
   }
 

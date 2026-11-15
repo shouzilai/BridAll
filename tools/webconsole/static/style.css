@@ -1601,6 +1601,25 @@ button.danger:hover:not(:disabled) { border-color: #a34b4b; color: #ffd0d0; }
 .offline-count { color: var(--muted); font-size: 11px; }
 .run-id[data-state="loaded"] { color: var(--accent); }
 
+/* 联合观察回看（MULTIOBS / M5）：一行选择 + 一行“这几路”的详情。
+   ⚠️ 没有联合记录时整块 `hidden`（HTML 里就是），单设备用户看不到它。 */
+.joint-line { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 0 12px 8px; }
+.joint-line .field { min-width: 0; }
+.joint-line select { min-width: 0; max-width: 100%; }
+.joint-detail { padding: 0 12px 10px; min-width: 0; }
+.joint-head { font-family: var(--mono); font-size: 11px; color: var(--text, inherit); }
+.joint-head[data-kind="none"] { color: var(--ok); }
+.joint-head[data-kind="running"] { color: var(--accent); }
+.joint-head[data-kind="crashed"], .joint-head[data-kind="crashed_after_seal"] { color: var(--warn); }
+.joint-members { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.joint-member {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* 导入诊断包（切片 8）：与命令行同一行节的密度；提示不占常驻宽度。 */
 .import-line { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 0 12px 8px; }
 .import-line input[type="file"] {

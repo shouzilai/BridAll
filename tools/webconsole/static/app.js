@@ -1010,6 +1010,7 @@ const {
   buildSessionSources, bundleHref, bundleTarget, renderBundleEntry, renderSessionOptions,
   renderOffline, refreshSessions, importBundle, cancelImport, importInterruption, importTaskId,
   renderImportState, loadSession, applySessionDetail,
+  renderJoints, refreshJoints, loadJoint,
 } = offlineDiagnosis;
 
 
@@ -2138,7 +2139,12 @@ function boot() {
   }
   // 模式菜单与实时观察的三个显式动作（没有一个是隐式的）。
   for (const button of document.querySelectorAll(".mode-btn")) {
-    button.addEventListener("click", () => setMode(button.dataset.mode));
+    button.addEventListener("click", () => {
+      setMode(button.dataset.mode);
+      /* 进离线诊断时**重新读一次**联合观察清单：它是本机文件（不是状态轮询的一部分），
+         而“刚才那两路是不是在联合观察”往往就是人来这一屏要看的事。 */
+      if (button.dataset.mode === "offline") refreshJoints(true);
+    });
   }
   if ($("observeConnect")) {
     $("observeConnect").addEventListener("click", () => observeAction("/api/observe/connect", {
@@ -2177,7 +2183,16 @@ function boot() {
   if ($("cancelLiveTests")) $("cancelLiveTests").addEventListener("click", () => cancelLiveTests());
   // 离线诊断：回看一个已有会话（只读目录与文件，不碰串口）。
   if ($("sessionLoad")) $("sessionLoad").addEventListener("click", () => loadSession());
-  if ($("sessionRefresh")) $("sessionRefresh").addEventListener("click", () => refreshSessions());
+  if ($("sessionRefresh")) $("sessionRefresh").addEventListener("click", () => {
+    refreshSessions();
+    // 联合观察的清单与「刷新清单」同一个动作：用户点的是“重新读一次本机有什么”。
+    refreshJoints(true);
+  });
+  if ($("jointLoad")) $("jointLoad").addEventListener("click", () => loadJoint());
+  if ($("jointPick")) $("jointPick").addEventListener("change", () => {
+    app.jointDetail = null;
+    renderJoints();
+  });
   if ($("sessionPick")) $("sessionPick").addEventListener("change", () => renderOffline());
   // 模式化历史列表（RUNTIME_MODES §12）：行点击是委托的 —— 两件事：打开 run 证据 / 去离线诊断回看会话。
   if ($("runsBody")) $("runsBody").addEventListener("click", historyRowClick);

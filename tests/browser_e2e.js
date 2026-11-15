@@ -693,6 +693,56 @@ async function runDesktop(browser) {
   }
   check('只剩一路时清单又收起来（第一路仍连着）', backToSingle, '');
 
+  // ---- 联合回看（MULTIOBS / M5）：两路同时看过 ⇒ 离线诊断里能把那一次读回来
+  await page.click('.mode-btn[data-mode="offline"]');
+  let joint = { options: 0, text: '' };
+  try {
+    await page.waitForFunction(
+      () => {
+        const line = document.getElementById('jointLine');
+        const pick = document.getElementById('jointPick');
+        return Boolean(line) && !line.hidden && Boolean(pick) && pick.options.length >= 1;
+      },
+      null, { timeout: 20000 },
+    );
+    joint = await page.evaluate(() => {
+      const pick = document.getElementById('jointPick');
+      return {
+        options: pick.options.length,
+        text: Array.from(pick.options).map((option) => option.textContent).join(' | '),
+      };
+    });
+  } catch (error) {
+    joint = { options: 0, text: '' };
+  }
+  check('[M5-joint] 离线诊断里出现联合观察清单（两路同时看过的那一次）', joint.options >= 1, JSON.stringify(joint));
+
+  await page.click('#jointLoad');
+  let jointDetail = { members: 0, head: '', kind: '' };
+  try {
+    await page.waitForFunction(
+      () => document.querySelectorAll('#jointDetail .joint-member').length >= 2,
+      null, { timeout: 20000 },
+    );
+    jointDetail = await page.evaluate(() => {
+      const head = document.querySelector('#jointDetail .joint-head');
+      return {
+        members: document.querySelectorAll('#jointDetail .joint-member').length,
+        head: String((head || {}).textContent || ''),
+        kind: String(((head || {}).dataset || {}).kind || ''),
+      };
+    });
+  } catch (error) {
+    jointDetail = { members: 0, head: '', kind: '' };
+  }
+  check(
+    '[M5-joint] 联合详情列出每一路，并说出这次该怎么解释（四种结论之一）',
+    jointDetail.members >= 2 && Boolean(jointDetail.kind),
+    JSON.stringify(jointDetail),
+  );
+  await shot(page, 'desktop-06-joint-review.png');
+  await page.click('.mode-btn[data-mode="live"]');
+
 
   // ⚠️ 收尾必须**断开**：串口 owner 是**服务端**唯一的（一个进程只握着一条口），
   // 而窄屏那一段是**同一个服务**的另一个上下文 —— 桌面段不放手，窄屏段就连不上
