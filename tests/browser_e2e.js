@@ -1959,6 +1959,148 @@ async function runDesktop(browser) {
     JSON.stringify(cloneFold),
   );
 
+  /* ---- 新 §7.4 验收矩阵：**逐台设备容器内**直接测搜索 / 选项 / 终端 / 发送。
+     不能只对“唯一主工作区”测一次；未连接设备的空页面截图也不算证明。 */
+  const parity = await page.evaluate(async () => {
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const stages = Array.from(document.querySelectorAll('.device-stage'));
+    const rows = [];
+    for (const stage of stages) {
+      const id = String(stage.dataset.instanceId || '');
+      const clone = stage.querySelector('.log-grid[data-stage="preview"]');
+      if (!clone) { rows.push({ id, ok: false, why: '这一路没有自己的工作区' }); continue; }
+      const raw = clone.querySelector('.log-pane[data-source="raw"]');
+      const lines = raw ? raw.querySelector('[id^="lines-raw"]') : null;
+      const search = raw ? raw.querySelector('[id^="search-raw"]') : null;
+      const hits = raw ? raw.querySelector('[id^="hits-raw"]') : null;
+      const menuBtn = raw ? raw.querySelector('[id^="menu-raw"]') : null;
+      const panel = raw ? raw.querySelector('[id^="panel-raw"]') : null;
+      const termBtn = raw ? raw.querySelector('[id^="terminal-"]') : null;
+      const term = raw ? raw.querySelector('[id^="term-raw"]') : null;
+      const cmdInput = clone.querySelector('[id^="observeCmdInput"]');
+      const cmdSend = clone.querySelector('[id^="observeCmdSend"]');
+      if (!raw || !lines || !search || !hits || !menuBtn || !panel || !termBtn || !term
+        || !cmdInput || !cmdSend) {
+        rows.push({ id, ok: false, why: '控件不全' });
+        continue;
+      }
+      const shown = (node) => Boolean(node) && getComputedStyle(node).display !== 'none';
+      /* ① 搜索：命中计数 >0，且行里出现 mark.hit */
+      search.value = 'e';
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+      let total = 0;
+      for (let attempt = 0; attempt < 24; attempt += 1) {
+        const match = /^(\d+)\/(\d+)$/.exec(String(hits.textContent || '').trim());
+        if (match && Number(match[2]) > 0) { total = Number(match[2]); break; }
+        await sleep(200);
+      }
+      const marked = lines.querySelectorAll('mark.hit').length;
+      /* ② 选项：面板能开、里面有开关，点「行号」真的改到这一窗的前缀属性 */
+      menuBtn.click();
+      await sleep(150);
+      const menuOpen = panel.hidden === false;
+      const menuButtons = panel.querySelectorAll('button').length;
+      const prefixBefore = String(lines.dataset.prefix || '');
+      const lnBtn = Array.from(panel.querySelectorAll('button'))
+        .find((one) => String(one.textContent || '').trim() === '行号');
+      if (lnBtn) lnBtn.click();
+      await sleep(150);
+      const prefixAfter = String(lines.dataset.prefix || '');
+      if (lnBtn) lnBtn.click();
+      await sleep(100);
+      menuBtn.click();
+      /* ③ 终端：切过去看得见终端、行视图让位，再切回来 */
+      termBtn.click();
+      await sleep(250);
+      const termOn = shown(term) && !shown(lines);
+      termBtn.click();
+      await sleep(200);
+      const termBack = !shown(term) && shown(lines);
+      /* ④ 发送：命令输入行发一条，落到这一路的实例（请求体在 Node 侧断言） */
+      search.value = '';
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+      cmdInput.value = 'parity-' + id;
+      cmdInput.dispatchEvent(new Event('input', { bubbles: true }));
+      cmdSend.click();
+      await sleep(500);
+      rows.push({
+        id, ok: total > 0 && marked > 0 && menuOpen && menuButtons >= 8
+          && prefixAfter !== prefixBefore && termOn && termBack,
+        total, marked, menuOpen, menuButtons, prefixBefore, prefixAfter, termOn, termBack,
+      });
+    }
+    return rows;
+  });
+  const paritySends = (page.__observePosts || []).filter((row) => /\/api\/observe\/send$/.test(row.url));
+  const parityMissing = parity.filter((row) => (
+    !paritySends.some((post) => String(((post.body || {}).instance_id) || '') === row.id
+      && String(((post.body || {}).text) || '') === `parity-${row.id}`)
+  )).map((row) => row.id);
+  check(
+    '[M3b] §7.4 矩阵：每台设备容器内搜索 / 选项 / 终端都真的可用',
+    parity.length >= 2 && parity.every((row) => row.ok === true),
+    JSON.stringify(parity),
+  );
+  check(
+    '[M3b] §7.4 矩阵：每台设备容器内的发送都落到各自实例',
+    parity.length >= 2 && parityMissing.length === 0,
+    JSON.stringify({ missing: parityMissing }),
+  );
+  await shot(page, 'desktop-09-device-parity.png');
+
+  /* ---- 聚焦来回：各容器的搜索条件与折叠状态保持（需求 §4「聚焦只改布局与可见范围」）。 */
+  const focusRoundTrip = await page.evaluate(async () => {
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const snapshot = () => Array.from(document.querySelectorAll('.device-stage')).map((stage) => {
+      const clone = stage.querySelector('.log-grid[data-stage="preview"]');
+      const raw = clone ? clone.querySelector('.log-pane[data-source="raw"]') : null;
+      const search = raw ? raw.querySelector('[id^="search-raw"]') : null;
+      return {
+        id: String(stage.dataset.instanceId || ''),
+        query: String((search || {}).value || ''),
+        collapsed: String((raw || {}).dataset ? raw.dataset.collapsed || '' : ''),
+      };
+    });
+    /* 先给每一路留一个可辨认的条件：搜索词 + 解码窗收起。 */
+    for (const stage of Array.from(document.querySelectorAll('.device-stage'))) {
+      const clone = stage.querySelector('.log-grid[data-stage="preview"]');
+      if (!clone) continue;
+      const raw = clone.querySelector('.log-pane[data-source="raw"]');
+      const search = raw ? raw.querySelector('[id^="search-raw"]') : null;
+      if (search) {
+        search.value = 'keep-me';
+        search.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      const decoded = clone.querySelector('.log-pane[data-source="decoded"]');
+      if (decoded && decoded.dataset.collapsed !== '1') {
+        const row = decoded.querySelector('.pane-row');
+        if (row) row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      }
+    }
+    await sleep(400);
+    const before = snapshot();
+    const tabs = Array.from(document.querySelectorAll('#observeInstances .observe-instance'));
+    const other = tabs.find((tab) => tab.dataset.focused !== '1');
+    if (!other) return { ok: false, reason: '没有另一条可切的' };
+    const originalFocused = tabs.find((tab) => tab.dataset.focused === '1');
+    other.click();
+    await sleep(1200);
+    if (originalFocused) originalFocused.click();
+    await sleep(1200);
+    const after = snapshot();
+    const same = before.length === after.length && before.every((row, index) => (
+      row.id === after[index].id && row.query === after[index].query
+      && row.collapsed === after[index].collapsed
+    ));
+    const kept = before.every((row) => row.query === 'keep-me');
+    return { ok: same && kept, before, after };
+  });
+  check(
+    '[M3b] 聚焦来回：各容器的搜索条件与折叠状态都保持',
+    focusRoundTrip.ok === true,
+    JSON.stringify(focusRoundTrip),
+  );
+
   // ---- 逐路切看（M4）：点清单里另一路 ⇒ 页面默认跟到那一路（服务端只换指向，不碰串口）
   /* ⚠️ 清单每 2 s 重画一次（`replaceChildren`）：量之前先等它**真的有两行**，
      否则会撞在重画的空档上，看起来像“没有第二条可切的”。 */
