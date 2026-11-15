@@ -1434,9 +1434,10 @@ async function runDesktop(browser) {
     const clone = other.querySelector('[id^="lines-raw--"]');
     const scope = clone ? clone.closest('.log-grid') || clone.parentElement : null;
     if (!scope) return { ok: false, reason: '没有克隆出来的工作区' };
-    const buttons = Array.from(scope.querySelectorAll('button, a, input, select')).map(
-      (node) => String(node.id || node.className || node.tagName),
-    );
+    const buttons = Array.from(scope.querySelectorAll('button, a, input, select'))
+      /* 已经接上的域允许出现（现在只有「全屏」）；其余一律不许摆。 */
+      .filter((node) => !String(node.id || '').startsWith('full-'))
+      .map((node) => String(node.id || node.className || node.tagName));
     return { ok: buttons.length === 0, buttons: buttons.slice(0, 6) };
   });
   check(
@@ -1462,6 +1463,46 @@ async function runDesktop(browser) {
     '[M3b] 克隆里的三子窗默认与主工作区一致（阶段折叠 / 原始展开 / 解码折叠）',
     clonePanes.ok === true,
     JSON.stringify(clonePanes),
+  );
+
+  /* 已接的域：全屏。点克隆里那一份的「全屏」⇒ 只有这一窗在，再点回来三窗都在；
+     主工作区的全屏状态**不受影响**（两份工作区各看各的）。 */
+  const cloneFull = await page.evaluate(async () => {
+    const stages = Array.from(document.querySelectorAll('.device-stage'));
+    const other = stages.find((stage) => stage.dataset.focused !== '1');
+    const clone = other ? other.querySelector('.log-grid[data-stage="preview"]') : null;
+    if (!clone) return { ok: false, reason: '没有克隆出来的工作区' };
+    const button = clone.querySelector('[id^="full-raw"]');
+    if (!button) return { ok: false, reason: '克隆里没有全屏按钮' };
+    const mainBefore = (() => {
+      const grid = document.getElementById('logGrid');
+      return grid ? String(grid.dataset.fullscreen || '') : '';
+    })();
+    button.click();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const visible = Array.from(clone.querySelectorAll('.log-pane'))
+      .filter((pane) => getComputedStyle(pane).display !== 'none')
+      .map((pane) => String(pane.dataset.source || ''));
+    const label = String(button.textContent || '').trim();
+    button.click();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const back = Array.from(clone.querySelectorAll('.log-pane'))
+      .filter((pane) => getComputedStyle(pane).display !== 'none')
+      .map((pane) => String(pane.dataset.source || ''));
+    const mainAfter = (() => {
+      const grid = document.getElementById('logGrid');
+      return grid ? String(grid.dataset.fullscreen || '') : '';
+    })();
+    return {
+      ok: visible.length === 1 && visible[0] === 'raw' && label === '退出'
+        && back.length >= 2 && mainBefore === mainAfter,
+      visible, back, label, mainBefore, mainAfter,
+    };
+  });
+  check(
+    '[M3b] 克隆里的全屏只作用于它自己（主工作区全屏状态不受影响）',
+    cloneFull.ok === true,
+    JSON.stringify(cloneFull),
   );
 
   // ---- 逐路切看（M4）：点清单里另一路 ⇒ 页面默认跟到那一路（服务端只换指向，不碰串口）

@@ -54,9 +54,14 @@
          （实测：主工作区的「文本排除」输入框就此失灵）。 */
       for (const part of root.querySelectorAll(
         ".pane-menu, .pane-find, .pane-notice, .pending-pill, .result-layer, .pane-capture,"
-        + " .pane-tools, .fold-ico, .pane-foot",
+        + " .pane-tools, .pane-foot",
       )) {
         part.remove();
+      }
+      /* 已接的域：**全屏**（只作用于这一份工作区自己）。其余 `.fold-ico`（收起筛选行）
+         等未接的一律不克隆 —— 没接的控件不摆。 */
+      for (const button of Array.from(root.querySelectorAll(".fold-ico"))) {
+        if (!String(button.id || "").startsWith("full-")) button.remove();
       }
       root.dataset.stage = "preview";
       /* 需求 §4 的三子窗默认：阶段折叠 / 原始展开 / 解码折叠。折叠走的是既有的
@@ -108,8 +113,28 @@
         },
       });
       const entry = { key: name, root, store, dom, domFeature, pushed: {} };
+      wireFullScreen(root);
       mounted.set(name, entry);
       return entry;
+    }
+
+    /**
+     * 全屏域（已接）：只作用于**这一份**工作区（`root[data-fullscreen]` + CSS）。
+     * ⚠️ 没有全局快捷键、不碰主工作区的全屏状态：两份工作区各看各的。
+     */
+    function wireFullScreen(root) {
+      for (const button of Array.from(root.querySelectorAll('[id^="full-"]'))) {
+        const pane = button.closest(".log-pane");
+        const id = pane ? String(pane.dataset.source || "") : "";
+        if (!id) continue;
+        button.addEventListener("click", () => {
+          const leaving = root.dataset.fullscreen === id;
+          if (leaving) delete root.dataset.fullscreen;
+          else root.dataset.fullscreen = id;
+          button.setAttribute("aria-pressed", leaving ? "false" : "true");
+          button.textContent = leaving ? "全屏" : "退出";
+        });
+      }
     }
 
     /** 往某一窗推一批行（与主工作区同一条路径：`renderPending`）。 */
