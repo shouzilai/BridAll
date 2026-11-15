@@ -2068,6 +2068,9 @@ async function runDesktop(browser) {
       const raw = clone.querySelector('.log-pane[data-source="raw"]');
       const search = raw ? raw.querySelector('[id^="search-raw"]') : null;
       if (search) {
+        /* ⚠️ 先 focus 再赋值：与真实输入一致。不聚焦时，每 2 s 的指示器刷新会把
+           输入框回写成模型里的旧值（产品本身对“正在输入”有保护，测试也要模拟真输入）。 */
+        search.focus();
         search.value = 'keep-me';
         search.dispatchEvent(new Event('input', { bubbles: true }));
       }
@@ -2272,6 +2275,24 @@ async function runDesktop(browser) {
     '[M5-joint] 时间对照列出每一路（从最早那一路起算）',
     jointDetail.times >= 2 && /\+\d+s/.test(String(jointDetail.timeText)),
     JSON.stringify({ times: jointDetail.times, text: jointDetail.timeText }),
+  );
+  /* 离线同结构回看（需求 §7.4）：每一路都是一块与实时一致的**设备容器**，
+     不是一排无结构的文字行。 */
+  const jointStructure = await page.evaluate(() => {
+    const members = Array.from(document.querySelectorAll('#jointDetail .joint-members.device-stages > li'));
+    return {
+      count: members.length,
+      cards: members.filter((row) => row.classList.contains('device-stage')).length,
+      eachHasMore: members.every((row) => Boolean(row.querySelector('.joint-member-download'))),
+      /* 时间对照是**独立的一段**（`jointTimeAxis` 统一时基），不挂在每个成员里。 */
+      times: document.querySelectorAll('#jointDetail .joint-time').length,
+    };
+  });
+  check(
+    '[M5-joint] 离线回看与实时同一套设备容器结构（每路一块、各带下载，另有一段时间对照）',
+    jointStructure.count >= 2 && jointStructure.cards === jointStructure.count
+      && jointStructure.eachHasMore === true && jointStructure.times >= 2,
+    JSON.stringify(jointStructure),
   );
   await shot(page, 'desktop-06-joint-review.png');
   await page.click('.mode-btn[data-mode="live"]');

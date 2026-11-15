@@ -266,10 +266,12 @@ function renderJointDetail() {
   ].filter(Boolean).join(" · ");
   head.dataset.kind = kind;
   const list = document.createElement("ul");
-  list.className = "joint-members";
+  /* 与实时观察**同一套设备容器结构**（需求 §4/§7.4「离线同结构回看」）：
+     外面一层 `.device-stages`、每一路一块 `.device-stage`（共享同一份样式）。 */
+  list.className = "joint-members device-stages";
   for (const member of detail.members || []) {
     const item = document.createElement("li");
-    item.className = "joint-member";
+    item.className = "joint-member device-stage";
     item.dataset.instanceId = String(member.instance_id || "");
     /* 每一路只写这一路的**事实**：谁、哪个口、哪次会话、证据收没收口。
        ⚠️ “还在写”来自本进程（`live`）；“有收口”来自会话 manifest（`session_closed`）。 */

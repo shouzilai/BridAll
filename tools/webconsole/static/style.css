@@ -912,6 +912,11 @@ body.dock-resizing * { cursor: row-resize !important; }
   padding: 6px 8px;
 }
 /* 并排（需求 §4）：每台设备一个常驻容器，列数随可用宽度增减；聚焦只做标记不抢宽度。 */
+/* 离线联合回看与实时观察**同一套设备容器**（需求 §4 / §7.4）。
+   成员列表本身是个 `<ul>`：把列表默认样式去掉，只留 `.device-stages` 的排布。 */
+.joint-members.device-stages { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.joint-member.device-stage { list-style: none; }
+
 .device-stage[data-focused="1"] { border-color: var(--accent-line); box-shadow: inset 0 0 0 1px var(--accent-line); }
 .device-stage-head { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-bottom: 4px; }
 .device-stage-body { min-width: 0; }
