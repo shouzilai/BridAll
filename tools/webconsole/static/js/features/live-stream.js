@@ -212,10 +212,10 @@ function applyEvent(event, touched) {
         const view = viewFor(stageEventMode(event));
         const firstOfThisPane = !stageBag(view).seen;
         applyTestStep(event, view);
-        //  / 需求 §8.4：普通观察没有阶段时这一窗是竖排标签，**首条有效
-        // test_step 到达就把它展开**（受控测试正好是“平时没有阶段、跑起来才有”的用法：
-        // 受控测试的 PROGRESS 走的就是这条 test_step 事件）。之后仍可手动收起/展开。
-        if (firstOfThisPane) expandPane(storeFor(view), "stage");
+        /* 需求 §4（MULTIOBS-001，2026-11-15 冻结）：每设备三子窗 **阶段默认折叠**。
+         * 所以首条 `test_step` **不再自动展开**（旧口径 2026-10-12 的做法）：
+         * 那一窗里卡都在，标签上会显示条数；要看得自己点开，点开之后就不受默认值插手。 */
+        void firstOfThisPane;
         if (app.mode === stageEventMode(event)) renderStepCards();
       }
       break;

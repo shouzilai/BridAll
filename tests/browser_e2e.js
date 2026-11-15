@@ -476,6 +476,39 @@ async function runDesktop(browser) {
 
   await page.goto(url, { waitUntil: 'load' });
   check('页面标题是工作台', String(await page.title()).includes('工作台'), await page.title());
+
+  // ---- 三子窗默认（需求 §4）：阶段折叠 / 原始展开 / 解码折叠
+  // ⚠️ 必须在**页面上一次布局点击之前**量：双击窗格标题、全屏、收展标签都会把“用户动过
+  //    布局”记到窗格上（`layoutTouched`），之后再量就不是“默认”了（实测踩到 0/0/0）。
+  // ⚠️ 也必须在**宽屏**上下文里量：窄屏回去 2×2 / 单列，那一份布局不写折叠位。
+  const panesDefault = await page.evaluate(() => {
+    const read = (id) => {
+      const node = document.getElementById('pane-' + id);
+      return node ? String(node.dataset.collapsed || '0') : 'missing';
+    };
+    return { raw: read('raw'), stage: read('stage'), decoded: read('decoded') };
+  });
+  check(
+    '[M4-panes] 三子窗默认：原始展开、阶段折叠、解码折叠',
+    panesDefault.raw === '0' && panesDefault.stage === '1' && panesDefault.decoded === '1',
+    JSON.stringify(panesDefault),
+  );
+  // 折叠不等于不能用：点一下解码那一窗（收成标签）就能展开
+  await page.click('#pane-decoded');
+  let decodedOpen = false;
+  try {
+    await page.waitForFunction(
+      () => {
+        const node = document.getElementById('pane-decoded');
+        return Boolean(node) && String(node.dataset.collapsed || '0') === '0';
+      },
+      null, { timeout: 15000 },
+    );
+    decodedOpen = true;
+  } catch (error) {
+    decodedOpen = false;
+  }
+  check('[M4-panes] 折叠的解码窗点一下就展开（默认折叠不等于不可用）', decodedOpen, String(decodedOpen));
   const width = await page.evaluate(() => window.innerWidth);
   check('视口真的是 1280（不是被忽略的默认值）', width === 1280, String(width));
 

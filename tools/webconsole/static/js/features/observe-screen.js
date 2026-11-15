@@ -26,8 +26,8 @@
       seg, selectedSniffCard,
     } = models;
     const {
-      applyRowLayout, collapsePane, expandPane, receivingStore, renderObserve, resetSources,
-      showMessage, updateLogIndicators,
+      applyRowLayout, collapsePane, expandPane, paneTouched, receivingStore, renderObserve,
+      resetSources, showMessage, updateLogIndicators,
     } = hooks;
 
 /* ------------------------------------------------- 状态句的档位（用户口径 2026-10-10）
@@ -254,9 +254,14 @@ function currentRunFirmware() {
 
 function applyDecodeRailDefault(observe) {
   const ready = decodeReadyToShow(observe);
-  if (app.decodeRailFor === ready) return;
-  app.decodeRailFor = ready;
-  if (ready) expandPane(attachedLog, "decoded");
+  /* 需求 §4（MULTIOBS-001，2026-11-15 冻结）：**解码日志默认折叠** ——
+   * 有解码内容也不再自动拨开（旧口径是“能解码就展开”）。用户自己展开过（`layoutTouched`
+   * 记了它）就不再插手；他自己收回去也照旧不插手。 */
+  const touched = Boolean(paneTouched("decoded"));
+  const target = ready && touched;
+  if (app.decodeRailFor === target) return;
+  app.decodeRailFor = target;
+  if (target) expandPane(attachedLog, "decoded");
   else collapsePane(attachedLog, "decoded");
   // ⚠️ 补一下强制重画：`collapsePane` / `expandPane` 只写状态，若屏幕与状态的脱节
   //    已经存在（例如从 prefs 读回来、而初始化那一刻没画），这一下能把屏幕拉正。

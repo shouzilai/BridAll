@@ -925,6 +925,7 @@ const observeScreen = createObserveScreenFeature({
     /* 这三样住在布局形态域的 const 里 ⇒ 延迟取。 */
     applyRowLayout: (...args) => layoutForms.applyRowLayout(...args),
     collapsePane: (...args) => layoutForms.collapsePane(...args),
+    paneTouched: (...args) => layoutForms.paneTouched(...args),
     expandPane: (...args) => layoutForms.expandPane(...args),
     /* 受控测试面板域先装配、它在后面 ⇒ 延迟取。 */
     renderObserve: (observe) => renderObserve(observe),

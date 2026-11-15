@@ -14,6 +14,9 @@
 (function (global) {
   "use strict";
 
+  /* 需求 §4：每设备三子窗的默认是 阶段折叠 / 原始展开 / 解码折叠（用户动过就不插手）。 */
+  const DEFAULT_COLLAPSED = ["stage", "decoded"];
+
   function createLayoutFormsFeature(deps) {
     const { dom, state, models, hooks } = deps;
     const $ = dom;
@@ -325,10 +328,18 @@ function applyRowLayout(store) {
   const grid = $("logGrid");
   if (!grid) return;
   const rowMode = isRowLayout();
-  const view = paneView(app.layout, rowMode);
   const widths = normalizeWidths(app.layout.widths);
   app.layout.widths = widths;
   app.layout.collapsed = normalizeCollapsed(app.layout.collapsed);
+  /* 需求 §4（MULTIOBS-001，2026-11-15 冻结）：三子窗的**默认**是 阶段折叠 / 原始展开 / 解码折叠。
+   * ⚠️ 放在这里（真正写 DOM 的那一处）而不是各屏的“默认值钩子”里：那些钩子只在某一条渲染
+   *    路径上跑（实测：窗口切过模式/窄屏布局里就不落地），而这里**任何**一次布局都会经过。
+   * ⚠️ 只对**用户没亲手动过**的那一窗生效（`layoutTouched`）；动过就完全交给偏好。
+   * ⚠️ 必须在 `paneView()` 之前改：它拿着这一份折叠表算布局（晚一步就是“改了没生效”）。 */
+  for (const id of DEFAULT_COLLAPSED) {
+    if (!layoutTouched.has(id)) app.layout.collapsed[id] = true;
+  }
+  const view = paneView(app.layout, rowMode);
   for (const id of SOURCE_IDS) {
     const source = store.sources[id];
     if (!source || !source.pane) continue;
@@ -504,11 +515,10 @@ function paneCollapsed(id) {
 function applyStagePaneDefault(mode) {
   if (mode !== "live") return false;
   if (layoutTouched.has("stage")) return false;
-  const view = app.views.live;
-  const bag = stageBag(view);
-  if (bag.seen || bag.rows.size) return false;      // 已经有阶段：保持展开
   if (paneCollapsed("stage")) return false;         // 已经收起来了
-  collapsePane(storeFor(view), "stage");
+  /* 需求 §4（MULTIOBS-001，2026-11-15 冻结）：**阶段窗默认折叠**（不再按“有没有阶段”
+   * 决定是否展开 —— 旧口径是“没阶段才收、来了就拨开”）。有阶段时标签上带条数，点一下就能看。 */
+  collapsePane(storeFor(app.views.live), "stage");
   return true;
 }
 
@@ -627,6 +637,7 @@ function expandAllPanes(store) {
 
     return Object.freeze({
       applyLayout, applyRowLayout, applyStagePaneDefault, collapsePane, equalizePanes,
+      paneTouched: (id) => layoutTouched.has(String(id || "")),
       expandAllPanes, expandPane, paneCollapsed, setFocus, setSplit, syncGeometryVariables,
       viewportIsLaidOut, wireFloatingControls, wirePaneRails, wireSplitBar,
     });
