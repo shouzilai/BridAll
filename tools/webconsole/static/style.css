@@ -597,6 +597,9 @@ h1, h2 { margin: 0; font-weight: 600; }
 }
 .ident-chip {
   white-space: nowrap;
+  /* ⚠️ flex 子项默认不让缩，一句长身份会把整列（进而整页）撑出视口（窄屏实测溢出 85px）。
+     允许收缩不改任何字的含义：放得下时与以前一致，放不下时由下面的窄屏规则换行。 */
+  min-width: 0;
   font-size: 11px;
   line-height: 18px;
   padding: 0 7px;
@@ -850,13 +853,19 @@ body.dock-resizing * { cursor: row-resize !important; }
 .run-sub { font-size: 11px; color: var(--muted); }
 /* 多设备：两路以上同时观察时逐路一行（实例号在悬停里）。
    ⚠️ 一台设备时这一块 `hidden`（HTML 里就是），所以单设备的这一列高度与以前相同。 */
-.observe-instances { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 4px; }
-.observe-instance-row { display: inline-flex; align-items: center; gap: 2px; }
+.observe-instances { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 4px; min-width: 0; }
+.observe-instance-row { display: inline-flex; align-items: center; gap: 2px; min-width: 0; max-width: 100%; }
 .observe-instance {
   font-family: var(--mono);
   font-size: 11px;
   color: var(--muted);
   white-space: nowrap;
+  /* ⚠️ 这一列只有 ~30% 宽（窄屏更窄）：名字比列宽时必须**自己收住**，
+     否则整页横向溢出（实测窄屏两路并行时溢出 85px）。 */
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   /* 它是个按钮（点一下切看那一路），但看起来与上面那几行字一样：不加框、不加底色。 */
   background: none;
   border: 0;
@@ -868,6 +877,15 @@ body.dock-resizing * { cursor: row-resize !important; }
 .observe-instance:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
 .observe-instance[data-holding="1"] { color: var(--text, inherit); }
 .observe-instance[data-focused="1"] { color: var(--accent); font-weight: 600; }
+/* 窄屏（≤640px）：一行台账式排版，名字**折行**显示而不是省略号 ——
+   这时它下面没有别的行可看，截断就等于看不见（全文仍在悬停里）。 */
+@media (max-width: 640px) {
+  .observe-instances { display: block; }
+  .observe-instance-row { display: flex; align-items: baseline; }
+  .observe-instance { white-space: normal; overflow-wrap: anywhere; overflow: visible; text-overflow: clip; }
+  /* 身份/字典/解码那几枚结论 chip 同理：折行把话说完，而不是把页面撑宽、也不是截断成 “…”。 */
+  .ident-chip { white-space: normal; overflow-wrap: anywhere; }
+}
 /* 只断开这一路：一个 ✕，悬停里写清它只停哪一路（不连坐其它路）。 */
 .observe-instance-stop {
   font-family: var(--mono);

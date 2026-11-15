@@ -777,6 +777,77 @@ async function runNarrow(browser) {
   check('连上之后仍然没有横向溢出', overflowConnected <= 2, String(overflowConnected));
   await shot(page, 'narrow-03-connected.png');
 
+  // ---- 窄屏 + 两路并行：逐设备清单不能把这一列撑破（长设备名要能换行/折行）
+  const narrowSecond = await page.evaluate(async (env) => {
+    const state = await (await fetch('/api/state')).json();
+    const observe = state.observe || {};
+    const used = String((observe.device && observe.device.port) || observe.port || '').toUpperCase();
+    // 卡片从 `/api/state` 的 sniff 块读（那是服务端上一轮嗅探的结论），不依赖 DOM 已经画了几张。
+    const sniffed = (((state.sniff || {}).last) || {}).cards || [];
+    const cards = sniffed
+      .map((card) => ({ num: Number(card.scan_seq || card.num) || 0, port: String(card.port || '').trim() }))
+      .filter((card) => card.port && card.port.toUpperCase() !== used && card.num > 0);
+    if (cards.length === 0) return { ok: false, reason: '这次嗅探里没有第二个口', sniffed: sniffed.length };
+    const response = await fetch('/api/observe/connect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ device: { scan_seq: cards[0].num, port: cards[0].port } }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    return {
+      ok: response.ok,
+      status: response.status,
+      port: cards[0].port,
+      instanceId: String((payload.observe || {}).instance_id || ''),
+      reason: String(payload.error || ''),
+    };
+  }, { port: process.env.PW_E2E_PORT || '', declared: process.env.PW_E2E_DECLARED_PORT || '' });
+  let narrowList = { rows: 0, overflow: 0, wrapped: false };
+  if (narrowSecond.ok && narrowSecond.instanceId) {
+    try {
+      await page.waitForFunction(
+        () => {
+          const host = document.getElementById('observeInstances');
+          return host && !host.hidden && host.querySelectorAll('.observe-instance').length >= 2;
+        },
+        null, { timeout: 30000 },
+      );
+      narrowList = await page.evaluate(() => {
+        const host = document.getElementById('observeInstances');
+        const rows = Array.from(host.querySelectorAll('.observe-instance-row'));
+        const tops = new Set(rows.map((row) => Math.round(row.getBoundingClientRect().top)));
+        const box = host.getBoundingClientRect();
+        return {
+          rows: rows.length,
+          overflow: document.documentElement.scrollWidth - window.innerWidth,
+          wrapped: tops.size >= 2,
+          insideColumn: rows.every((row) => row.getBoundingClientRect().right <= box.right + 1),
+        };
+      });
+    } catch (error) {
+      narrowList = { rows: 0, overflow: 0, wrapped: false, insideColumn: false };
+    }
+    await shot(page, 'narrow-04-instances.png');
+  }
+  check(
+    '窄屏两路并行时逐设备清单仍不溢出（长名字在列内）',
+    Boolean(narrowSecond.instanceId)
+      && narrowList.rows >= 2
+      && narrowList.overflow <= 2
+      && narrowList.insideColumn === true,
+    JSON.stringify({ narrowSecond, narrowList }),
+  );
+  const narrowReleased = await page.evaluate(async (wanted) => {
+    if (!wanted) return true;
+    const response = await fetch('/api/observe/disconnect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ instance_id: wanted, reason: '窄屏 E2E：收掉第二路' }),
+    });
+    return response.ok;
+  }, narrowSecond.instanceId || '');
+  check('窄屏收掉第二路（把串口留给收尾）', narrowReleased === true, String(narrowReleased));
+
   check('窄屏下浏览器没有报错', problems.length === 0, problems.slice(0, 3).join(' | '));
   await context.close();
 }
