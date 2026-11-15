@@ -607,6 +607,10 @@ class ObserveSession:
         self._identity_stop: threading.Event | None = None
 
         self._opens = 0
+        #: 连接段（需求 §8 D1 v1）：每次打开串口一行，**失败也一行**（带原因）。
+        #: 重连沿用同一会话号，所以“连接段”是会话里的分段，而不是另一份会话。
+        self._segments: list[dict[str, Any]] = []
+        self._segment_how = ""
         self._connected_utc: str | None = None
         self._closed_utc: str | None = None
         self._rx_bytes = 0
@@ -1583,6 +1587,8 @@ class ObserveSession:
 
     # =============================================================== internals
     def _open(self, spec: Any, *, how: str) -> dict[str, Any]:
+        # 失败路径也要知道这次是“连接”还是“重连”（`_fail` 会把它写进连接段）。
+        self._segment_how = str(how)
         busy = self._active_run()
         if busy:
             return self._fail(
@@ -1715,6 +1721,18 @@ class ObserveSession:
             self._connected_utc = utc_now()
             self._closed_utc = None
             self._state = OBSERVE_CONNECTED
+            # 需求 §8 D1 v1：这一段的**参数与口**一并记下（重连沿用的是同一份设置）。
+            self._segments.append({
+                "at": self._connected_utc,
+                "how": str(how),
+                "port": str(getattr(spec, "port", "") or ""),
+                "baud": int(getattr(self, "baud", 0) or 0),
+                "ok": True,
+                "state": OBSERVE_CONNECTED,
+                "reason": "",
+                "session_id": str(session_id or ""),
+                "opens": int(self._opens),
+            })
             self._detail = (
                 f"已打开 {spec.port} @ {self.baud}；打开时未写 dtr/rts，设备没有被复位"
             )
@@ -1744,6 +1762,19 @@ class ObserveSession:
         ⚠️ 失败也要**收尾会话**：一个会话目录只在它真的被观察期间存在。
         否则“已经断开但目录里没有 closed_utc / totals”看起来像还在跑。
         """
+        # 需求 §8 D1 v1：失败也要留一段连接记录（时间、口、参数、原因）——
+        # 否则“重连失败”只能在屏幕上出现一秒，事后无法核对。
+        self._segments.append({
+            "at": utc_now(),
+            "how": str(getattr(self, "_segment_how", "") or "connect"),
+            "port": str(getattr(spec, "port", "") or ""),
+            "baud": int(getattr(self, "baud", 0) or 0),
+            "ok": False,
+            "state": str(state),
+            "reason": str(detail),
+            "session_id": str(self._session_id or ""),
+            "opens": int(self._opens),
+        })
         summary = self._close_store(f"连接失败：{detail}")
         with self._lock:
             self._target = spec
@@ -2443,6 +2474,9 @@ class ObserveSession:
             # 没跑过就是 null —— 页面不显示这一块，而不是显示一个空壳。
             "live_tests": self._live_tests_json_locked(),
             "opens": self._opens,
+            # 连接段（需求 §8 D1 v1）：最近几次打开串口的结果（含失败原因）。
+            # ⚠️ 只给**最近 8 段**：页面看得过来，旧段在 manifest 里。
+            "segments": [dict(row) for row in self._segments[-8:]],
             # 命令框要用到的“设备/项目配置”（需求 §8）：默认行结束符来自设备登记，
             # 不是平台写死的。平台也不提供任何命令建议或白名单。
             "commands": {

@@ -131,6 +131,9 @@
         <!-- 磁盘保护线（需求 §8 D2）：本次联合会话的证据占用 + 采集卷剩余空间。
              读不到剩余空间时如实写“读不到”，不写成充足。 -->
         <div class="disk-line" id="diskLine" hidden></div>
+        <!-- 连接段（需求 §8 D1 v1）：最近几次打开串口的结果，含被拒绝的那几次。
+             一段都没有时整行 `hidden`（首次打开的界面不变）。 -->
+        <div class="segment-line" id="segmentLine" hidden></div>
         <div class="actions">
           <!-- ⚠️ 用户口径（2026-10-12）：**这一项不再显示**（HTML 里就 `hidden`，JS 也只会按住它）。
                口由设备卡片定，观察哪一份固件由卡片推（设备登记 / 字典 / 解码能力都随它）；

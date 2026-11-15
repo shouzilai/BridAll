@@ -401,6 +401,53 @@ function renderDiskLine(observe) {
     "卷剩余低于 2 GiB 提醒；低于 1 GiB 停止全部实时观察采集并收尾（证据保留）",
     (disk && disk.stop_reason) || "",
   ].filter(Boolean).join("\n");
+  renderSegmentLine(observe);
+}
+
+/* 连接段（需求 §8 D1 v1）：这一路**最近几次打开串口**的结果，含被拒绝的那几次。
+ *
+ * ⚠️ 只报“几次成功 / 几次没连上 + 最后一次为什么”，逐条的细节进悬停：
+ * 屏幕上多铺几行会把真正要看的状态挤走，而“为什么没连上”恰恰在悬停里最好查。
+ * 一段都没有（还没连过）时整行隐藏 —— 单设备首次打开的界面与以前逐像素相同。
+ */
+function segmentSay(rows) {
+  const list = Array.isArray(rows) ? rows.filter((row) => row && typeof row === "object") : [];
+  if (!list.length) return "";
+  const ok = list.filter((row) => row.ok === true).length;
+  const bad = list.length - ok;
+  const last = list[list.length - 1];
+  if (last.ok === true) {
+    const how = String(last.how || "") === "reconnect" ? "重连" : "连接";
+    return `连接段：最近 ${list.length} 次 · 成功 ${ok} 次${bad ? `、没连上 ${bad} 次` : ""} · 最近一次${how}成功`;
+  }
+  return `连接段：最近 ${list.length} 次 · 成功 ${ok} 次、没连上 ${bad} 次 · 最近一次没连上`;
+}
+
+function renderSegmentLine(observe) {
+  const host = $("segmentLine");
+  if (!host) return;
+  const rows = observe && observe.segments;
+  if (Array.isArray(rows)) app.segments = rows;
+  const list = Array.isArray(rows) ? rows : (Array.isArray(app.segments) ? app.segments : []);
+  const text = segmentSay(list);
+  if (!text) {
+    host.hidden = true;
+    host.textContent = "";
+    host.removeAttribute("data-last");
+    host.removeAttribute("title");
+    return;
+  }
+  host.hidden = false;
+  host.textContent = text;
+  const last = list[list.length - 1] || {};
+  if (last.ok === true) host.dataset.last = "ok";
+  else host.dataset.last = "failed";
+  host.title = list.slice(-6).reverse().map((row) => {
+    const when = String(row.at || "");
+    const port = String(row.port || "") || "（未打开）";
+    if (row.ok === true) return `${when} ${port} ${row.baud || ""} 打开成功`;
+    return `${when} ${port} 没连上：${String(row.reason || "")}`;
+  }).join("\n");
 }
 
 /* 逐设备清单（MULTIOBS-001 / M4）：**看得见 + 能切看**，但不做连接控制。
@@ -711,7 +758,7 @@ function setSayLevel(id) {
       loadSayLevel, sayLevel, sayLevelRow, observeStatSay, observeStatCompact, renderIdentDetail,
       screenDecodeCapability, assemblyForFirmware, currentRunFirmware, applyDecodeRailDefault,
       renderDecodeWhy, evidenceSession, startLiveWindows, renderObserveTargets, notifyObserve,
-      renderInstanceList, renderDeviceStages, renderDiskLine, diskSay,
+      renderInstanceList, renderDeviceStages, renderDiskLine, diskSay, renderSegmentLine, segmentSay,
       markObserveSession, clearObserveSession, seedSayLevel, setSayLevel,
     });
   }

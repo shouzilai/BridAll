@@ -928,6 +928,16 @@ body.dock-resizing * { cursor: row-resize !important; }
 .disk-line[data-level="warn"] { color: var(--warn); }
 .disk-line[data-level="stop"] { color: var(--fail); }
 .disk-line[data-level="unknown"] { color: var(--warn); }
+/* 连接段（需求 §8 D1 v1）：最近几次打开串口的结果。成功/没连上按语义上色，
+   逐条细节在 `title` 里（屏幕只占一行，不挤走状态行）。 */
+.segment-line {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.segment-line[data-last="failed"] { color: var(--fail); }
 /* 自动验证那一屏的**主状态行**（“结果 PASS · 断言 … · 耗时 …”）：结果本身按语义上色 ——
    成功就是**那个绿**（与阶段卡、断言卡同一个 `--ok`），失败红、取消/未完成用 warn。
    ⚠️ 只上色，一个字都没改（`#runSub` 的正文与悬停事实保持原样）。 */

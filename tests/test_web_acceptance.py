@@ -296,6 +296,16 @@ def check_live_without_bench() -> None:
         check("通用串口能重连",
               status == 202 and str((payload.get("observe") or {}).get("state")) == "connected",
               str((payload.get("observe") or {}).get("state")))
+        # 需求 §8 D1 v1：重连是**新的一段**，段里标明是重连（断开重连会新开会话，
+        # 所以这里只核 `how` 与成功/失败，不要求会话号不变）。
+        again = (payload.get("observe") or {}).get("segments") or []
+        check(
+            "连接段：重连记成新的一段（how=reconnect）",
+            len(again) >= 2
+            and again[-1].get("ok") is True
+            and again[-1].get("how") == "reconnect",
+            json.dumps(again[-1:], ensure_ascii=False)[:200],
+        )
     finally:
         running.close()
 
@@ -491,6 +501,16 @@ def check_multi_device_instances() -> None:
         status, first = running.call("POST", "/api/observe/connect", {"device": ref(generics[0])})
         first_id = str((first.get("observe") or {}).get("instance_id") or "")
         check("第一路连接 = 202 且拿到实例号", status == 202 and bool(first_id), f"{status} {first_id}")
+        first_segments = list(observe().get("segments") or [])
+        check(
+            "连接段：连上之后留了一段（时间/口/参数/成功）",
+            bool(first_segments)
+            and first_segments[-1].get("ok") is True
+            and first_segments[-1].get("how") == "connect"
+            and first_segments[-1].get("port") == generics[0]
+            and int(first_segments[-1].get("baud") or 0) > 0,
+            json.dumps(first_segments[-1:], ensure_ascii=False)[:200],
+        )
 
         status, second = running.call("POST", "/api/observe/connect", {"device": ref(generics[1])})
         second_observe = second.get("observe") or {}
@@ -607,6 +627,14 @@ def check_multi_device_instances() -> None:
               str(center.holding_instance_ids()))
         status, payload = running.call("POST", "/api/observe/connect", {"device": ref(PORT_ANSWERS)})
         check("第七路被拒（六路上限，服务端强制）", status == 409, str(status))
+        failed = list(observe().get("rejects") or [])[-1:]
+        check(
+            "连接段：被拒的那一次也留了一段，并带着原因",
+            bool(failed)
+            and failed[-1].get("ok") is False
+            and "上限" in str(failed[-1].get("reason") or ""),
+            json.dumps(failed, ensure_ascii=False)[:200],
+        )
         check(
             "超限拒绝没有挤掉已在跑的那几路",
             len(list(center.holding_instance_ids())) == 6,
@@ -1264,6 +1292,12 @@ def check_disk_guard_lines() -> None:
               "observe && observe.disk" in screen_text and "renderDiskLine(observe);" in panel_text, "")
         check("读不到剩余空间时页面写“读不到”（不写充足）",
               'disk.free_bytes === null' in screen_text and '读不到' in screen_text, "")
+        # 连接段（需求 §8 D1 v1）：页面上只占一行，逐条细节在悬停里；一段都没有时隐藏。
+        check("状态区里有连接段行且默认隐藏", 'id="segmentLine" hidden' in html_text, "")
+        check("连接段读的是 observe.segments，并逐条写进悬停",
+              "observe && observe.segments" in screen_text
+              and "没连上：" in screen_text
+              and "renderSegmentLine(observe);" in screen_text, "")
     finally:
         running.close()
 

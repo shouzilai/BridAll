@@ -139,10 +139,35 @@ class ObserveCenter:
         self._disk = disk_guard.DiskGuard(self.sessions_dir, probe=disk_probe)
         #: 上一次的“停止全部采集”原因（页面要看得见为什么停了）。
         self._disk_stop_reason = ""
+        #: 被拒绝的连接尝试（六路上限 / 端口被占 / 磁盘保护线）—— 需求 §8 D1 v1。
+        self._rejects: list[dict[str, Any]] = []
         # 连接时身份**没有**唯一匹配 ⇒ 这一条会话按「原始串口模式」工作（用户口径 2026-10-13）。
         # 它只影响**页面怎么说**（“身份未识别，已进入原始串口模式” + 解码/受控用例说“不适用”）：
         # 串口本身照常收字节（raw.bin / io_events.jsonl 都落盘），会话连上之后照样去问身份。
         self._transparent = False
+
+    # ----------------------------------------------------- 连接段（D1 v1）
+    def _reject(self, device_key: str, host: str, port: str, reason: str) -> None:
+        """把一次**没走到打开串口**的拒绝也记成连接段（需求 §8 D1 v1）。
+
+        六路上限 / 端口被占 / 磁盘保护线这三类拒绝，都不经过会话的 `_open`，
+        而“事后想知道那次为什么没连上”恰恰最需要它们 —— 只留在页面上一秒是不够的。
+        """
+        self._rejects.append({
+            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "how": "connect",
+            "device": str(device_key or ""),
+            "target": str(host or ""),
+            "port": str(port or ""),
+            "ok": False,
+            "reason": str(reason or ""),
+        })
+        del self._rejects[:-8]
+
+    def rejects(self) -> list[dict[str, Any]]:
+        """最近几次**被拒绝的连接尝试**（最新的在后）。"""
+        with self._lock:
+            return [dict(row) for row in self._rejects]
 
     # ------------------------------------------------------------- 只读属性
     @property
@@ -452,22 +477,23 @@ class ObserveCenter:
         if port:
             taken = self._port_taken(port)
             if taken:
+                self._reject(key, host, port, taken)
                 raise ObserveError(taken, status=409)
         # ③ 六路上限：超限明确拒绝，不隐式挤掉已在跑的那几路。
         with self._lock:
             holding = self._holding_ids_locked()
             if len(holding) >= MAX_INSTANCES:
-                raise ObserveError(
+                detail = (
                     f"已经同时连着 {len(holding)} 路（上限 {MAX_INSTANCES}）："
-                    f"先断开其中一路再连新的（当前：{'、'.join(holding)}）",
-                    status=409,
+                    f"先断开其中一路再连新的（当前：{'、'.join(holding)}）"
                 )
+                self._reject(key, host, port, detail)
+                raise ObserveError(detail, status=409)
         # ④ 磁盘保护线（需求 §8 D2）：低于 1 GiB 不再开始新的采集，理由写清楚。
         if self.disk_state().get("level") == disk_guard.LEVEL_STOP:
-            raise ObserveError(
-                "卷剩余空间低于 1 GiB：先腾出空间再连（已有证据一个字都不会动）",
-                status=409,
-            )
+            detail = "卷剩余空间低于 1 GiB：先腾出空间再连（已有证据一个字都不会动）"
+            self._reject(key, host, port, detail)
+            raise ObserveError(detail, status=409)
         instance_id = self._new_instance(host, transparent=transparent)
         try:
             self._instances[instance_id].connect(key, serial=serial)
@@ -732,6 +758,8 @@ class ObserveCenter:
         base["targets"] = self.targets()
         base["instances"] = self.instance_rows()
         base["disk"] = self.disk_state()
+        # 连接段（需求 §8 D1 v1）：被拒绝的尝试也在里面，带原因。
+        base["rejects"] = self.rejects()
         return base
 
     # ------------------------------------------------------- 实例的内部助手
