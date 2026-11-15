@@ -272,6 +272,25 @@ async function runReaderControls(page) {
   );
   await page.fill('#search-raw', '');
 
+  // ---- 下载链接：指向**本次会话的证据文件**（下载始终是完整文件，不受窗口过滤影响）
+  const downloadHref = await page.evaluate(() => {
+    const link = document.getElementById('download-raw');
+    if (!link) return { ok: false, reason: '没有下载链接' };
+    const href = String(link.getAttribute('href') || '');
+    return {
+      ok: href.includes('/evidence/raw.bin')
+        && href.includes('download=1')
+        && link.hasAttribute('download'),
+      href: href.slice(0, 120),
+      download: link.hasAttribute('download'),
+    };
+  });
+  check(
+    '[ctrl] 下载链接指向本次会话的 raw.bin（完整文件，不走窗口过滤）',
+    downloadHref.ok === true,
+    JSON.stringify(downloadHref),
+  );
+
   // ---- 排除：先填条件（等计数出来确认条件已生效），再点“排除”启用 ⇒ **可见行**真的变少
   // 排除是“隐显示”：行还在 DOM 里，只是看不见 —— 所以判据数**看得见的行**，不是子节点数。
   const visibleRows = () => page.evaluate(
