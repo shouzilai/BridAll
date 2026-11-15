@@ -14,6 +14,7 @@
 | 已连接的口不被嗅探抢占 | 连接状态下再嗅探：那个口**没有重开、没有写字节** |
 | 只读目标不许跑自动验证 | `/api/run` 被拒，理由点名“策略不允许” |
 | 多设备并行（每路一份会话实例） | 同一条链上两路同时连、指名发送只到那一路、六路上限与断开不连坐 |
+| 联合清单与停服收尾 | 事件带实例号、成员变化可回放、没有收口记录=中断、停服逐路写 `closed_utc` |
 
 ⚠️ 传输是**注入的假串口**（`FakePort` 系）：这台机器上没有硬件、也没有 pyserial，
 所以"能连上"这件事必须靠一个可控的内存串口来证明 —— 而**页面与 API 那条路一个字没改**。
@@ -45,6 +46,7 @@ import bench_setup  # noqa: E402
 import bench_target  # noqa: E402
 import device_registry  # noqa: E402
 import fake_target  # noqa: E402
+import joint_session  # noqa: E402
 import server as console_server  # noqa: E402
 import sniff_service  # noqa: E402
 import stm32_target  # noqa: E402
@@ -436,7 +438,7 @@ def check_multi_device_instances() -> None:
     - 六路是服务端强制的上限，超限拒绝且不挤掉已在跑的那几路；
     - 断开一路不连坐；每一路握着的口都进自动验证的闸门。
     """
-    print("\n[4] 多设备并行：实例、六路上限、端口互斥与显式寻址")
+    print("\n[3.1] 多设备并行：实例、六路上限、端口互斥与显式寻址")
     work = Path(tempfile.mkdtemp())
     bench_file = work / "bench.local.json"
     bench_file.write_text(
@@ -635,6 +637,279 @@ def check_multi_device_instances() -> None:
         check("未知实例号 = 400", status == 400, f"{status} {payload}")
     finally:
         running.close()
+
+
+def check_joint_sessions_and_graceful_stop() -> None:
+    """MULTIOBS-001 / M2：事件带实例号、联合清单（含中断）、停服收尾全部会话。
+
+    对应任务 M2 的完成定义：
+    - 每一帧实时事件都说得清“属于哪一路”（实例号 + 会话号）；
+    - 两路以上同时观察时有一份联合清单，成员中途变化、断开与收口都有记录；
+    - **没有收口记录就是中断**（进程异常退出时只剩这条可依据）；
+    - 正常停服把**每一路**都收口（`closed_utc` / `totals` 写进各自的 manifest）；
+    - 旧证据目录（没有联合清单）读出来是空表，不报错、不改写。
+    """
+    print("\n[3.2] 联合清单与停服收尾：实例号、成员与中断、逐路收口")
+    work = Path(tempfile.mkdtemp())
+    bench_file = work / "bench.local.json"
+    bench_file.write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "tools": {},
+                "projects": {},
+                "devices": {"stm32a": {"port": PORT_ANSWERS}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    bench_setup.install_from(cli_path=str(bench_file))
+    generics = tuple(f"socket://127.0.0.1:877{index}" for index in range(3))
+    answers = {port: IDENTITY_LINE for port in (*generics, PORT_ANSWERS)}
+    bus = console_server.EventBus()
+    fake = FakeTransport(answers, enumerated=generics)
+    assembled = console_server.build_live_assembly(
+        work / "runs",
+        bus=bus,
+        sessions_dir=work / "ses",
+        imports_dir=work / "imp",
+        transport=fake.as_transport(),
+        sniff_dir=work / "sniff",
+    )
+    running = Running(assembled)
+    cards: dict[str, dict] = {}
+
+    def ref(port: str) -> dict:
+        return {"scan_seq": (cards.get(port) or {}).get("scan_seq"), "port": port}
+
+    def joints() -> list[dict]:
+        return list(running.call("GET", "/api/observe/joints")[1].get("joints") or [])
+
+    try:
+        status, payload = running.call("POST", "/api/sniff", {})
+        cards = {
+            str(card.get("port")): card
+            for card in ((payload.get("sniff") or {}).get("cards") or [])
+        }
+        check("嗅探 = 202 且候选口齐全", status == 202 and len(cards) == 4, str(sorted(cards)))
+
+        # ---- 只有一路：不算联合观察
+        status, first = running.call("POST", "/api/observe/connect", {"device": ref(generics[0])})
+        first_id = str((first.get("observe") or {}).get("instance_id") or "")
+        check("第一路连接 = 202", status == 202, str(status))
+        check("只有一路时没有联合清单", joints() == [], json.dumps(joints(), ensure_ascii=False)[:200])
+
+        # ---- 第二路：开一份联合清单
+        status, second = running.call("POST", "/api/observe/connect", {"device": ref(generics[1])})
+        second_id = str((second.get("observe") or {}).get("instance_id") or "")
+        rows = joints()
+        members = list((rows[0].get("members") if rows else []) or [])
+        check(
+            "两路时开了一份联合清单（进行中）",
+            len(rows) == 1 and rows[0].get("state") == "open",
+            json.dumps(rows, ensure_ascii=False)[:200],
+        )
+        check(
+            "清单里有两路，各有自己的会话号",
+            len(members) == 2 and len({m.get("session_id") for m in members}) == 2,
+            json.dumps(members, ensure_ascii=False)[:240],
+        )
+        check(
+            "清单记下了每路的口与固件",
+            {m.get("port") for m in members} == {generics[0], generics[1]}
+            and all(m.get("firmware_id") for m in members),
+            json.dumps(members, ensure_ascii=False)[:240],
+        )
+
+        # ---- 实时事件带实例号
+        running.call(
+            "POST",
+            "/api/observe/send",
+            {"mode": "text", "text": "probe", "line_ending": "crlf", "instance_id": second_id},
+        )
+        tool_events = [event for event in bus.since(0) if str(event.get("kind")) == "tool"]
+        check(
+            "实时事件带实例号与会话号",
+            any(str(event.get("instance_id")) == second_id for event in tool_events)
+            and bool(tool_events)
+            and all(event.get("session_id") for event in tool_events),
+            str([(e.get("kind"), e.get("instance_id")) for e in tool_events][-3:]),
+        )
+
+        # ---- 断开一路：成员收口；降到一路时联合收口
+        running.call(
+            "POST", "/api/observe/disconnect", {"instance_id": second_id, "reason": "收工"}
+        )
+        rows = joints()
+        joint = rows[0] if rows else {}
+        left = next(
+            (m for m in (joint.get("members") or []) if m.get("instance_id") == second_id), {}
+        )
+        check(
+            "离开的那一路在清单里有收口时刻与原因",
+            bool(left.get("closed_utc")) and left.get("reason") == "收工",
+            json.dumps(left, ensure_ascii=False)[:200],
+        )
+        check(
+            "降到一路时联合清单收口（interrupted=False）",
+            joint.get("state") == "closed" and joint.get("interrupted") is False,
+            json.dumps({k: joint.get(k) for k in ("state", "interrupted")}, ensure_ascii=False),
+        )
+
+        # ---- 再开一路：新的一份，不复用旧的
+        first_joint = joint.get("joint_id")
+        status, third = running.call("POST", "/api/observe/connect", {"device": ref(generics[2])})
+        third_id = str((third.get("observe") or {}).get("instance_id") or "")
+        rows = joints()
+        check(
+            "再开到两路时新开一份联合清单",
+            len(rows) == 2 and all(row.get("joint_id") != first_joint for row in rows[1:]),
+            json.dumps([row.get("joint_id") for row in rows], ensure_ascii=False),
+        )
+
+        # ---- 一路刷屏不影响另一路；字节各归各的证据文件
+        def instance_rows() -> dict[str, dict]:
+            payload = running.call("GET", "/api/state")[1].get("observe") or {}
+            return {str(row.get("instance_id")): row for row in payload.get("instances") or []}
+
+        def raw_path(instance_id: str) -> Path:
+            session_id = str((instance_rows().get(instance_id) or {}).get("session_id") or "")
+            return work / "ses" / session_id / "raw.bin"
+
+        path_a = raw_path(first_id)
+        path_b = raw_path(third_id)
+        check(
+            "两路各有自己的 raw.bin",
+            path_a.is_file() and path_b.is_file() and path_a != path_b,
+            f"{path_a} / {path_b}",
+        )
+        size_a_before = path_a.stat().st_size if path_a.is_file() else -1
+        size_b_before = path_b.stat().st_size if path_b.is_file() else -1
+
+        flood = b"".join(b"flood %04d\r\n" % index for index in range(200))
+        handle_a = fake.handles.get(generics[0])
+        check("拿到了第一路的假串口", handle_a is not None, str(sorted(fake.handles)))
+        if handle_a is not None:
+            handle_a.feed(flood)
+        landed = wait_for(
+            lambda: path_a.is_file() and path_a.stat().st_size >= size_a_before + len(flood),
+            seconds=10.0,
+        )
+        size_a_after = path_a.stat().st_size if path_a.is_file() else -1
+        size_b_after = path_b.stat().st_size if path_b.is_file() else -1
+        check(
+            "往一路灌的字节只落在它自己的证据里",
+            landed and size_b_after == size_b_before,
+            f"a {size_a_before}→{size_a_after} / b {size_b_before}→{size_b_after}",
+        )
+
+        # ---- 断开另一路，这一路照旧继续收
+        running.call(
+            "POST", "/api/observe/disconnect", {"instance_id": third_id, "reason": "收工 · 另一路"}
+        )
+        if handle_a is not None:
+            handle_a.feed(b"still-alive\r\n")
+        still = wait_for(
+            lambda: path_a.is_file() and path_a.stat().st_size >= size_a_after + len(b"still-alive\r\n"),
+            seconds=10.0,
+        )
+        rows_after = instance_rows()
+        check(
+            "断开另一路后这一路仍在收（计数与文件都在涨）",
+            still
+            and bool(rows_after.get(first_id, {}).get("holding"))
+            and not bool(rows_after.get(third_id, {}).get("holding")),
+            json.dumps(
+                {k: rows_after.get(k, {}).get("holding") for k in (first_id, third_id)},
+                ensure_ascii=False,
+            ),
+        )
+    finally:
+        running.close()
+
+    # ---- 中断与旧证据（纯函数，不碰服务）
+    ledger_dir = Path(tempfile.mkdtemp())
+    joint_session.JointLedger(ledger_dir).opened(
+        "20260101-000000-joint",
+        {
+            "instance_id": "inst-1",
+            "session_id": "20260101-000000-live-a",
+            "device_key": "a",
+            "port": "PORT-X",
+            "firmware_id": "demo/default",
+        },
+    )
+    rows = joint_session.read_joints(ledger_dir)
+    check(
+        "没有收口记录的联合清单被如实标成中断",
+        len(rows) == 1 and rows[0]["interrupted"] is True and rows[0]["state"] == "open",
+        json.dumps(rows, ensure_ascii=False)[:200],
+    )
+    check(
+        "没有联合清单的旧证据目录读出来是空表",
+        joint_session.read_joints(Path(tempfile.mkdtemp())) == [],
+        "",
+    )
+
+    # ---- 停服：逐路收口（另起一份装配，停掉它不影响上面的用例）
+    stop_work = Path(tempfile.mkdtemp())
+    stop_bench = stop_work / "bench.local.json"
+    stop_bench.write_text(
+        json.dumps({"schema": 1, "tools": {}, "projects": {}, "devices": {}}),
+        encoding="utf-8",
+    )
+    bench_setup.install_from(cli_path=str(stop_bench))
+    stop_fake = FakeTransport({port: IDENTITY_LINE for port in generics}, enumerated=generics)
+    stop_assembled = console_server.build_live_assembly(
+        stop_work / "runs",
+        sessions_dir=stop_work / "ses",
+        imports_dir=stop_work / "imp",
+        transport=stop_fake.as_transport(),
+        sniff_dir=stop_work / "sniff",
+    )
+    stopping = Running(stop_assembled)
+    try:
+        status, payload = stopping.call("POST", "/api/sniff", {})
+        stop_cards = {
+            str(card.get("port")): card
+            for card in ((payload.get("sniff") or {}).get("cards") or [])
+        }
+        for index, port in enumerate(generics[:2]):
+            status, _payload = stopping.call(
+                "POST",
+                "/api/observe/connect",
+                {"device": {"scan_seq": (stop_cards.get(port) or {}).get("scan_seq"), "port": port}},
+            )
+            check(f"停服前连第 {index + 1} 路 = 202", status == 202, str(status))
+        status, payload = stopping.call("POST", "/api/stop", {"reason": "测试停服"})
+        sealed = list(payload.get("sealed") or [])
+        check(
+            "停服 = 202 且列出收尾的两路",
+            status == 202 and len(sealed) == 2,
+            f"{status} {json.dumps(payload, ensure_ascii=False)[:200]}",
+        )
+        manifests = []
+        for row in sealed:
+            path = stop_work / "ses" / str(row.get("session_id")) / "manifest.json"
+            manifests.append(json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {})
+        check(
+            "两路的 manifest 都写了 closed_utc 与 totals",
+            len(manifests) == 2 and all(m.get("closed_utc") and m.get("totals") for m in manifests),
+            json.dumps(
+                [{k: m.get(k) for k in ("closed_utc", "end_reason")} for m in manifests],
+                ensure_ascii=False,
+            )[:240],
+        )
+        joint_rows = joint_session.read_joints(stop_work / "ses")
+        check(
+            "停服后联合清单已收口",
+            len(joint_rows) == 1
+            and joint_rows[0]["state"] == "closed"
+            and joint_rows[0]["interrupted"] is False,
+            json.dumps(joint_rows, ensure_ascii=False)[:200],
+        )
+    finally:
+        stopping.close()
 
 
 def check_serial_settings() -> None:
@@ -2511,6 +2786,7 @@ def main() -> int:
     check_live_without_bench()
     check_live_lifecycle()
     check_multi_device_instances()
+    check_joint_sessions_and_graceful_stop()
     check_serial_settings()
     check_sniff_transport_and_failure_modes()
     check_sniff_progress_and_the_concurrency_gate()

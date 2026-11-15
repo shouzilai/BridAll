@@ -544,6 +544,12 @@ class ObserveSession:
             session_id = getattr(self, "_session_id", None)
             if session_id:
                 fields.setdefault("session_id", session_id)
+            # 多设备（MULTIOBS-001 / M2）：每一帧还带**实例号**。同一份固件的两台设备
+            # 各有一条会话（会话号也不同），但页面/日志要认“这是哪一路”最直接的是实例号；
+            # 没挂实例（单设备旧路径、宿主单测）就不带这个键，而不是带一个 null 充数。
+            instance_id = getattr(self, "_instance_id", None)
+            if instance_id:
+                fields.setdefault("instance_id", instance_id)
             return upstream(kind, **fields)
 
         self._emit = emit_with_session
@@ -585,6 +591,10 @@ class ObserveSession:
 
         self._lock = threading.RLock()
         self._op_lock = threading.RLock()
+
+        #: 这一份会话属于哪一路实例（`inst-1` …）。由观察中心在造实例时挂上；
+        #: 单设备旧路径不挂 —— 事件里也就不带这个键（旧消费者不受影响）。
+        self._instance_id: str | None = None
 
         self._state = OBSERVE_IDLE
         self._detail = "尚未连接任何设备；打开页面不会占用串口"
@@ -671,6 +681,10 @@ class ObserveSession:
         不建第二份实现）。装配依赖相同，连状态互不相干。
         """
         return ObserveSession(**self._clone_kwargs)
+
+    def attach_instance(self, instance_id: str) -> None:
+        """把这一份会话挂到某一路实例上（之后的实时事件都会带上这个实例号）。"""
+        self._instance_id = str(instance_id or "") or None
 
     # ============================================================= public API
     def snapshot(self) -> dict[str, Any]:

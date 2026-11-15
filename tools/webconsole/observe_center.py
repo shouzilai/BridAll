@@ -41,8 +41,10 @@ from typing import Any, Iterable, Mapping
 
 try:  # 包内 import（`python -m webconsole.server`）
     from .observe import ObserveError, ObserveSession
+    from . import joint_session
 except ImportError:  # 直接跑脚本/测试时的回退
     from observe import ObserveError, ObserveSession  # type: ignore[no-redef]
+    import joint_session  # type: ignore[no-redef]
 
 #: 观察目标一行的 JSON 形状版本（页面与 E2E 都读它）。
 SCHEMA = 1
@@ -120,6 +122,12 @@ class ObserveCenter:
         self._instance_seq = 0
         #: 不带实例号的调用默认作用在哪一路（最近一次连接/重连成功的那一路）。
         self._default_instance = ""
+        # ---- 联合清单（MULTIOBS-001 / M2）------------------------------------
+        #: 两路以上同时观察时开一份联合清单（只追加的 `joints.jsonl`）。
+        self._joints = joint_session.JointLedger(self.sessions_dir)
+        self._joint_id = ""
+        self._joint_seq = 0
+        self._joint_members: list[str] = []
         # 连接时身份**没有**唯一匹配 ⇒ 这一条会话按「原始串口模式」工作（用户口径 2026-10-13）。
         # 它只影响**页面怎么说**（“身份未识别，已进入原始串口模式” + 解码/受控用例说“不适用”）：
         # 串口本身照常收字节（raw.bin / io_events.jsonl 都落盘），会话连上之后照样去问身份。
@@ -391,6 +399,8 @@ class ObserveCenter:
             self._instance_device[instance_id] = key
             # 兼容读法：没有实例时 `transparent` 属性读的是这一份。
             self._transparent = bool(transparent)
+            # 第二路出现时开一份联合清单（第一路不算联合 —— 那是单设备观察）。
+            self._note_joint_joined(instance_id)
         return dict(self.snapshot())
 
     def _host_for_device(self, device_key: str) -> str:
@@ -420,9 +430,37 @@ class ObserveCenter:
         self, *, reason: str = "用户断开", instance_id: str | None = None
     ) -> dict[str, Any]:
         """断开**指定那一路**（不给就在只有一路连接时作用于它；多路同时连着时如实拒绝）。"""
-        _instance, session = self.resolve(instance_id)
+        resolved, session = self.resolve(instance_id)
+        # 成员行要在断开**之前**取：断开之后会话快照里就没有设备与会话号了。
+        row = self._member_row(resolved) if resolved else {}
         session.disconnect(reason=reason)
+        if resolved:
+            with self._lock:
+                self._note_joint_left(resolved, row, reason=reason)
         return self.snapshot()
+
+    def disconnect_all(self, *, reason: str = "停服") -> list[dict[str, Any]]:
+        """把**每一路**都优雅收尾（写 `closed_utc` / `totals`），返回收尾的那几路。
+
+        停服、退出前用它：多路并行时“拦腰砍断”比单路更容易发生，而证据一旦没有
+        `closed_utc` 就只能是“中断”而不是“已收口”（需求 §2）。
+        单路失败不影响其余几路（逐路 try）。
+        """
+        with self._lock:
+            targets = [(iid, self._member_row(iid)) for iid in self._holding_ids_locked()]
+        sealed: list[dict[str, Any]] = []
+        for instance_id, row in targets:
+            session = self._instances.get(instance_id)
+            if session is None:
+                continue
+            try:
+                session.disconnect(reason=reason)
+            except ObserveError:  # 已经在断开/已断开：如实跳过，不动其它路
+                continue
+            with self._lock:
+                self._note_joint_left(instance_id, row, reason=reason)
+            sealed.append({**row, "reason": reason})
+        return sealed
 
     def reconnect(
         self,
@@ -667,6 +705,8 @@ class ObserveCenter:
             self._instance_seq += 1
             instance_id = f"{INSTANCE_PREFIX}{self._instance_seq}"
             self._instances[instance_id] = self._sessions[firmware_id].clone()
+            # 事件带实例号（M2）：同一份固件的两台设备靠它分清楚“哪一路”。
+            self._instances[instance_id].attach_instance(instance_id)
             self._instance_firmware[instance_id] = firmware_id
             self._instance_transparent[instance_id] = bool(transparent)
             self._instance_device[instance_id] = ""
@@ -683,6 +723,78 @@ class ObserveCenter:
     def _forget_instance(self, instance_id: str) -> None:
         with self._lock:
             self._forget_instance_locked(instance_id)
+
+    # ------------------------------------------------- 联合清单（M2）
+    def joint_sessions(self) -> list[dict[str, Any]]:
+        """读回联合清单（只读；`GET /api/observe/joints` 与回看都用它）。
+
+        `interrupted=True` = 这次联合观察**没有收口记录**（进程异常退出，或此刻还在进行）。
+        """
+        return joint_session.read_joints(self.sessions_dir)
+
+    def _member_row(self, instance_id: str) -> dict[str, Any]:
+        """这一路进清单的那一行（实例号 / 会话号 / 设备 / 口 / 固件 / 收发字节）。"""
+        session = self._instances.get(str(instance_id or ""))
+        if session is None:
+            return {}
+        snapshot = session.snapshot()
+        device = snapshot.get("device") or {}
+        part = snapshot.get("session") or {}
+        return {
+            "instance_id": str(instance_id),
+            "session_id": str(part.get("session_id") or ""),
+            "device_key": str(
+                device.get("key") or self._instance_device.get(instance_id, "")
+            ),
+            "port": str(snapshot.get("port") or ""),
+            "firmware_id": self._instance_firmware.get(instance_id, ""),
+            "label": str(device.get("label") or ""),
+            "opened_utc": str(part.get("started_utc") or ""),
+            "rx_bytes": part.get("rx_bytes"),
+            "tx_bytes": part.get("tx_bytes"),
+        }
+
+    def _note_joint_joined(self, instance_id: str) -> None:
+        """（持锁调用）把这一路记进联合清单；第二路出现时才开一份新的。"""
+        if not self._instances.get(instance_id):
+            return
+        if self._joint_id:
+            if instance_id in self._joint_members:
+                return
+            self._joint_members.append(instance_id)
+            self._joints.member_opened(self._joint_id, self._member_row(instance_id))
+            return
+        holding = self._holding_ids_locked()
+        if len(holding) < joint_session.MIN_MEMBERS:
+            return
+        # 先开清单（第一路当“开启者”），再把其余几路和你这一路补进去 —— 读的人看到的是
+        # “这一次联合观察从谁开始、后来又接了谁”。
+        others = [iid for iid in holding if iid != instance_id]
+        self._joint_seq += 1
+        self._joint_id = joint_session.new_joint_id(seq=self._joint_seq)
+        self._joint_members = [others[0]]
+        self._joints.opened(self._joint_id, self._member_row(others[0]))
+        for iid in others[1:]:
+            self._joint_members.append(iid)
+            self._joints.member_opened(self._joint_id, self._member_row(iid))
+        self._joint_members.append(instance_id)
+        self._joints.member_opened(self._joint_id, self._member_row(instance_id))
+
+    def _note_joint_left(
+        self, instance_id: str, row: dict[str, Any], *, reason: str
+    ) -> None:
+        """（持锁调用）这一路离开联合清单；剩不到两路就收口。"""
+        if not self._joint_id or instance_id not in self._joint_members:
+            return
+        self._joint_members.remove(instance_id)
+        self._joints.member_closed(
+            self._joint_id, row or self._member_row(instance_id), reason=reason
+        )
+        if len(self._holding_ids_locked()) >= joint_session.MIN_MEMBERS:
+            return
+        self._joints.closed(self._joint_id, reason=reason, members=len(self._joint_members))
+        self._joint_id = ""
+        self._joint_members = []
 
 
 __all__ = [

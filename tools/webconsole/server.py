@@ -599,6 +599,16 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                     return self._send_evidence(
                         run_id, segment[4], download="download" in query
                     )
+            if segment[:3] == ["api", "observe", "joints"] and len(segment) == 3:
+                # 联合清单（MULTIOBS-001 / M2）：只读账本，不碰串口、不改任何证据。
+                # `interrupted=True` = 那次联合观察没有收口记录（进程异常退出，或还在进行）。
+                reader = getattr(self.observe, "joint_sessions", None)
+                return self._send_json(
+                    {
+                        "joints": list(reader()) if callable(reader) else [],
+                        "sessions_dir": str(self.sessions_dir),
+                    }
+                )
             if segment[:3] == ["api", "observe", "sessions"] and len(segment) == 3:
                 # 会话清单（切片 6）：只读目录里的 manifest，不碰串口。
                 # 切片 8 起把**导入的包**也列进来（每行带 origin，界面必须能分辨）。
@@ -1107,44 +1117,31 @@ class ConsoleHandler(BaseHTTPRequestHandler):
     def _stop_server(self, body: dict) -> None:
         """优雅停服（）：强停会留下陈旧工作区锁，把下一次启动拒掉。
 
-        ⚠️ 正握着串口 / 正跑着 run 时**拒绝**（除非 `force=true`）：停服不该把一次正在进行
-        的采集或一轮自动验证拦腰砍断 —— 那种"半截证据"最难查。拒绝时把**是谁占着**说出来，
-        于是下一步该做什么是明确的（先断开 / 先取消 run / 或者显式 force）。
+        MULTIOBS-001 / M2 口径（需求 §2）：**正常停服要收尾全部会话** —— 每一路观察会话
+        都先被优雅断开（写 `closed_utc` / `totals`），所以这不是“拦腰砍断”，是“收口”；
+        响应里列出收尾了哪几路。
+
+        只在一轮**自动验证正在跑**时拒绝（除非 `force`）：那是另一条写硬件的路，
+        停在中途会留下半截 run 证据，必须先取消。
         """
         force = bool(body.get("force"))
-        snapshot = self.observe.snapshot()
-        # MULTIOBS-001 / M1：多路并行时拒绝理由必须把**每一路**都说出来，
-        # 只看默认那一路会让人以为“只停一个口就行”。
-        held_rows: list[tuple[str, str]] = []
-        reader = getattr(self.observe, "held_ports", None)
-        if callable(reader):
-            try:
-                held_rows = [(str(key), str(port)) for key, port in reader()]
-            except Exception:  # noqa: BLE001 - 取不到占用明细不影响停服判定
-                held_rows = []
-        state = str(snapshot.get("state") or "")
-        holding = state in HOLDING_STATES
         busy = bool((self.pipeline.snapshot() or {}).get("busy"))
-        blockers: list[str] = []
-        if held_rows:
-            blockers.append(
-                "实时观察正握着 " + "、".join(f"{port}（{key}）" for key, port in held_rows)
-            )
-        elif holding:
-            port = (snapshot.get("device") or {}).get("port") or snapshot.get("port") or "?"
-            blockers.append(f"实时观察正握着 {port}（{snapshot.get('state_label') or state}）")
-        if busy:
-            blockers.append("有一轮自动验证正在跑")
-        if blockers and not force:
+        if busy and not force:
             return self._send_error_json(
                 409,
-                "没有停："
-                + "；".join(blockers)
-                + "。先断开 / 先取消，或者显式 force（`--stop --force`）"
-                + "—— 停服不该把正在进行的采集或验证拦腰砍断。",
+                "没有停：有一轮自动验证正在跑。先取消它，或者显式 force（`--stop --force`）"
+                "—— 停服不该把正在进行的验证拦腰砍断。",
             )
 
         reason = str(body.get("reason") or "用户在页面上停服")
+        # 先收尾再安排退出：收尾要写证据，而 `_stop` 里会先把锁放掉。
+        sealed: list[dict[str, Any]] = []
+        sealer = getattr(self.observe, "disconnect_all", None)
+        if callable(sealer):
+            try:
+                sealed = [dict(row) for row in sealer(reason=f"停服：{reason}")]
+            except Exception:  # noqa: BLE001 - 收尾失败也要能停（下面如实报数量）
+                sealed = []
 
         def _stop() -> None:
             # 先把锁释放掉：锁还在的话，下一次启动会被拒 —— 而进程可能还要几百毫秒才退出。
@@ -1156,7 +1153,13 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         # 在机器忙的时候会变成"还没回答就把自己关了" —— 发起方读到的是一个断掉的连接
         # （宿主回归当场撞到过：`OSError: 您的主机中的软件中止了一个已建立的连接`）。
         self._send_json(
-            {"stopping": True, "force": force, "reason": reason, "released_pid": os.getpid()},
+            {
+                "stopping": True,
+                "force": force,
+                "reason": reason,
+                "sealed": sealed,
+                "released_pid": os.getpid(),
+            },
             status=202,
         )
         threading.Timer(0.1, _stop).start()
