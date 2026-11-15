@@ -1085,6 +1085,56 @@ async function runDesktop(browser) {
     JSON.stringify({ sentToSecond, countsPrimed, countsAfter, secondId: second.instanceId }),
   );
 
+  // ---- 每设备一个容器（M3b）：聚焦那一路里装的是**同一套窗口节点**，其余路是卡片
+  const stagesBefore = await page.evaluate(() => {
+    const host = document.getElementById('deviceStages');
+    const grid = document.getElementById('logGrid');
+    const stages = Array.from(document.querySelectorAll('.device-stage'));
+    return {
+      visible: Boolean(host) && !host.hidden,
+      stages: stages.length,
+      focused: stages.filter((row) => row.dataset.focused === '1').map((row) => row.dataset.instanceId),
+      gridOwner: grid && grid.closest('.device-stage')
+        ? String(grid.closest('.device-stage').dataset.instanceId || '') : '',
+      gridParents: document.querySelectorAll('#logGrid').length,
+    };
+  });
+  check(
+    '[M3b] 两路时每设备一个容器，窗口只出现在聚焦那一路里',
+    stagesBefore.visible
+      && stagesBefore.stages >= 2
+      && stagesBefore.focused.length === 1
+      && stagesBefore.gridOwner === stagesBefore.focused[0]
+      && stagesBefore.gridParents === 1,
+    JSON.stringify(stagesBefore),
+  );
+
+  const movedTo = await page.evaluate(async (wanted) => {
+    const tab = document.querySelector(
+      '#observeInstances .observe-instance[data-instance-id="' + wanted + '"]',
+    );
+    if (!tab) return { ok: false, reason: '没有这一路的标签' };
+    tab.click();
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      const grid = document.getElementById('logGrid');
+      const owner = grid && grid.closest('.device-stage')
+        ? String(grid.closest('.device-stage').dataset.instanceId || '') : '';
+      if (owner === wanted) {
+        // 聚焦那一路的标题条**看不见**（CSS 隐藏，节点还在）：单设备与多设备都长这样。
+        const head = document.querySelector('.device-stage[data-focused="1"] .device-stage-head');
+        const hidden = head ? getComputedStyle(head).display === 'none' : true;
+        return { ok: true, owner, focusedHeadHidden: hidden };
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    return { ok: false, reason: '窗口没搬到这一路' };
+  }, otherId);
+  check(
+    '[M3b] 点另一路的标签，窗口就搬到那一路的容器里（同一套窗口，不是第二份）',
+    movedTo.ok === true && movedTo.focusedHeadHidden === true,
+    JSON.stringify(movedTo),
+  );
+
   // ---- 逐路切看（M4）：点清单里另一路 ⇒ 页面默认跟到那一路（服务端只换指向，不碰串口）
   const switched = await page.evaluate(async () => {
     const rows = Array.from(document.querySelectorAll('#observeInstances .observe-instance'));

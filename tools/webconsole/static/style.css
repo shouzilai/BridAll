@@ -899,6 +899,24 @@ body.dock-resizing * { cursor: row-resize !important; }
 }
 .observe-instance-stop:hover { color: var(--fail, var(--muted)); }
 .observe-instance-stop:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+/* 每设备一个容器（MULTIOBS-001 / M3b）：聚焦那一路里装的是**现有那一整套窗口**
+   （同一个 `#logGrid` 节点搬过去），其余几路是并排的小卡片。
+   ⚠️ 只有一路时整层 `hidden`、窗口回原位 —— 单设备布局与以前一致。 */
+.device-stages { display: flex; flex-wrap: wrap; gap: 8px; }
+.device-stages[hidden] { display: none; }
+.device-stage {
+  flex: 1 1 220px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+.device-stage[data-focused="1"] { flex: 1 1 100%; border: 0; padding: 0; }
+.device-stage[data-focused="1"] .device-stage-head { display: none; }
+.device-stage-head { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+.device-stage-body { min-width: 0; }
+.device-stage-hint { font-size: 11px; color: var(--muted); }
+
 /* 磁盘保护线（需求 §8 D2）：一行常驻事实，到线了才换颜色。 */
 .disk-line {
   font-family: var(--mono);

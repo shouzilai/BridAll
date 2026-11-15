@@ -475,6 +475,60 @@ function renderInstanceList(observe) {
     if (again) again.focus({ preventScroll: true });
   }
   wireInstanceList(host);
+  renderDeviceStages(rows, focused);
+}
+
+/* 每设备一个容器（MULTIOBS-001 / M3b）。
+ *
+ * **不另写窗口**：聚焦那一路的容器里装的就是现有那一整套窗口（同一个 `#logGrid` 节点搬过去，
+ * 引用与状态都跟着走）；不在聚焦的那几路摆一张小卡片（它是哪一台、收了多少行、点一下切过去）。
+ * 只有一路时把窗口放回原位、整层隐藏 —— 单设备布局与以前一致。 */
+function renderDeviceStages(rows, focused) {
+  const host = $("deviceStages");
+  const grid = $("logGrid");
+  if (!host || !grid) return;
+  if (rows.length < 2) {
+    host.hidden = true;
+    host.replaceChildren();
+    host.removeAttribute("data-signature");
+    if (grid.parentElement !== host.parentElement) host.insertAdjacentElement("afterend", grid);
+    return;
+  }
+  host.hidden = false;
+  const signature = rows.map((row) => `${row.id}:${row.label}:${row.state}`).join("|");
+  if (host.dataset.signature !== signature) {
+    host.textContent = "";
+    for (const row of rows) {
+      const stage = document.createElement("section");
+      stage.className = "device-stage";
+      stage.dataset.instanceId = row.id;
+      const head = document.createElement("div");
+      head.className = "device-stage-head";
+      head.textContent = `${row.label} · ${row.state || "未知"}`;
+      const body = document.createElement("div");
+      body.className = "device-stage-body";
+      stage.appendChild(head);
+      stage.appendChild(body);
+      host.appendChild(stage);
+    }
+    host.dataset.signature = signature;
+  }
+  for (const stage of host.querySelectorAll(".device-stage")) {
+    const mine = Boolean(focused) && stage.dataset.instanceId === focused;
+    stage.dataset.focused = mine ? "1" : "0";
+    stage.setAttribute("aria-hidden", mine ? "false" : "true");
+    const body = stage.querySelector(".device-stage-body");
+    if (!body) continue;
+    if (mine) {
+      if (grid.parentElement !== body) body.appendChild(grid);
+      continue;
+    }
+    body.replaceChildren();
+    const hint = document.createElement("div");
+    hint.className = "device-stage-hint";
+    hint.textContent = "切看这一路：窗口会搬过来（这一路的采集一直在跑）";
+    body.appendChild(hint);
+  }
 }
 
 /* 清单只绑一次委托：每 2 s 都会重画，逐行绑监听会越积越多。 */
@@ -657,7 +711,7 @@ function setSayLevel(id) {
       loadSayLevel, sayLevel, sayLevelRow, observeStatSay, observeStatCompact, renderIdentDetail,
       screenDecodeCapability, assemblyForFirmware, currentRunFirmware, applyDecodeRailDefault,
       renderDecodeWhy, evidenceSession, startLiveWindows, renderObserveTargets, notifyObserve,
-      renderInstanceList, renderDiskLine, diskSay,
+      renderInstanceList, renderDeviceStages, renderDiskLine, diskSay,
       markObserveSession, clearObserveSession, seedSayLevel, setSayLevel,
     });
   }

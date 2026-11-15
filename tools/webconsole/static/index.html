@@ -384,6 +384,10 @@
       <span class="ws-stat ws-fs-status" id="fullSearchStatus" role="status" aria-live="polite">搜整个文件（不只已加载的那一段）</span>
       <div class="ws-fs-results" id="fullSearchResults" hidden></div>
     </div>
+    <!-- 每设备一个容器（MULTIOBS-001 / M3b）：两路以上时，不在聚焦的那几路就摆成小卡片
+         （写清它是哪一台、收到多少行）；聚焦那一路里装的是**现有那一整套窗口**（同一个 DOM
+         节点搬过去，不是第二份实现）。只有一路时这一层 `display:contents`，布局与以前一致。 -->
+    <div class="device-stages" id="deviceStages" hidden></div>
     <div class="log-grid" id="logGrid">
       <section class="log-pane" id="pane-tool" data-source="tool">
         <div class="pane-head">
