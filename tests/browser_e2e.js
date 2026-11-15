@@ -158,6 +158,46 @@ async function runReaderControls(page) {
   await page.waitForSelector('#search-raw', { state: 'visible', timeout: 15000 });
   check('[ctrl] 搜索与筛选行能展开（展开后搜索框可见）', true, '');
 
+  // ---- 诊断窗（需求 §4）：工具输出与结构化事件默认**不在**主工作区里，点开关才出现
+  const diagDefault = await page.evaluate(() => {
+    const tool = document.getElementById('pane-tool');
+    const events = document.getElementById('pane-events');
+    const shown = (node) => Boolean(node) && getComputedStyle(node).display !== 'none';
+    const grid = document.getElementById('logGrid');
+    return {
+      diag: grid ? String(grid.dataset.diag) : '',
+      tool: shown(tool),
+      events: shown(events),
+      raw: shown(document.getElementById('pane-raw')),
+    };
+  });
+  check(
+    '[ctrl] 默认主工作区只剩三子窗（工具输出与结构化事件已移出）',
+    diagDefault.diag === '0' && diagDefault.tool === false && diagDefault.events === false
+      && diagDefault.raw === true,
+    JSON.stringify(diagDefault),
+  );
+  const diagOn = await page.evaluate(async () => {
+    const button = document.getElementById('diagToggle');
+    if (!button) return { ok: false, reason: '没有诊断窗开关' };
+    button.click();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const shown = (id) => {
+      const node = document.getElementById(id);
+      return Boolean(node) && getComputedStyle(node).display !== 'none';
+    };
+    const on = { tool: shown('pane-tool'), events: shown('pane-events'), pressed: button.getAttribute('aria-pressed') };
+    button.click();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const off = { tool: shown('pane-tool'), pressed: button.getAttribute('aria-pressed') };
+    return { ok: on.tool === true && on.events === true && on.pressed === 'true' && off.tool === false, on, off };
+  });
+  check(
+    '[ctrl] 诊断窗开关能把两个诊断窗放回来、再收回去',
+    diagOn.ok === true,
+    JSON.stringify(diagOn),
+  );
+
   const prefixOf = () => page.evaluate(
     () => String((document.getElementById('lines-raw') || {}).dataset
       ? document.getElementById('lines-raw').dataset.prefix : ''),

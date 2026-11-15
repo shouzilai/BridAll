@@ -134,6 +134,12 @@
         <!-- 连接段（需求 §8 D1 v1）：最近几次打开串口的结果，含被拒绝的那几次。
              一段都没有时整行 `hidden`（首次打开的界面不变）。 -->
         <div class="segment-line" id="segmentLine" hidden></div>
+        <!-- 诊断窗（需求 §4：工具输出与结构化事件**移出**主工作区）：默认只看三子窗，
+             需要时点这颗按钮把两诊断窗放回来（同一套窗口，只是一个显隐开关）。 -->
+        <div class="diag-line">
+          <button type="button" id="diagToggle" class="tool-ico" aria-pressed="false"
+                  title="放在这里的是“工具输出 / 结构化事件”两个诊断窗：构建烧录输出与结构化事件不影响观察主界面，需要时再展开（它们仍然照旧采集与保存）">诊断窗 <span id="diagCount">2</span></button>
+        </div>
         <div class="actions">
           <!-- ⚠️ 用户口径（2026-10-12）：**这一项不再显示**（HTML 里就 `hidden`，JS 也只会按住它）。
                口由设备卡片定，观察哪一份固件由卡片推（设备登记 / 字典 / 解码能力都随它）；
@@ -391,7 +397,7 @@
          （写清它是哪一台、收到多少行）；聚焦那一路里装的是**现有那一整套窗口**（同一个 DOM
          节点搬过去，不是第二份实现）。只有一路时这一层 `display:contents`，布局与以前一致。 -->
     <div class="device-stages" id="deviceStages" hidden></div>
-    <div class="log-grid" id="logGrid">
+    <div class="log-grid" id="logGrid" data-diag="0">
       <section class="log-pane" id="pane-tool" data-source="tool">
         <div class="pane-head">
           <div class="pane-row">

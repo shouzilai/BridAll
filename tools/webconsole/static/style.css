@@ -2324,3 +2324,10 @@ label { user-select: none; }
 /* 并排：克隆出来的工作区在窄屏里不许把页面撑宽（宽度由容器决定，超出就在格子里滚）。 */
 .device-stage, .device-stage-body { min-width: 0; }
 .device-stage-body > .log-grid { min-width: 0; max-width: 100%; overflow-x: auto; }
+
+/* 诊断窗（需求 §4）：工具输出与结构化事件默认**不在**主工作区里。
+   隐藏时剩下三个子窗把整行均分（宽度由布局算的 5 份在这里不适用）。 */
+.log-grid[data-diag="0"] > .log-pane[data-source="tool"],
+.log-grid[data-diag="0"] > .log-pane[data-source="events"] { display: none; }
+.log-grid[data-diag="0"] > .log-pane { flex: 1 1 0; width: auto !important; min-width: 0; }
+.diag-line { display: flex; gap: 8px; align-items: center; }
