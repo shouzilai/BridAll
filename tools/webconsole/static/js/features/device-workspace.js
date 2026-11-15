@@ -61,10 +61,10 @@
       )) {
         part.remove();
       }
-      /* 工具栏里只留**已接的域**：暂停/跳尾（由 `wireControls()` 一个窗一个窗接）。
-         终端视图、向前加载、下载、统计还没接 —— 不摆点了没反应的控件。 */
+      /* 工具栏里只留**已接的域**：暂停/跳尾/下载/统计（由 `wireControls()` 一个窗一个窗接）。
+         终端视图、向前加载还没接 —— 不摆点了没反应的控件。 */
       for (const part of Array.from(root.querySelectorAll(
-        '.pane-tools > :not([id^="pause-"]):not([id^="tail-"])',
+        '.pane-tools > :not([id^="pause-"]):not([id^="tail-"]):not([id^="download-"]):not([id^="stat-"])',
       ))) {
         part.remove();
       }
@@ -139,8 +139,11 @@
         source.foldBtn = dom(`fold-${id}`);
         source.findRow = dom(`find-${id}`);
         source.notice = dom(`notice-${id}`);
+        /* 下载与统计（需求 §4：下载指向**所属设备**的证据，统计是这一路自己的行数）。 */
+        source.link = dom(`download-${id}`);
+        source.stat = dom(`stat-${id}`);
       }
-      const entry = { key: name, root, store, dom, pushed: {} };
+      const entry = { key: name, root, store, dom, pushed: {}, evidence: null };
       entry.domFeature = createStoreDomFeature({
         dom,
         models: {
@@ -163,7 +166,8 @@
         state: entry.state,
         models: models.paneControls,
         hooks: {
-          evidenceSession: () => null,
+          /* 证据会话按**实例**给：调用方每轮 `setEvidence()` 告诉这一路是哪一次会话。 */
+          evidenceSession: () => entry.evidence,
           isAttached: () => true,
           renderBundleEntry: () => {},
           stageIndicators: () => {},
@@ -194,8 +198,7 @@
       return entry;
     }
 
-    /** 这一份工作区的状态片：`log`/`lastPane`/`prefs.folded` 按实例，其余沿原型读主状态。 */
-    function childState(store) {
+    /** 这一份工作区的状态片：`log`/`lastPane`/`prefs.folded` 按实例，其余沿原型读主状态。 */    function childState(store) {
       const child = Object.create(state || null);
       /* ⚠️ `app.log` 在主状态上是**只读访问器**（`get log()` 指向当前那一屏的 store），
          直接 `child.log = store` 会抛 “only a getter” —— 必须用自己的属性盖掉它。 */
@@ -312,6 +315,15 @@
       }
     }
 
+    /** 告诉这一份工作区“它的证据是哪一次会话”（下载链接与统计都按这一路自己算）。 */
+    function setEvidence(key, session) {
+      const entry = mounted.get(String(key || "").trim());
+      if (!entry) return false;
+      entry.evidence = session && typeof session === "object" ? session : null;
+      refreshControls(entry);
+      return true;
+    }
+
     /**
      * “补齐并跳到最新”，只作用于这一路的那一窗：暂停时也照做（视图与模型对齐，暂停状态不变）——
      * 与主工作区的 `jumpToLatest()` 口径相同。
@@ -411,7 +423,8 @@
     }
 
     return Object.freeze({
-      domFor, lineCount, keys, mount, pushLines, refreshControls, scopedClone, syncLines, unmount,
+      domFor, lineCount, keys, mount, pushLines, refreshControls, scopedClone, setEvidence, syncLines,
+      unmount,
     });
   }
 

@@ -976,6 +976,7 @@ const observeScreen = createObserveScreenFeature({
     /* 每设备一份工作区（并排）：只给“把这一路的行画进它自己的窗口”这两个口。 */
     mountRouteWorkspace: (...args) => deviceWorkspace.mount(...args),
     syncRouteLines: (...args) => deviceWorkspace.syncLines(...args),
+    evidenceRouteWorkspace: (...args) => deviceWorkspace.setEvidence(...args),
   },
 });
 const {

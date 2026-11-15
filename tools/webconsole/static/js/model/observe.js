@@ -378,6 +378,8 @@
         label: String(row.label || row.device_key || row.port || id),
         state: String(row.state_label || row.state || ""),
         holding: Boolean(row.holding),
+        /* 这一路自己的会话号（需求 §4：下载/搜索必须指向**所属设备**的那份证据）。 */
+        session: String(row.session_id || ""),
         rx: Number(row.rx_bytes || 0),
         tx: Number(row.tx_bytes || 0),
       });

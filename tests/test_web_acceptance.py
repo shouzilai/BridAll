@@ -2427,6 +2427,16 @@ def check_frontend_models_live_outside_the_page() -> None:
         and '"--pane-fold-gain"' in app_js,
         "",
     )
+    # 下载与统计按实例：证据会话由调用方**按路**下发（需求 §4：下载属于所属设备）。
+    check(
+        "第二份工作区的下载/统计按实例（证据会话按路下发）",
+        "source.link = dom(`download-${id}`)" in device_ws
+        and "source.stat = dom(`stat-${id}`)" in device_ws
+        and "evidenceSession: () => entry.evidence" in device_ws
+        and "function setEvidence(" in device_ws
+        and "evidenceRouteWorkspace: (...args) => deviceWorkspace.setEvidence(...args)" in app_js,
+        "",
+    )
     # 每设备一套窗口的前提是 **id 不重名**（基线里 `observeLineEnding` 曾经有两份）。
     page_ids = re.findall(r'\bid="([^"]+)"', index_html)
     duplicated = sorted({name for name in page_ids if page_ids.count(name) > 1})

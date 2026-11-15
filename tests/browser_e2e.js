@@ -1551,7 +1551,7 @@ async function runDesktop(browser) {
     const allowed = [
       'full-', 'pause-', 'tail-', 'pending-', 'search-', 'regex-', 'prev-', 'next-',
       'exclude-', 'excludeInput-', 'excludeRegex-', 'errorsonly-', 'menu-', 'module-',
-      'copy-', 'selectall-', 'clear-',
+      'copy-', 'selectall-', 'clear-', 'download-',
     ];
     const buttons = Array.from(scope.querySelectorAll('button, a, input, select'))
       /* 「选项」面板里的开关由搜索域现建（已接，按这一份的 store 生效）—— 不在这条白名单里算。 */
@@ -1733,6 +1733,38 @@ async function runDesktop(browser) {
     '[M3b] 克隆里的搜索只改它自己（命中计数与高亮在这一路，主工作区的搜索框不动）',
     cloneSearch.ok === true,
     JSON.stringify(cloneSearch),
+  );
+
+  /* 已接的域：下载与统计指向**这一路自己**的证据（需求 §4：下载/搜索始终属于所属设备）。 */
+  const cloneDownload = await page.evaluate(async () => {
+    const stages = Array.from(document.querySelectorAll('.device-stage'));
+    const other = stages.find((stage) => stage.dataset.focused !== '1');
+    const clone = other ? other.querySelector('.log-grid[data-stage="preview"]') : null;
+    if (!clone) return { ok: false, reason: '没有克隆出来的工作区' };
+    const own = String(other.dataset.instanceId || '');
+    const link = clone.querySelector('[id^="download-raw"]');
+    const stat = clone.querySelector('[id^="stat-raw"]');
+    const mainLink = document.getElementById('download-raw');
+    if (!link || !stat) return { ok: false, reason: '克隆里没有下载链接/统计' };
+    const href = String(link.getAttribute('href') || '');
+    const mainHref = mainLink ? String(mainLink.getAttribute('href') || '') : '';
+    const state = await (await fetch('/api/state')).json();
+    const row = ((state.observe || {}).instances || [])
+      .find((one) => String(one.instance_id || '') === own) || {};
+    const want = String(row.session_id || '');
+    const statText = String(stat.textContent || '');
+    return {
+      ok: href.includes('/evidence/raw.bin?download=1')
+        && want !== '' && href.includes(encodeURIComponent(want))
+        && href !== mainHref
+        && /(\d+)\s*行/.test(statText),
+      own, want, statText, href: href.slice(0, 110), mainHref: mainHref.slice(0, 110),
+    };
+  });
+  check(
+    '[M3b] 克隆里的下载指向这一路自己的会话，统计也是这一路的行数',
+    cloneDownload.ok === true,
+    JSON.stringify(cloneDownload),
   );
 
   // ---- 逐路切看（M4）：点清单里另一路 ⇒ 页面默认跟到那一路（服务端只换指向，不碰串口）

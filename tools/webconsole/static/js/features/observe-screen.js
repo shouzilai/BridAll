@@ -26,8 +26,9 @@
       seg, selectedSniffCard,
     } = models;
     const {
-      applyRowLayout, collapsePane, expandPane, mountRouteWorkspace, paneTouched, receivingStore,
-      renderObserve, resetSources, showMessage, syncRouteLines, updateLogIndicators,
+      applyRowLayout, collapsePane, evidenceRouteWorkspace, expandPane, mountRouteWorkspace,
+      paneTouched, receivingStore, renderObserve, resetSources, showMessage, syncRouteLines,
+      updateLogIndicators,
     } = hooks;
 
 /* ------------------------------------------------- 状态句的档位（用户口径 2026-10-10）
@@ -575,6 +576,7 @@ function renderDeviceStages(rows, focused) {
        容器（另一份 DOM + 另一份 store，行仍走同一个渲染器）。表单类控件在克隆时已经被剥掉，
        所以不会跟主工作区的输入框/菜单打打。 */
     const routeId = String(stage.dataset.instanceId || "");
+    const row = rows.find((one) => one.id === routeId) || null;
     const buffer = (app.instanceLines && app.instanceLines[routeId]) || [];
     const texts = buffer
       .map((row) => (typeof row === "string" ? row : row && row.text))
@@ -582,6 +584,11 @@ function renderDeviceStages(rows, focused) {
     try {
       mountRouteWorkspace(grid, `inst-${routeId}`, body);
       syncRouteLines(`inst-${routeId}`, "raw", texts);
+      /* 证据归属（需求 §4）：这一份工作区的下载链接要指向**这一路自己**的会话。 */
+      evidenceRouteWorkspace(
+        `inst-${routeId}`,
+        row && row.session ? { session_id: String(row.session) } : null,
+      );
     } catch (error) {
       const hint = document.createElement("div");
       hint.className = "device-stage-hint";
