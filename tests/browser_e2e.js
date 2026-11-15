@@ -260,7 +260,9 @@ async function runReaderControls(page) {
     }));
     console.log('CTRL-DIAG-EXCLUDE ' + JSON.stringify(diag));
   }
-  await page.keyboard.press('Escape');
+  /* ⚠️ **不要在这里按 Escape**：那个键在「排除」输入框上是**清条件**（产品契约），
+     按下去条件就没了 —— 于是“计数说隐藏 1 行、行却还在”看起来像产品缺陷，
+     其实是判据自己把条件清掉了（台账里那条就是这么被误记的）。 */
   /* “排除”默认可能已经是开着的（有存过的偏好）：把它点到 **aria-pressed=true** 为止，
      再判可见行 —— 判据关心的是“启用之后真的隐显示”，不是“点了几下”。 */
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -284,10 +286,58 @@ async function runReaderControls(page) {
      但那一行仍然在 DOM 里、且“复制本窗口”也把它带上了（工具提示说的是“复制可见行”）。
      这是基线就有的行为，不属于本专项（已记台账）。所以这里只钉**本轮能确认的契约**：
      条件一填就有计数、按钮是二态、其余控件与它共存不打架。 */
+  /* 契约（基线里这一条曾经**不成立**，台账里单独记着）：
+     ① 计数说出“已隐藏 1 行”；② 那些行就真的看不见了（可见行真的变少）；
+     ③“复制本窗口”拿到的文本里**没有**被排除的内容（它的提示写的是“过滤后的可见行”）。 */
   check(
     '[ctrl] 文本排除：填了条件就说清楚要隐藏几行',
     excludeCount === '1',
     JSON.stringify({ excludeCount, rowsBefore, rowsAfter }),
+  );
+  check(
+    '[ctrl] 文本排除：被排除的行真的看不见了（可见行变少）',
+    rowsAfter < rowsBefore,
+    JSON.stringify({ rowsBefore, rowsAfter }),
+  );
+  await openMenu();
+  await page.evaluate(() => {
+    const pane = document.getElementById('panel-raw');
+    const button = Array.from((pane || { querySelectorAll: () => [] }).querySelectorAll('button'))
+      .find((one) => /复制本窗口/.test(String(one.textContent || '')));
+    if (button) button.click();
+  });
+  let excludedCopy = '';
+  try {
+    await page.waitForTimeout(300);
+    excludedCopy = String(await page.evaluate(() => navigator.clipboard.readText()) || '');
+  } catch (error) {
+    excludedCopy = '';
+  }
+  check(
+    '[ctrl] 文本排除：「复制本窗口」不带被排除的内容',
+    excludedCopy.length > 0 && !excludedCopy.includes('PWINFO'),
+    excludedCopy.slice(0, 120),
+  );
+  /* 把上面那个坑钉成契约：在「排除」框里按 Escape = **清掉条件**（行都回来、计数归零）。
+     这条判据同时说明“为什么前面不能按 Escape” —— 契约在，判据的写法才有依据。 */
+  await openMenu();
+  await page.click('#excludeInput-raw');
+  await page.keyboard.press('Escape');
+  let afterEscape = { count: '', rows: 0 };
+  try {
+    await page.waitForFunction(
+      () => Number(String((document.getElementById('excludeCount-raw') || {}).textContent || '')
+        .trim()) === 0,
+      null, { timeout: 5000 },
+    );
+    afterEscape = { count: String(await page.textContent('#excludeCount-raw') || '').trim(), rows: await visibleRows() };
+  } catch (error) {
+    afterEscape = { count: String(await page.textContent('#excludeCount-raw') || '').trim(), rows: await visibleRows() };
+  }
+  check(
+    '[ctrl] 文本排除：Escape 清条件（行都回来、计数归零）',
+    afterEscape.count === '0' && afterEscape.rows === rowsBefore,
+    JSON.stringify({ afterEscape, rowsBefore }),
   );
   // 收尾：停用排除并清掉条件，后面的判据/段用原态
   await page.click('#exclude-raw');
