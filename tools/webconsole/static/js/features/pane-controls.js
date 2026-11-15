@@ -206,7 +206,13 @@ function updateLogIndicators(store) {
       if (source.excludeCount.textContent !== label) source.excludeCount.textContent = label;
     }
     if (source.excludeInput) {
-      if (source.excludeInput.value !== view.exclude) source.excludeInput.value = view.exclude;
+      /* ⚠️ 用户正在这个框里打字时**不要**把模型的值回写进去 —— 与搜索框同一条规矩：
+         排除是防抖 120 ms 的，而页面每 2 s 都会走到这里，中间那一拍会把刚敲的字抹回旧值，
+         紧接着防抖回调读到空串 ⇒ 排除永远不生效、输入框自己变空（真浏览器上撞到过）。 */
+      if (document.activeElement !== source.excludeInput
+        && source.excludeInput.value !== view.exclude) {
+        source.excludeInput.value = view.exclude;
+      }
       source.excludeInput.dataset.error = excludeError ? "1" : "";
     }
     if (source.excludeRegexBtn) {
