@@ -1026,6 +1026,9 @@ const offlineDiagnosis = createOfflineDiagnosisFeature({
     byteText, importFailureText, importProgressModel, importResultText, offlineSelectedId,
     omittedWindows, sessionOptionLabel, sessionReviewLine, sessionReviewText, sessionRowLine,
     sessionRowText, toLines,
+    /* 联合回看的时间对照（需求 §5）：纯模型在 `js/model/observe.js`。 */
+    jointTimeAxis: globalThis.PWModelObserve.jointTimeAxis,
+    jointTimeSay: globalThis.PWModelObserve.jointTimeSay,
     /* 这份窗口清单是**后面**（区间窗口那一段）才声明的 const ⇒ 延迟取。 */
     sessionEvidenceForPane: () => rangeWindow.SESSION_EVIDENCE_FOR_PANE,
   },

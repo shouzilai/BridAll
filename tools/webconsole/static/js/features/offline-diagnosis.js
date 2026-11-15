@@ -21,6 +21,7 @@
     const { getJson, postJson } = api;
     const {
       IMPORT_POLL_MAX, IMPORT_POLL_MS, bundleLabel, bundleScopeNote, byteText, importFailureText,
+      jointTimeAxis, jointTimeSay,
       importProgressModel, importResultText, offlineSelectedId, omittedWindows, sessionOptionLabel,
       sessionReviewLine, sessionReviewText, sessionRowLine, sessionRowText, toLines,
     } = models;
@@ -289,7 +290,19 @@ function renderJointDetail() {
     ].filter((part) => String(part || "").trim()).join(" · ");
     list.appendChild(item);
   }
-  host.replaceChildren(head, list);
+  /* 时间对照（需求 §5）：各路起点都换算到**最早那一路的起点**，未收口的如实写。 */
+  const axis = jointTimeAxis(detail);
+  const timed = document.createElement("ul");
+  timed.className = "joint-times";
+  for (const row of axis.rows) {
+    const item = document.createElement("li");
+    item.className = "joint-time";
+    item.dataset.instanceId = row.instance_id;
+    item.textContent = [row.label, jointTimeSay(row)].filter(Boolean).join(" · ");
+    if (row.port) item.title = row.port;
+    timed.appendChild(item);
+  }
+  host.replaceChildren(head, list, timed);
 }
 
 /** 读一次联合清单（`force` = 不论读过没有都再读一次）。失败就把服务端那句话说出来。 */

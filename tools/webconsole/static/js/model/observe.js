@@ -385,6 +385,52 @@
     return out;
   }
 
+  /* 联合时间对照（需求 §5）：把各路的起止时刻放到**同一条主机时基**上。
+   * 入参是联合会话详情（`members[]` 带 `started_utc` / `ended_utc`）。
+   * ⚠️ 只做减法与排序，不猜：缺时间的路如实标 `missing`，不拿别人的时刻顶上。 */
+  function jointTimeAxis(joint) {
+    const members = Array.isArray(joint && joint.members) ? joint.members : [];
+    const rows = [];
+    for (const member of members) {
+      const start = Date.parse(String(member.started_utc || member.opened_utc || ""));
+      const end = Date.parse(String(member.ended_utc || member.closed_utc || ""));
+      const okStart = Number.isFinite(start);
+      rows.push({
+        instance_id: String(member.instance_id || ""),
+        label: String(member.label || member.device_key || member.port || member.instance_id || ""),
+        port: String(member.port || ""),
+        start_ms: okStart ? start : null,
+        end_ms: Number.isFinite(end) ? end : null,
+        missing: !okStart,
+      });
+    }
+    const known = rows.filter((row) => !row.missing).map((row) => row.start_ms);
+    const base = known.length ? Math.min(...known) : null;
+    for (const row of rows) {
+      if (row.missing) {
+        row.offset_s = null;
+        row.length_s = null;
+        continue;
+      }
+      row.offset_s = Math.max(0, Math.round((row.start_ms - base) / 1000));
+      row.length_s = row.end_ms === null
+        ? null
+        : Math.max(0, Math.round((row.end_ms - row.start_ms) / 1000));
+    }
+    rows.sort((left, right) => (left.missing === right.missing
+      ? (left.offset_s || 0) - (right.offset_s || 0)
+      : left.missing ? 1 : -1));
+    return { base_ms: base, rows, known: rows.filter((row) => !row.missing).length };
+  }
+
+  /* 一句人能读的时间对照（缺失/未收口都如实写出来）。 */
+  function jointTimeSay(row) {
+    if (!row || row.missing) return "没有起点时刻（不拿别路顶上）";
+    const offset = `+${row.offset_s}s`;
+    if (row.length_s === null) return `从 ${offset} 开始 · 还没收口`;
+    return `从 ${offset} 开始 · 持续 ${row.length_s}s`;
+  }
+
   global.PWModelObserve = Object.freeze({
     instanceId, instanceList,
     SESSION_FILE_BY_SOURCE, sniffSkippedLine, observeStats, observeCounters,
@@ -392,6 +438,8 @@
     observeSelectionNote,
     sniffCardKey,
     selectedSniffCard, sniffCardFirmwares, sniffCardFirmwareWhy, runDeviceSelection,
-    SNIFF_PROGRESS_STATES, sniffProgressModel, /* 观察目标下拉的一个选项，以及“要不要重建这个下拉框”的签名。 */
+    SNIFF_PROGRESS_STATES, sniffProgressModel,
+    /* 观察目标下拉的一个选项，以及“要不要重建这个下拉框”的签名。 */
+    jointTimeAxis, jointTimeSay,
   });
 })(globalThis);
