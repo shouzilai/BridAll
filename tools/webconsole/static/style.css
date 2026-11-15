@@ -899,6 +899,17 @@ body.dock-resizing * { cursor: row-resize !important; }
 }
 .observe-instance-stop:hover { color: var(--fail, var(--muted)); }
 .observe-instance-stop:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+/* 磁盘保护线（需求 §8 D2）：一行常驻事实，到线了才换颜色。 */
+.disk-line {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.disk-line[data-level="warn"] { color: var(--warn); }
+.disk-line[data-level="stop"] { color: var(--fail); }
+.disk-line[data-level="unknown"] { color: var(--warn); }
 /* 自动验证那一屏的**主状态行**（“结果 PASS · 断言 … · 耗时 …”）：结果本身按语义上色 ——
    成功就是**那个绿**（与阶段卡、断言卡同一个 `--ok`），失败红、取消/未完成用 warn。
    ⚠️ 只上色，一个字都没改（`#runSub` 的正文与悬停事实保持原样）。 */

@@ -545,6 +545,14 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 # 实时观察的会话状态与自动验证的状态放在同一个快照里：页面一次轮询
                 # 就能把“谁拿着串口”画全，不需要两个可能对不上的请求。
                 payload = self.pipeline.snapshot()
+                # 磁盘保护线（需求 §8 D2 v1）：低于停止线就**先逐路收尾**再出快照，
+                # 否则页面会显示“已连接”，而采集本来已经该停了。
+                # ⚠️ 监测放在状态轮询上（2 s 一次）：保护要在有人看页面的时候生效，
+                #    不能指望“磁盘写满之后的异常”代替它。
+                try:
+                    self.observe.enforce_disk_guard()
+                except Exception:  # 保护线自己出问题不能把状态页打成 500
+                    pass
                 payload["observe"] = self.server._observe_payload()
                 # 受控测试的**目录**（ / L4）：服务端按这条会话算好的
                 # "哪些用例能跑、为什么不能"。没连接 / 项目包没有协议 / 一条用例都没有

@@ -346,6 +346,58 @@ function startLiveWindows() {
  * ⚠️ 这里**只换选中项**：不连接、不打开串口、不发字节。
  * ⚠️ 能力是**逐路**声明的：不做“拿参考目标的能力套所有板子”那种事 ——
  * 所以选项上直接写清这一路有没有解码 / 身份，而不是等用户点了才发现不支持。 */
+/* 磁盘保护线（需求 §8 D2）：**这一屏要说的事实只有两件** —— 本次联合会话的证据占多少、
+   采集卷还剩多少；到线了再说一句“会提醒 / 已经不收”。读不到剩余空间就如实写“读不到”
+   （**不知道不等于充足**，这与服务端的 `unknown` 是一句话）。 */
+function diskSay(disk) {
+  if (!disk || typeof disk !== "object") return "";
+  const gib = Number(disk.gib) || 1024 ** 3;
+  const size = (bytes) => {
+    const value = Number(bytes);
+    if (!Number.isFinite(value) || value < 0) return "";
+    if (value >= gib) return `${(value / gib).toFixed(2)} GiB`;
+    if (value >= 1024 ** 2) return `${(value / 1024 ** 2).toFixed(1)} MiB`;
+    if (value >= 1024) return `${(value / 1024).toFixed(1)} KiB`;
+    return `${value} B`;
+  };
+  const used = size(disk.used_bytes);
+  const free = disk.free_bytes === null || disk.free_bytes === undefined
+    ? "读不到"
+    : (size(disk.free_bytes) || "读不到");
+  const level = String(disk.level || "");
+  const tail = level === "stop"
+    ? " · 已停止采集（低于 1 GiB）"
+    : level === "warn" ? " · 低于 2 GiB" : "";
+  return `证据占用 ${used || "0 B"} · 卷剩余 ${free}${tail}`;
+}
+
+function renderDiskLine(observe) {
+  const host = $("diskLine");
+  if (!host) return;
+  /* ⚠️ 只有状态轮询那份载荷带 `disk`（SSE 的观察帧不带）。记忆最近一次拿到的读数，
+     否则下一轮 SSE 重绘就会把这一行抹成“隐藏”——那是“看不见”，不是“没有”。 */
+  if (observe && observe.disk) app.disk = observe.disk;
+  const disk = (observe && observe.disk) || app.disk || null;
+  const text = diskSay(disk);
+  if (!text) {
+    host.hidden = true;
+    host.textContent = "";
+    host.removeAttribute("data-level");
+    host.removeAttribute("title");
+    return;
+  }
+  host.hidden = false;
+  host.textContent = text;
+  const level = String((disk && disk.level) || "");
+  if (level) host.dataset.level = level;
+  else host.removeAttribute("data-level");
+  host.title = [
+    "本次联合会话全部成员证据的占用（只统计正在跑的那几路）",
+    "卷剩余低于 2 GiB 提醒；低于 1 GiB 停止全部实时观察采集并收尾（证据保留）",
+    (disk && disk.stop_reason) || "",
+  ].filter(Boolean).join("\n");
+}
+
 /* 逐设备清单（MULTIOBS-001 / M4）：**看得见 + 能切看**，但不做连接控制。
  *
  * 少于两路（含“一台都没在跑”）时整块隐藏 —— 单设备的界面与以前逐像素相同。
@@ -596,7 +648,7 @@ function setSayLevel(id) {
       loadSayLevel, sayLevel, sayLevelRow, observeStatSay, observeStatCompact, renderIdentDetail,
       screenDecodeCapability, assemblyForFirmware, currentRunFirmware, applyDecodeRailDefault,
       renderDecodeWhy, evidenceSession, startLiveWindows, renderObserveTargets, notifyObserve,
-      renderInstanceList,
+      renderInstanceList, renderDiskLine, diskSay,
       markObserveSession, clearObserveSession, seedSayLevel, setSayLevel,
     });
   }

@@ -1157,6 +1157,117 @@ def check_joint_sessions_and_graceful_stop() -> None:
         stopping.close()
 
 
+def check_disk_guard_lines() -> None:
+    """需求 §8 D2 v1：2 GiB 提醒、1 GiB 停止全部实时观察采集、探针失败不当成“充足”。
+
+    保护线必须能**通过边界注入**验证（需求原文），所以这里不真去写满一块盘：
+    把剩余字节的探针换成返回值，剩下的全是产品自己的路径。
+    """
+    print("\n[3.3] 磁盘保护线：2 GiB 提醒 / 1 GiB 停止全部采集 / 读不到不等于充足")
+    from webconsole import disk_guard  # noqa: PLC0415 - 与其它段落一致：用时才取
+
+    gib = disk_guard.GIB
+    for label, free, expected in (
+        ("1 GiB - 1 字节", disk_guard.STOP_BYTES - 1, "stop"),
+        ("正好 1 GiB", disk_guard.STOP_BYTES, "warn"),
+        ("2 GiB - 1 字节", disk_guard.WARN_BYTES - 1, "warn"),
+        ("正好 2 GiB", disk_guard.WARN_BYTES, "ok"),
+        ("10 GiB", 10 * gib, "ok"),
+    ):
+        got = disk_guard.guard_level(free)
+        check(f"剩余空间 {label} ⇒ {expected}", got == expected, got)
+    check("读不到剩余空间 ⇒ unknown（不是 ok）", disk_guard.guard_level(None) == "unknown", "")
+    check("负数 ⇒ unknown", disk_guard.guard_level(-1) == "unknown", "")
+
+    work = Path(tempfile.mkdtemp())
+    bench_file = work / "bench.local.json"
+    bench_file.write_text(
+        json.dumps({"schema": 1, "tools": {}, "projects": {}, "devices": {}}), encoding="utf-8"
+    )
+    bench_setup.install_from(cli_path=str(bench_file))
+    ports = tuple(f"socket://127.0.0.1:876{index}" for index in range(2))
+    fake = FakeTransport({port: IDENTITY_LINE for port in ports}, enumerated=ports)
+    assembled = console_server.build_live_assembly(
+        work / "runs",
+        sessions_dir=work / "ses",
+        imports_dir=work / "imp",
+        transport=fake.as_transport(),
+        sniff_dir=work / "sniff",
+    )
+    running = Running(assembled)
+    center = assembled.observe
+    cards: dict[str, dict] = {}
+
+    def ref(port: str) -> dict:
+        return {"scan_seq": (cards.get(port) or {}).get("scan_seq"), "port": port}
+
+    def disk() -> dict:
+        return (running.call("GET", "/api/state")[1].get("observe") or {}).get("disk") or {}
+
+    try:
+        check("装配自检为空", not assembled.problems(), str(assembled.problems()))
+        status, payload = running.call("POST", "/api/sniff", {})
+        cards = {
+            str(card.get("port")): card
+            for card in ((payload.get("sniff") or {}).get("cards") or [])
+        }
+        check("嗅探拿到两个候选口", len(cards) == 2, str(sorted(cards)))
+
+        # ---- 提醒线：能连，但状态里写着 warn
+        center.use_disk_probe(lambda _root: disk_guard.WARN_BYTES - 1)
+        status, _payload = running.call("POST", "/api/observe/connect", {"device": ref(ports[0])})
+        check("2 GiB 以下仍能开始采集（只是提醒）", status == 202, str(status))
+        state = disk()
+        check("快照里的保护线 = warn，并带着两条线的字节数",
+              state.get("level") == "warn"
+              and state.get("warn_bytes") == disk_guard.WARN_BYTES
+              and state.get("stop_bytes") == disk_guard.STOP_BYTES,
+              json.dumps(state, ensure_ascii=False)[:200])
+        check("证据占用是算出来的非负数",
+              isinstance(state.get("used_bytes"), int) and state.get("used_bytes") >= 0,
+              str(state.get("used_bytes")))
+
+        # ---- 停止线：状态轮询先逐路收尾，再把事实写进快照
+        center.use_disk_probe(lambda _root: disk_guard.STOP_BYTES - 1)
+        state = disk()
+        instances = [row for row in (running.call("GET", "/api/state")[1].get("observe") or {}).get("instances") or []
+                     if row.get("holding")]
+        check("低于 1 GiB：正在跑的那几路被收尾了（不再握着口）", not instances,
+              json.dumps(instances, ensure_ascii=False)[:160])
+        check("低于 1 GiB：快照里 level = stop 且写清原因",
+              state.get("level") == "stop" and "1 GiB" in str(state.get("stop_reason") or ""),
+              json.dumps(state, ensure_ascii=False)[:200])
+        status, payload = running.call("POST", "/api/observe/connect", {"device": ref(ports[1])})
+        check("低于 1 GiB：新的连接被拒（409）并说明是磁盘",
+              status == 409 and "1 GiB" in str(payload.get("error") or ""),
+              f"{status} {payload.get('error')}")
+
+        # ---- 探针失败：写“读不到”，不是“充足”，也不停掉正在跑的
+        def boom(_root: Path) -> int:
+            raise OSError("probe boom")
+
+        center.use_disk_probe(boom)
+        status, _payload = running.call("POST", "/api/observe/connect", {"device": ref(ports[1])})
+        check("读不到剩余空间时仍允许连接（不知道 ≠ 不足）", status == 202, str(status))
+        state = disk()
+        check("读不到剩余空间：level = unknown 且 free_bytes 是空",
+              state.get("level") == "unknown" and state.get("free_bytes") is None,
+              json.dumps(state, ensure_ascii=False)[:200])
+
+        # ---- 页面：那一行真的读快照，并把三种状态分开写
+        static_root = CONSOLE_DIR / "static"
+        html_text = (static_root / "index.html").read_text(encoding="utf-8")
+        screen_text = (static_root / "js/features/observe-screen.js").read_text(encoding="utf-8")
+        panel_text = (static_root / "js/features/live-test-panel.js").read_text(encoding="utf-8")
+        check("状态区里有磁盘行且默认隐藏", 'id="diskLine" hidden' in html_text, "")
+        check("磁盘行读的是 observe.disk（不自己猜）",
+              "observe && observe.disk" in screen_text and "renderDiskLine(observe);" in panel_text, "")
+        check("读不到剩余空间时页面写“读不到”（不写充足）",
+              'disk.free_bytes === null' in screen_text and '读不到' in screen_text, "")
+    finally:
+        running.close()
+
+
 def check_serial_settings() -> None:
     """需求 §6.10：基础串口参数（波特率 / 数据位 / 校验位 / 停止位）能设、能生效、非法值当场拒。"""
     print("\n[4] 基础串口参数（设置 → 打开前应用 → 非法值拒绝）")
@@ -3032,6 +3143,7 @@ def main() -> int:
     check_live_lifecycle()
     check_multi_device_instances()
     check_joint_sessions_and_graceful_stop()
+    check_disk_guard_lines()
     check_serial_settings()
     check_sniff_transport_and_failure_modes()
     check_sniff_progress_and_the_concurrency_gate()

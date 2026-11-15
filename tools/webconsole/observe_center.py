@@ -37,13 +37,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import threading
+import time
 from typing import Any, Iterable, Mapping
 
 try:  # 包内 import（`python -m webconsole.server`）
     from .observe import ObserveError, ObserveSession
+    from . import disk_guard
     from . import joint_session
 except ImportError:  # 直接跑脚本/测试时的回退
     from observe import ObserveError, ObserveSession  # type: ignore[no-redef]
+    import disk_guard  # type: ignore[no-redef]
     import joint_session  # type: ignore[no-redef]
 
 #: 观察目标一行的 JSON 形状版本（页面与 E2E 都读它）。
@@ -86,6 +89,8 @@ class ObserveCenter:
         *,
         targets: Iterable[ObserveTarget] = (),
         primary: str = "",
+        disk_probe: disk_guard.Probe | None = None,
+        clock: Any = None,
     ) -> None:
         rows = {str(row.firmware_id): row for row in targets}
         table = {str(key): value for key, value in dict(sessions).items()}
@@ -128,6 +133,12 @@ class ObserveCenter:
         self._joint_id = ""
         self._joint_seq = 0
         self._joint_members: list[str] = []
+        # ---- 磁盘保护线（需求 §8 D2 v1）------------------------------------
+        #: 探针可注入（回归直接喂“剩余多少字节”），默认问真实卷。
+        self._clock = clock or time.monotonic
+        self._disk = disk_guard.DiskGuard(self.sessions_dir, probe=disk_probe)
+        #: 上一次的“停止全部采集”原因（页面要看得见为什么停了）。
+        self._disk_stop_reason = ""
         # 连接时身份**没有**唯一匹配 ⇒ 这一条会话按「原始串口模式」工作（用户口径 2026-10-13）。
         # 它只影响**页面怎么说**（“身份未识别，已进入原始串口模式” + 解码/受控用例说“不适用”）：
         # 串口本身照常收字节（raw.bin / io_events.jsonl 都落盘），会话连上之后照样去问身份。
@@ -329,6 +340,51 @@ class ObserveCenter:
             self._default_instance = (holding or mine or [""])[-1]
         return self.snapshot()
 
+    # ------------------------------------------------- 磁盘保护线（需求 §8 D2 v1）
+    def _disk_session_ids(self) -> list[str]:
+        """本次联合会话要看的那几份证据：**正在跑的那几路**的会话号。"""
+        with self._lock:
+            holding = [self._instances[iid] for iid in self._holding_ids_locked()
+                       if iid in self._instances]
+        ids: list[str] = []
+        for session in holding:
+            snapshot = session.snapshot()
+            session_id = str((snapshot.get("session") or {}).get("session_id") or "")
+            if session_id:
+                ids.append(session_id)
+        return ids
+
+    def disk_state(self) -> dict[str, Any]:
+        """卷剩余空间、证据占用与当前保护线（只读；探针失败就是 `unknown`）。"""
+        state = self._disk.state(now=float(self._clock()), session_ids=self._disk_session_ids())
+        state["stop_reason"] = self._disk_stop_reason
+        return state
+
+    def use_disk_probe(self, probe: disk_guard.Probe | None) -> None:
+        """（测试/工具）换掉剩余空间的探针 —— 边界注入用，不改任何别的行为。
+
+        需求 §8 D2 要求保护线能**通过边界注入验证**，而不是真把盘写满；这就是那道接口。
+        """
+        self._disk = disk_guard.DiskGuard(self.sessions_dir, probe=probe)
+
+    def enforce_disk_guard(self) -> list[dict[str, Any]]:
+        """低于停止线就**逐路优雅收尾**（写 `closed_utc`），并把原因留在快照里。
+
+        ⚠️ 只停实时观察采集；已落盘的证据一个字不删（D2：本轮不做自动删除/轮转/压缩）。
+        ⚠️ 停完不自动重开：之后的新连接会被 `connect()` 拒绝，直到人腾出空间。
+        """
+        state = self.disk_state()
+        if state.get("level") != disk_guard.LEVEL_STOP:
+            return []
+        with self._lock:
+            if not self._holding_ids_locked():
+                return []
+        reason = "磁盘剩余空间低于 1 GiB：已停止全部实时观察采集（证据保留）"
+        sealed = self.disconnect_all(reason=reason)
+        if sealed:
+            self._disk_stop_reason = reason
+        return sealed
+
     # ------------------------------------------------------- 逐路切看（M4）
     def focus(self, instance_id: str) -> dict[str, Any]:
         """页面改看哪一路（**只换默认指向**：不连、不断、不碰串口）。
@@ -406,6 +462,12 @@ class ObserveCenter:
                     f"先断开其中一路再连新的（当前：{'、'.join(holding)}）",
                     status=409,
                 )
+        # ④ 磁盘保护线（需求 §8 D2）：低于 1 GiB 不再开始新的采集，理由写清楚。
+        if self.disk_state().get("level") == disk_guard.LEVEL_STOP:
+            raise ObserveError(
+                "卷剩余空间低于 1 GiB：先腾出空间再连（已有证据一个字都不会动）",
+                status=409,
+            )
         instance_id = self._new_instance(host, transparent=transparent)
         try:
             self._instances[instance_id].connect(key, serial=serial)
@@ -669,6 +731,7 @@ class ObserveCenter:
         base["schema"] = SCHEMA
         base["targets"] = self.targets()
         base["instances"] = self.instance_rows()
+        base["disk"] = self.disk_state()
         return base
 
     # ------------------------------------------------------- 实例的内部助手

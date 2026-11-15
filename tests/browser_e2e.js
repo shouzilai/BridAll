@@ -854,6 +854,30 @@ async function runDesktop(browser) {
   // 原窗口阅读控件逐项对照（需求 §7.1）——这里只有一路连着、窗里已经有行。
   await runReaderControls(page);
 
+  // ---- 磁盘保护线（需求 §8 D2）：状态区要说出证据占用与卷剩余
+  const diskLine = await page.evaluate(() => {
+    const node = document.getElementById('diskLine');
+    return {
+      hidden: node ? node.hidden : null,
+      text: node ? String(node.textContent || '') : '',
+      level: node ? String(node.dataset.level || '') : '',
+    };
+  });
+  check(
+    '[D2] 状态区说出证据占用与采集卷剩余（且不是“读不到”）',
+    diskLine.hidden === false
+      && diskLine.text.includes('证据占用') && diskLine.text.includes('卷剩余')
+      && !diskLine.text.includes('读不到') && diskLine.level !== 'stop',
+    JSON.stringify(diskLine),
+  );
+  if (diskLine.hidden !== false) {
+    const diag = await page.evaluate(async () => {
+      const state = await (await fetch('/api/state')).json();
+      return { serverDisk: (state.observe || {}).disk || null };
+    });
+    console.log('D2-DIAG ' + JSON.stringify(diag));
+  }
+
 
   // ---- 断开 / 重连
   await page.click('#observeDisconnect');

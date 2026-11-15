@@ -70,6 +70,7 @@ MODULE_LAYERS: dict[str, str] = {
     "identity": LAYER_CORE,
     "io_timeline": LAYER_CORE,
     "joint_session": LAYER_CORE,
+    "disk_guard": LAYER_CORE,
     "large_bundle": LAYER_CORE,
     "large_evidence": LAYER_CORE,
     "large_index": LAYER_CORE,
