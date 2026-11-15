@@ -2377,6 +2377,22 @@ def check_frontend_models_live_outside_the_page() -> None:
     check("模型文件在 static/js/model 下", {"sources.js", "format.js", "search.js", "terminal.js", "raw-results.js"} <= set(models), str(models))
     # 工作区命名空间（MULTIOBS-001 并排地基）：新建模型文件必须登记在模型目录且先于 app.js。
     check("工作区命名空间模型在模型目录里", "workspace-dom.js" in models, str(models))
+    # 每设备一份工作区：第二份必须是**同一套渲染代码 + 另一份 DOM/store**（不另写简化版）。
+    device_ws = (static_dir / "js" / "features" / "device-workspace.js").read_text(encoding="utf-8")
+    check(
+        "第二份工作区复用同一套行渲染（不自建行节点）",
+        "createStoreDomFeature" in device_ws
+        and "createLogStore" in device_ws
+        and "scopedId" in device_ws
+        and "createElement(\"div\")" not in device_ws,
+        "",
+    )
+    check(
+        "第二份工作区按命名空间取元素（不按全局 id 抢主工作区的节点）",
+        "document.getElementById(scopedId(id, key))" in device_ws
+        and "document.getElementById(id)" not in device_ws,
+        "",
+    )
     # 每设备一套窗口的前提是 **id 不重名**（基线里 `observeLineEnding` 曾经有两份）。
     page_ids = re.findall(r'\bid="([^"]+)"', index_html)
     duplicated = sorted({name for name in page_ids if page_ids.count(name) > 1})
@@ -2400,6 +2416,15 @@ def check_frontend_models_live_outside_the_page() -> None:
         and tags.index("/static/js/model/raw-results.js") < tags.index("/static/app.js")
         and tags[-1] == "/static/app.js",
         str(tags),
+    )
+    # 第二份工作区：必须在 store-dom 之后、app.js 之前装载（它要用前者的工厂）。
+    check(
+        "第二份工作区装载在 store-dom 之后、app.js 之前",
+        "/static/js/features/device-workspace.js" in tags
+        and tags.index("/static/js/features/store-dom.js")
+        < tags.index("/static/js/features/device-workspace.js")
+        < tags.index("/static/app.js"),
+        str(tags[-4:]),
     )
     check(
         "app.js 只解构命名空间",
