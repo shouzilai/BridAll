@@ -44,6 +44,24 @@
  * 批处理是为了让界面跟得上，不是为了让"点一下"等半秒。
  * ⚠️ 续行事件（一条长行被拆成几次读）仍然走立即路径：它改的是**最后一行**、不是追加，
  * 跟批处理不是一件事，而且频率低得多。 */
+
+/*: 每一路在页面上留多少行（只为显示与计数；证据在 `raw.bin` 里，不靠它）。 */
+const INSTANCE_KEEP = 400;
+
+/* 每实例一份“这一路看到了什么”的有界缓冲（MULTIOBS-001 / M3b）。
+ *
+ * 设备标签上的行数就从这里来，而它按 SSE 带的 `instance_id` 分路 —— 这是“每设备一份窗口”
+ * 的地基：先把“哪一行属于哪一路”在页面里立起来，再把窗口挂上去。
+ * ⚠️ 没有实例号的事件（旧的单设备服务）一个字也不记：不编一个“默认实例”出来。 */
+function noteInstanceLine(event) {
+  const id = String((event && event.instance_id) || "");
+  if (!id) return;
+  const buckets = app.instanceLines || (app.instanceLines = {});
+  const rows = buckets[id] || (buckets[id] = []);
+  rows.push({ text: String(event.line || ""), ts: String(event.ts || "") });
+  if (rows.length > INSTANCE_KEEP) rows.splice(0, rows.length - INSTANCE_KEEP);
+}
+
 function handleEvent(event) {
   if (event.seq) {
     if (event.seq <= app.lastSeq) return;
@@ -249,6 +267,7 @@ function applyEvent(event, touched) {
       } else {
         add("raw", feed(store, "raw", event.line, event.ts, { defer, lineNo: event.line_no }));
       }
+      noteInstanceLine(event);
       // 终端视图只吃下一行的 `term`（实时字节块）：行事件再喂一次就会双喂（实测字符被打散）。
       break;
     case "term":

@@ -445,7 +445,11 @@ function renderInstanceList(observe) {
     line.setAttribute("aria-selected", current ? "true" : "false");
     // roving tabindex：Tab 键只停在“正在看的那一路”上，其余靠方向键（浏览器与读屏器的惯例）。
     line.tabIndex = current ? 0 : -1;
-    line.textContent = `${row.label} · ${row.state || "未知"}`;
+    /* 这一路**自己**收了多少行（页面按 SSE 的实例号分路留下来的那份缓冲）。
+       还没有行时不写“0 行”：标签上挂一个 0 会让人以为“这一路什么也没收到”。 */
+    const mine = (app.instanceLines && app.instanceLines[row.id]) || [];
+    line.textContent = [`${row.label} · ${row.state || "未知"}`, mine.length ? `${mine.length} 行` : ""]
+      .filter(Boolean).join(" · ");
     line.title = [
       row.id,
       row.port,

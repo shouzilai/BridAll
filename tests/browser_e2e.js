@@ -995,6 +995,96 @@ async function runDesktop(browser) {
   );
   await shot(page, 'desktop-05-instances.png');
 
+  // ---- 每实例一份行缓冲（M3b 地基）：SSE 的 `instance_id` 决定这一行归哪一路
+  const readCounts = async () => {
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const rows = await page.evaluate(() => {
+        const host = document.getElementById('observeInstances');
+        if (!host || host.hidden) return null;
+        const out = {};
+        for (const row of host.querySelectorAll('.observe-instance')) {
+          const match = /(\d+)\s*行/.exec(String(row.textContent || ''));
+          out[String(row.dataset.instanceId || '')] = match ? Number(match[1]) : 0;
+        }
+        return Object.keys(out).length ? out : null;
+      });
+      if (rows) return rows;
+      await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 250)));
+    }
+    return {};
+  };
+  const countsBefore = await readCounts();
+  // 刚连上的那一路可能还没有任何字节 —— 先给每一路各发一行，再量“各自的行数”。
+  const primed = await page.evaluate(async (ids) => {
+    let ok = 0;
+    for (const id of ids) {
+      const response = await fetch('/api/observe/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'text', text: 'prime-' + id, line_ending: 'crlf', instance_id: id }),
+      });
+      if (response.ok) ok += 1;
+    }
+    return ok;
+  }, listed.ids);
+  try {
+    await page.waitForFunction(
+      () => Array.from(document.querySelectorAll('#observeInstances .observe-instance'))
+        .every((row) => /(\d+)\s*行/.test(String(row.textContent || ''))),
+      null, { timeout: 20000 },
+    );
+  } catch (error) { /* 下面那条判据会说清楚谁没到 */ }
+  const countsPrimed = await readCounts();
+  check(
+    '[M3b] 每个设备标签各自带行数（两路都收到了自己的行）',
+    primed === listed.ids.length
+      && Object.keys(countsPrimed).length >= 2
+      && Object.values(countsPrimed).every((value) => value > 0),
+    JSON.stringify({ primed, countsPrimed }),
+  );
+
+  const sentToSecond = await page.evaluate(async (wanted) => {
+    let ok = 0;
+    for (let index = 0; index < 3; index += 1) {
+      const response = await fetch('/api/observe/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'text', text: 'per-instance-' + index, line_ending: 'crlf', instance_id: wanted }),
+      });
+      if (response.ok) ok += 1;
+    }
+    return ok;
+  }, second.instanceId);
+  let countsAfter = countsPrimed;
+  try {
+    await page.waitForFunction(
+      (before) => {
+        const read = () => {
+          const out = {};
+          for (const row of document.querySelectorAll('#observeInstances .observe-instance')) {
+            const match = /(\d+)\s*行/.exec(String(row.textContent || ''));
+            out[String(row.dataset.instanceId || '')] = match ? Number(match[1]) : 0;
+          }
+          return out;
+        };
+        const now = read();
+        return Object.keys(before).some((id) => (now[id] || 0) > before[id]);
+      },
+      countsPrimed, { timeout: 20000 },
+    );
+    countsAfter = await readCounts();
+  } catch (error) {
+    countsAfter = await readCounts();
+  }
+  const otherId = Object.keys(countsPrimed).find((id) => id !== second.instanceId) || '';
+  check(
+    '[M3b] 发给第二路的行只长第二路的计数（其余路一个字节都不动）',
+    sentToSecond === 3
+      && (countsAfter[second.instanceId] || 0) > (countsPrimed[second.instanceId] || 0)
+      && (countsAfter[otherId] || 0) === (countsPrimed[otherId] || 0),
+    JSON.stringify({ sentToSecond, countsPrimed, countsAfter, secondId: second.instanceId }),
+  );
+
   // ---- 逐路切看（M4）：点清单里另一路 ⇒ 页面默认跟到那一路（服务端只换指向，不碰串口）
   const switched = await page.evaluate(async () => {
     const rows = Array.from(document.querySelectorAll('#observeInstances .observe-instance'));
