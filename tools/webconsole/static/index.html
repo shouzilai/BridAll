@@ -567,15 +567,12 @@
                 <option value="lf">LF</option>
                 <option value="crlf">CRLF</option>
               </select>
-              <select id="observeLineEnding" aria-label="行结束符">
-                <option value="cr">CR</option>
-                <option value="lf">LF</option>
-                <option value="crlf">CRLF</option>
+            </label>
+            <label class="field" id="observeBackspaceField" title="退格键发哪个字节：嵌入式 shell 多数只认 BS（0x08），现代终端用 DEL（0x7F）">退格
+              <select id="observeBackspace" aria-label="退格键发哪个字节">
+                <option value="del">退格 DEL</option>
+                <option value="bs">退格 BS</option>
               </select>
-        <select id="observeBackspace" title="退格键发哪个字节：嵌入式 shell 多数只认 BS（0x08），现代终端用 DEL（0x7F）">
-          <option value="del">退格 DEL</option>
-          <option value="bs">退格 BS</option>
-        </select>
             </label>
             <button type="button" id="observeCmdSend" class="primary" disabled>发送</button>
             <span class="cmd-hint" id="observeCmdHint"></span>
@@ -704,6 +701,7 @@
 <!-- 纯模型：按依赖顺序在 app.js 之前装载（顺序是唯一出处，模型之间不互相等待）。 -->
 <script src="/static/js/model/sources.js"></script>
 <script src="/static/js/model/format.js"></script>
+<script src="/static/js/model/workspace-dom.js"></script>
 <script src="/static/js/model/log-filter.js"></script>
 <script src="/static/js/model/log-source.js"></script>
 <script src="/static/js/model/locate.js"></script>

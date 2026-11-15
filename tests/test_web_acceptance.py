@@ -2375,11 +2375,19 @@ def check_frontend_models_live_outside_the_page() -> None:
     model_dir = static_dir / "js" / "model"
     models = sorted(item.name for item in model_dir.glob("*.js"))
     check("模型文件在 static/js/model 下", {"sources.js", "format.js", "search.js", "terminal.js", "raw-results.js"} <= set(models), str(models))
+    # 工作区命名空间（MULTIOBS-001 并排地基）：新建模型文件必须登记在模型目录且先于 app.js。
+    check("工作区命名空间模型在模型目录里", "workspace-dom.js" in models, str(models))
+    # 每设备一套窗口的前提是 **id 不重名**（基线里 `observeLineEnding` 曾经有两份）。
+    page_ids = re.findall(r'\bid="([^"]+)"', index_html)
+    duplicated = sorted({name for name in page_ids if page_ids.count(name) > 1})
+    check("页面里没有重名 id（两套窗口的前提）", not duplicated, "；".join(duplicated[:5]))
     tags = re.findall(r'<script src="(/static/[^"]+)"', index_html)
     check(
         "页面先装模型、最后装 app.js",
         "/static/js/model/sources.js" in tags
         and "/static/js/model/format.js" in tags
+        and "/static/js/model/workspace-dom.js" in tags
+        and tags.index("/static/js/model/workspace-dom.js") < tags.index("/static/app.js")
         and "/static/js/model/search.js" in tags
         and "/static/js/model/terminal.js" in tags
         and "/static/js/model/raw-results.js" in tags
@@ -2456,6 +2464,7 @@ def check_frontend_models_live_outside_the_page() -> None:
         not re.search(r"\b(document|fetch|EventSource|localStorage|sessionStorage|setTimeout|setInterval)\b",
                       (model_dir / "format.js").read_text(encoding="utf-8")
                       + (model_dir / "sources.js").read_text(encoding="utf-8")
+                      + (model_dir / "workspace-dom.js").read_text(encoding="utf-8")
                       + (model_dir / "search.js").read_text(encoding="utf-8")
                       + (model_dir / "terminal.js").read_text(encoding="utf-8")
                       + (model_dir / "raw-results.js").read_text(encoding="utf-8")),
@@ -2909,9 +2918,10 @@ THIN_WRAPPERS = {
     # 新增转口时写在这里，并写明“它只是转调模型”。
 }
 
-#: `index.html` 里允许**重复出现**的 DOM id。当前这一项是**既有缺陷**（两个下拉框同 id），
-#: 判据只锁住“不许变多”。修掉重复后必须把这一项删掉（判据要求登记与实测一致）。
-KNOWN_DUPLICATE_IDS = {"observeLineEnding": 2}
+#: `index.html` 里允许**重复出现**的 DOM id。
+#: 曾经登记过一处既有缺陷（两个下拉框同 id）；它已经修掉，所以这张表现在是空的 ——
+#: 判据要求登记与实测一致，一旦有人再写出重名 id，这里对不上就会红。
+KNOWN_DUPLICATE_IDS: dict[str, int] = {}
 
 
 def strip_js_comments(source: str) -> str:

@@ -444,6 +444,110 @@ async function runReaderControls(page) {
   check('[ctrl] Esc 回到五个窗口（按钮回到“全屏”）', fullOff === '全屏', fullOff);
 }
 
+/* 工作区命名空间（MULTIOBS-001 / 并排的地基）：
+ *
+ * 需求 §4 要求“复用现有窗口实现，不另写简化版”⇒ 每台设备各有一套窗口只能是
+ * **同一套代码 + 多份 DOM**。多份 DOM 的前提是 id 不重复，这条判据就验那件事：
+ * ① 默认工作区的 id 与以前逐字相同（单设备界面零变化）；
+ * ② 额外工作区加后缀，且引用属性（`aria-controls` 之类）跟着改；
+ * ③ 真的克隆一份、改写 id 之后，**整个文档里没有重名 id**，每一格都能按选择器找回来。
+ */
+async function runWorkspaceNamespace(page) {
+  section('3b. 工作区命名空间：同一套窗口的第二份 DOM（并排地基）');
+
+  const pure = await page.evaluate(() => {
+    const model = window.PWModelWorkspace;
+    if (!model) return { missing: true };
+    return {
+      missing: false,
+      defaults: model.scopedId('lines-raw', ''),
+      keyed: model.scopedId('lines-raw', 'inst-1'),
+      keyOf: model.workspaceKeyOf('lines-raw--inst-1'),
+      keyOfDefault: model.workspaceKeyOf('lines-raw'),
+      base: model.baseIdOf('lines-raw--inst-1'),
+      refs: model.rewriteIdAttributes({ 'aria-controls': 'find-raw panel-raw', class: 'log-pane' }, 'inst-1'),
+      selector: model.scopedSelector('lines-raw', 'inst-2'),
+    };
+  });
+  check(
+    '默认工作区的 id 与以前逐字相同（单设备界面零变化）',
+    !pure.missing && pure.defaults === 'lines-raw' && pure.keyOfDefault === '',
+    JSON.stringify(pure),
+  );
+  check(
+    '额外工作区的 id 加后缀，并能反解回原 id',
+    !pure.missing && pure.keyed === 'lines-raw--inst-1'
+    && pure.keyOf === 'inst-1' && pure.base === 'lines-raw',
+    JSON.stringify({ keyed: pure.keyed, keyOf: pure.keyOf, base: pure.base }),
+  );
+  check(
+    '引用别的元素的属性跟着改写（读屏器不会指到另一套窗口）',
+    !pure.missing && pure.refs['aria-controls'] === 'find-raw--inst-1 panel-raw--inst-1'
+    && pure.refs.class === 'log-pane',
+    JSON.stringify(pure.refs || null),
+  );
+  check(
+    '找元素用的选择器跟着命名空间走',
+    !pure.missing && pure.selector === '#lines-raw--inst-2',
+    String(pure.selector || ''),
+  );
+
+  /* 真的克隆一份工作区：把 id 全改掉之后，本文档里不许出现重名 id。
+     ⚠️ 克隆出来的那一份**不挂进正文**（这里只验命名空间，不验第二份的渲染），
+     验完就丢掉 —— 否则后面的判据会看见两套窗口。 */
+  const clone = await page.evaluate(() => {
+    const model = window.PWModelWorkspace;
+    const grid = document.getElementById('logGrid');
+    if (!grid || !model) return { ok: false, why: 'no grid or model' };
+    const copy = grid.cloneNode(true);
+    const seen = [];
+    const fix = (node) => {
+      if (node.nodeType !== 1) return;
+      const id = node.getAttribute('id');
+      if (id) {
+        const scoped = model.scopedId(id, 'probe');
+        node.setAttribute('id', scoped);
+        seen.push(scoped);
+      }
+      for (const name of model.ID_REF_ATTRS) {
+        if (node.hasAttribute(name)) {
+          const parts = String(node.getAttribute(name)).split(/\s+/).filter(Boolean);
+          node.setAttribute(name, parts.map((one) => model.scopedId(one, 'probe')).join(' '));
+        }
+      }
+      for (const child of node.children) fix(child);
+    };
+    fix(copy);
+    const holder = document.createElement('div');
+    holder.id = 'probeWorkspaceHolder';
+    holder.hidden = true;
+    holder.appendChild(copy);
+    document.body.appendChild(holder);
+    const duplicates = [];
+    for (const id of seen) {
+      if (document.querySelectorAll(`[id="${id}"]`).length > 1) duplicates.push(id);
+    }
+    const before = document.querySelectorAll('[id]').length;
+    const scopedCount = seen.length;
+    const lineRaw = document.querySelector(model.scopedSelector('lines-raw', 'probe'));
+    const controls = copy.querySelector('[aria-controls]');
+    const controlsOk = !controls
+      || String(controls.getAttribute('aria-controls')).split(/\s+/).every((one) => one.endsWith('--probe'));
+    const result = {
+      ok: scopedCount > 0 && duplicates.length === 0 && Boolean(lineRaw) && controlsOk,
+      scopedCount, duplicates: duplicates.slice(0, 3), before,
+      lineRaw: Boolean(lineRaw), controlsOk,
+    };
+    holder.remove();
+    return result;
+  });
+  check(
+    '克隆一份工作区、改写 id 之后，文档里没有重名 id，每一格都找得回来',
+    Boolean(clone && clone.ok),
+    JSON.stringify(clone),
+  );
+}
+
 async function runDesktop(browser) {
   section('1. 桌面视口 1280×800：页面 / 三模式 / 嗅探 / 选择 / 连接 / 收发 / 断开重连');
   const context = await browser.newContext({
@@ -886,6 +990,9 @@ async function runDesktop(browser) {
 
   // 原窗口阅读控件逐项对照（需求 §7.1）——这里只有一路连着、窗里已经有行。
   await runReaderControls(page);
+
+  // 工作区命名空间（并排的地基）：同一套窗口能不能安全地存在第二份。
+  await runWorkspaceNamespace(page);
 
   // ---- 磁盘保护线（需求 §8 D2）：状态区要说出证据占用与卷剩余
   const diskLine = await page.evaluate(() => {
