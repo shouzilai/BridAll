@@ -307,6 +307,8 @@
       <select id="jointPick" aria-label="要回看的联合观察"></select>
     </label>
     <button id="jointLoad">看这几路</button>
+    <button type="button" id="jointImport" title="导入一次联合观察的整包（清单 + 逐路证据；同一包重复导入会跳过）">导入整包</button>
+    <input type="file" id="jointImportFile" accept=".zip,application/zip" hidden aria-hidden="true">
     <span class="offline-count" id="jointCount">—</span>
   </div>
   <div class="joint-detail" id="jointDetail" hidden></div>

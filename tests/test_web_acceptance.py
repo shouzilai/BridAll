@@ -2632,10 +2632,11 @@ def check_transport_is_the_only_way_out() -> None:
         "",
     )
     check(
-        "HTTP 与 SSE 都在 transport 里（各一处）",
-        client_js.count("await fetch(") == 4
+        "HTTP 与 SSE 都在 transport 里（上传字节也算这里的一个出口）",
+        client_js.count("await fetch(") == 5
         and client_js.count("new EventSource(") == 1
-        and "jsonGet" in client_js and "jsonPost" in client_js and "rangeGet" in client_js,
+        and "jsonGet" in client_js and "jsonPost" in client_js and "rangeGet" in client_js
+        and "postBlob" in client_js,
         "fetch=%d" % client_js.count("await fetch("),
     )
     check(
@@ -3109,6 +3110,76 @@ def check_joint_bundle_roundtrip() -> None:
         except joint_bundle.BundleError as error:
             empty = str(error)
         check("没有成员时就拒绝导出", "没有可导出的成员" in empty, empty)
+
+        # ---- 导入：逐路证据回目录 + 清单按原时刻回放进账本 ----
+        import joint_session
+
+        target = root / "imported"
+        target.mkdir()
+        data = joint_bundle.build_bundle(root, {
+            "joint_id": "20260101-000000-joint",
+            "opened_utc": "2026-01-01T00:00:00Z",
+            "closed_utc": "2026-01-01T00:10:00Z",
+            "reason": "全部停止",
+            "members": [
+                {
+                    "instance_id": "inst-1", "session_id": "20260101-000000-live-a",
+                    "opened_utc": "2026-01-01T00:00:00Z", "closed_utc": "2026-01-01T00:09:00Z",
+                },
+                {
+                    "instance_id": "inst-2", "session_id": "20260101-000000-live-b",
+                    "opened_utc": "2026-01-01T00:00:01Z", "closed_utc": "2026-01-01T00:10:00Z",
+                },
+            ],
+        })
+        first = joint_bundle.import_bundle(data, target)
+        rows = joint_session.read_joints(target)
+        check(
+            "导入后逐路证据回到各自目录（字节一致）",
+            first.get("imported") is True
+            and (target / "20260101-000000-live-a" / "raw.bin").read_bytes() == b"AA"
+            and (target / "20260101-000000-live-b" / "raw.bin").read_bytes() == b"BB",
+            json.dumps(dict(first), ensure_ascii=False),
+        )
+        check(
+            "导入后账本能读回成员与收口时刻（时间按原样，不是导入时刻）",
+            len(rows) == 1
+            and rows[0]["joint_id"] == "20260101-000000-joint"
+            and rows[0]["state"] == "closed"
+            and rows[0]["opened_utc"] == "2026-01-01T00:00:00Z"
+            and rows[0]["closed_utc"] == "2026-01-01T00:10:00Z"
+            and [m["session_id"] for m in rows[0]["members"]]
+            == ["20260101-000000-live-a", "20260101-000000-live-b"],
+            json.dumps(rows, ensure_ascii=False),
+        )
+        second = joint_bundle.import_bundle(data, target)
+        check(
+            "同一包再导一次：整包跳过，不重复记账",
+            second.get("imported") is False and second.get("reason") == "already"
+            and len(joint_session.read_joints(target)) == 1,
+            json.dumps(dict(second), ensure_ascii=False),
+        )
+        broken = joint_bundle.build_bundle(root, {
+            "joint_id": "20260101-000100-joint",
+            "opened_utc": "2026-01-01T00:01:00Z",
+            "members": [{"instance_id": "inst-1", "session_id": "20260101-000000-live-a",
+                         "opened_utc": "2026-01-01T00:01:00Z"}],
+        })
+        third = joint_bundle.import_bundle(broken, target)
+        row = [item for item in joint_session.read_joints(target)
+               if item["joint_id"] == "20260101-000100-joint"]
+        check(
+            "原包没有收口记录（中断）⇒ 导入后仍然是中断，不补一个假的收口",
+            third.get("interrupted") is True and len(row) == 1
+            and row[0]["interrupted"] is True and row[0]["closed_utc"] is None,
+            json.dumps(row, ensure_ascii=False),
+        )
+        try:
+            joint_bundle.import_bundle(b"not a zip", target)
+            bad = ""
+        except joint_bundle.BundleError as error:
+            bad = str(error)
+        check("不是 zip 就明确报错", "不是 zip 包" in bad, bad)
 
 
 def check_structure_gates() -> None:

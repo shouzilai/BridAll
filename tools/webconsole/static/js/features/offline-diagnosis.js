@@ -18,7 +18,7 @@
     const { dom, state, api, models, hooks } = deps;
     const $ = dom;
     const app = state;
-    const { getJson, postJson } = api;
+    const { getJson, postJson, postBlob } = api;
     const {
       IMPORT_POLL_MAX, IMPORT_POLL_MS, bundleLabel, bundleScopeNote, byteText, importFailureText,
       jointTimeAxis, jointTimeSay,
@@ -208,9 +208,38 @@ function shortStamp(value) {
   return match ? `${match[2]}-${match[3]} ${match[4]}:${match[5]}` : text;
 }
 
+/* 联合整包的导入（MULTIOBS-001 / M5）：挑一个 zip ⇒ 交给服务端拆包并回放清单。
+ * 只绑一次（这个块每 2 s 会重画）。 */
+function wireJointImport() {
+  const button = $("jointImport");
+  const input = $("jointImportFile");
+  if (!button || !input || button.dataset.wired === "1") return;
+  button.dataset.wired = "1";
+  button.addEventListener("click", () => input.click());
+  input.addEventListener("change", async () => {
+    const file = input.files && input.files[0];
+    input.value = "";
+    if (!file) return;
+    try {
+      const result = await postBlob("/api/observe/joints/import", file);
+      app.jointsLoaded = false;
+      await refreshJoints(true);
+      showMessage(
+        result && result.imported === false
+          ? "这个包已经导入过（整包跳过，没有重复记账）"
+          : `已导入联合整包（${Number((result || {}).members || 0)} 路）`,
+        "ok", "offline",
+      );
+    } catch (error) {
+      showMessage(`导入联合整包失败：${(error && error.message) || error}`, "fail", "offline");
+    }
+  });
+}
+
 function renderJoints() {
   const line = $("jointLine");
   if (!line) return;
+  wireJointImport();
   const rows = Array.isArray(app.joints) ? app.joints : [];
   if (!rows.length) {
     line.hidden = true;

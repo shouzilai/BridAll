@@ -4,7 +4,7 @@
 /* HTTP 与 SSE 只有一个出口：`static/js/transport/client.js`。取名字时沿用页面原来的叫法
  * （`getJson` / `postJson` 就是它的 `jsonGet` / `jsonPost`），调用点一个字都不用改。 */
 const {
-  jsonGet: getJson, jsonPost: postJson, textGet, rangeGet, createStream,
+  jsonGet: getJson, jsonPost: postJson, postBlob, textGet, rangeGet, createStream,
 } = globalThis.PWTransport;
 
 /* 功能域：设备嗅探与卡片（实现在 `static/js/features/devices.js`）。 */
@@ -1049,7 +1049,7 @@ const {
 const offlineDiagnosis = createOfflineDiagnosisFeature({
   dom: (id) => document.getElementById(id),
   state: app,
-  api: { getJson, postJson },
+  api: { getJson, postJson, postBlob },
   models: {
     IMPORT_POLL_MAX, IMPORT_POLL_MS, bundleLabel, bundleScopeNote,
     byteText, importFailureText, importProgressModel, importResultText, offlineSelectedId,

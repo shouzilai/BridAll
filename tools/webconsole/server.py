@@ -777,6 +777,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 # 导入诊断包（切片 8）：请求体是**原样的 zip**，不是 JSON ——
                 # 所以这条路由必须在下面那个 JSON 分支**之前**处理。
                 return self._import_bundle()
+            if path == "/api/observe/joints/import":
+                # 导入联合整包（MULTIOBS-001 / M5）：请求体是**原样的 zip**，不是 JSON。
+                return self._import_joint_bundle()
             if path == "/api/search":
                 # 起一个全文件搜索（L4，需求 PERF-SEARCH-02）：立刻回 202 + task_id，
                 # 进度与命中由 /api/search/<task_id> 查 —— 400 MB 不会让人盯着一个请求等。
@@ -945,6 +948,23 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return self._send_error_json(
                 500, f"{type(error).__name__}: {error}"
             )
+
+    def _import_joint_bundle(self) -> None:
+        """POST /api/observe/joints/import（zip 包）：逐路证据回目录 + 清单回放回账本。"""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            return self._send_error_json(400, "请求体是空的：这里要的是联合整包的 zip")
+        if length > joint_bundle.MAX_TOTAL_BYTES:
+            return self._send_error_json(413, "这一包超过单个包的上限")
+        body = self.rfile.read(length)
+        try:
+            result = joint_bundle.import_bundle(body, self.sessions_dir)
+        except joint_bundle.BundleError as error:
+            return self._send_error_json(400, str(error))
+        return self._send_json(dict(result), status=201)
 
     def _import_bundle(self) -> None:
         """导入一个诊断包（切片 8 /  P3）。
