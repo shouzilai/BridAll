@@ -59,6 +59,12 @@
         part.remove();
       }
       root.dataset.stage = "preview";
+      /* 需求 §4 的三子窗默认：阶段折叠 / 原始展开 / 解码折叠。折叠走的是既有的
+         `data-collapsed="1"` 约定（与主工作区同一套 CSS），不是另写一套。 */
+      for (const id of ["stage", "decoded"]) {
+        const pane = root.querySelector(`.log-pane[data-source="${id}"]`);
+        if (pane) pane.dataset.collapsed = "1";
+      }
       return root;
     }
 

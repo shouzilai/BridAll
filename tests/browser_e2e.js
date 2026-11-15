@@ -1386,6 +1386,25 @@ async function runDesktop(browser) {
     JSON.stringify(noDeadButtons),
   );
 
+  /* 三子窗默认（§4）在克隆里同样成立：阶段折叠 / 原始展开 / 解码折叠（同一套 data-collapsed）。 */
+  const clonePanes = await page.evaluate(() => {
+    const stages = Array.from(document.querySelectorAll('.device-stage'));
+    const other = stages.find((stage) => stage.dataset.focused !== '1');
+    const clone = other ? other.querySelector('.log-grid[data-stage="preview"]') : null;
+    if (!clone) return { ok: false, reason: '没有克隆出来的工作区' };
+    const state = {};
+    for (const id of ['stage', 'raw', 'decoded']) {
+      const pane = clone.querySelector(`.log-pane[data-source="${id}"]`);
+      state[id] = pane ? String(pane.dataset.collapsed || '0') : 'missing';
+    }
+    return { ok: state.raw === '0' && state.stage === '1' && state.decoded === '1', state };
+  });
+  check(
+    '[M3b] 克隆里的三子窗默认与主工作区一致（阶段折叠 / 原始展开 / 解码折叠）',
+    clonePanes.ok === true,
+    JSON.stringify(clonePanes),
+  );
+
   // ---- 逐路切看（M4）：点清单里另一路 ⇒ 页面默认跟到那一路（服务端只换指向，不碰串口）
   const switched = await page.evaluate(async () => {
     const rows = Array.from(document.querySelectorAll('#observeInstances .observe-instance'));
