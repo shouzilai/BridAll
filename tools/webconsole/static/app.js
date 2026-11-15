@@ -845,6 +845,7 @@ const deviceWorkspace = createDeviceWorkspaceFeature({
       createSearchFilterFeature: globalThis.PWFeatureSearchFilter.createSearchFilterFeature,
       createTerminalViewFeature: globalThis.PWFeatureTerminalView.createTerminalViewFeature,
       createCommandInputFeature: globalThis.PWFeatureCommandInput.createCommandInputFeature,
+      createCommandDockFeature: globalThis.PWFeatureCommandDock.createCommandDockFeature,
     },
     /* 这两个域要的模型与主工作区**同一批名字**（组合根里的别名就是同一个实现）。 */
     paneControls: {
@@ -868,6 +869,8 @@ const deviceWorkspace = createDeviceWorkspaceFeature({
     },
     api: { postJson: (...args) => postJson(...args) },
     showMessage: (...args) => showMessage(...args),
+    /* 命令输入行的高度/折叠只认这三个纯函数。 */
+    dock: { CMD_H_DEFAULT, CMD_H_MIN, clampCmdHeight },
   },
   hooks: { statParts: (...args) => lineBase.statParts(...args) },
 });

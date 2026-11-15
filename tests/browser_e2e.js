@@ -1575,6 +1575,8 @@ async function runDesktop(browser) {
       'full-', 'pause-', 'tail-', 'pending-', 'search-', 'regex-', 'prev-', 'next-',
       'exclude-', 'excludeInput-', 'excludeRegex-', 'errorsonly-', 'menu-', 'module-',
       'copy-', 'selectall-', 'clear-', 'download-', 'terminal-', 'cap-',
+      /* 命令输入行（dock）：每份工作区各一份，处理函数都是按实例接的。 */
+      'cmd', 'observeCmd', 'observeLineEnding', 'observeBackspace',
     ];
     const buttons = Array.from(scope.querySelectorAll('button, a, input, select'))
       /* 「选项」面板里的开关由搜索域现建（已接，按这一份的 store 生效）—— 不在这条白名单里算。 */
@@ -1865,6 +1867,38 @@ async function runDesktop(browser) {
     JSON.stringify({
       routeId: cloneSend.routeId,
       posts: keyPosts.slice(-3).map((row) => ({ url: row.url, id: (row.body || {}).instance_id })),
+    }),
+  );
+
+  /* 命令输入行（dock）也是每份都有：在克隆里发一条文本 ⇒ `/api/observe/send` 带这一路的实例号。 */
+  const cloneConsole = await page.evaluate(async () => {
+    const stages = Array.from(document.querySelectorAll('.device-stage'));
+    const other = stages.find((stage) => stage.dataset.focused !== '1');
+    const clone = other ? other.querySelector('.log-grid[data-stage="preview"]') : null;
+    if (!clone) return { ok: false, reason: '没有克隆出来的工作区' };
+    const input = clone.querySelector('[id^="observeCmdInput"]');
+    const send = clone.querySelector('[id^="observeCmdSend"]');
+    const dock = clone.querySelector('[id^="cmdDock"]');
+    if (!input || !send || !dock) {
+      return { ok: false, reason: '克隆里没有命令输入行/dock' };
+    }
+    input.value = 'dock-send-probe';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    send.click();
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    return { ok: true, routeId: String(other.dataset.instanceId || '') };
+  });
+  const sendPosts = (page.__observePosts || []).filter((row) => /\/api\/observe\/send$/.test(row.url));
+  const dockSent = sendPosts.filter((row) => (
+    String(((row.body || {}).instance_id) || '') === cloneConsole.routeId
+    && String(((row.body || {}).text) || '').includes('dock-send-probe')
+  ));
+  check(
+    '[M3b] 克隆里的命令输入行发出去的字节也落到这一路自己的实例',
+    cloneConsole.ok === true && dockSent.length >= 1,
+    JSON.stringify({
+      routeId: cloneConsole.routeId,
+      posts: sendPosts.slice(-3).map((row) => ({ id: (row.body || {}).instance_id, text: (row.body || {}).text })),
     }),
   );
 

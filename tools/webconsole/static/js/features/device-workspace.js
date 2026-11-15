@@ -28,6 +28,7 @@
     const { createPaneControlsFeature, createSearchFilterFeature, createTerminalViewFeature } =
       models.features;
     const { createCommandInputFeature } = models.features;
+    const { createCommandDockFeature } = models.features;
     const statParts = (deps.hooks && deps.hooks.statParts) || (() => ({ short: "", long: "" }));
 
     /** key → { root, store, dom, domFeature } */
@@ -54,13 +55,10 @@
       };
       fix(root);
       root.setAttribute(WORKSPACE_ATTR, key);
-      /* ⚠️ 还没接的功能域**连节点都不要克隆**：结果层与窗口底部命令行
-         都是点一次就会改状态的东西，克隆一份等于第二套没人接的输入框
-         （实测：主工作区的「文本排除」输入框曾因此失灵）。
-         搜索/筛选行、「选项」面板与键盘接管圆点（`pane-capture`）**已经接了**。 */
-      for (const part of root.querySelectorAll(
-        ".result-layer, .pane-foot",
-      )) {
+      /* ⚠️ 还没接的功能域**连节点都不要克隆**：结果层点一次就会改状态，克隆一份等于
+         第二套没人接的节点。搜索/筛选行、「选项」面板、键盘接管圆点（`pane-capture`）
+         与窗口底部命令输入行（`.pane-foot`）**已经接了**。 */
+      for (const part of root.querySelectorAll(".result-layer")) {
         part.remove();
       }
       /* 工具栏里只留**已接的域**：终端视图、暂停/跳尾、下载、统计。
@@ -233,6 +231,21 @@
         },
       });
       entry.command.wirePaneCapture();
+      /* 命令输入行也在每一份里（需求 §4：不能用删输入控件实现并排）——
+         高度/折叠是**这一份自己的阅读偏好**，不写回主偏好。 */
+      entry.dock = createCommandDockFeature({
+        dom,
+        state: entry.state,
+        models: models.dock,
+        hooks: {
+          savePrefs: () => {},
+          /* 底栏实测高度只写**自己这一窗**的 CSS 变量（主工作区那份写它自己的）。 */
+          syncPaneFootHeight: () => syncFootHeight(dom),
+        },
+      });
+      entry.dock.wire();
+      entry.dock.apply();
+      entry.command.wireConsoleInput();
       wireControls(root, entry);
       mounted.set(name, entry);
       refreshControls(entry);
@@ -376,6 +389,19 @@
       return true;
     }
 
+    /** 底栏占多高：只量、只写**这一窗**的 `--pane-foot-h`（与阅读偏好域同一口径）。 */
+    function syncFootHeight(lookup) {
+      const pane = lookup("pane-decoded");
+      const foot = lookup("paneFootDecoded");
+      if (!pane || !foot) return 0;
+      const height = Math.round(foot.offsetHeight);
+      const current = parseFloat(pane.style.getPropertyValue("--pane-foot-h"));
+      if (!Number.isFinite(current) || Math.abs(current - height) >= 1) {
+        pane.style.setProperty("--pane-foot-h", `${height}px`);
+      }
+      return height;
+    }
+
     /**
      * 告诉这一份工作区“它这一路现在是什么状态、哪个口”（键盘接管与发送都靠它）：
      * 就地改进 `entry.state.observe`（不换引用），然后重画接管标记。
@@ -412,6 +438,8 @@
         /* 落后多少行 = 模型行数 − 已画行数（暂停 / 没看过的那部分）。不另立一份计数。 */
         source.pending = Math.max(0, source.lines.length - source.rendered);
       }
+      /* 底栏（常驻说明 + 命令输入行）的高低会随内容变：每一轮重量一次，写自己这一窗的变量。 */
+      if (entry.dock) entry.dock.apply();
       entry.controls.updateLogIndicators(entry.store);
     }
 
