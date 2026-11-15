@@ -647,6 +647,39 @@ def check_multi_device_instances() -> None:
             f"before={shown_before} after={fallback}",
         )
 
+        # ---- 逐路切看（M4）：只换页面默认指向，不连、不断、不碰串口
+        holding_ids = [
+            str(row.get("instance_id"))
+            for row in (observe().get("instances") or [])
+            if row.get("holding")
+        ]
+        check("切看前至少两路在跑", len(holding_ids) >= 2, str(holding_ids))
+        target_id = next(
+            (iid for iid in holding_ids if iid != str(observe().get("instance_id") or "")), ""
+        )
+        status, payload = running.call("POST", "/api/observe/focus", {"instance_id": target_id})
+        shown = payload.get("observe") or {}
+        check("切看另一路 = 200", status == 200, str(status))
+        check(
+            "页面默认跟到那一路（顶层 instance_id 换成它）",
+            str(shown.get("instance_id") or "") == target_id,
+            f"target={target_id} shown={shown.get('instance_id')}",
+        )
+        still_holding = [
+            str(row.get("instance_id"))
+            for row in (shown.get("instances") or [])
+            if row.get("holding")
+        ]
+        check(
+            "切看不动任何一路的串口（在跑的那几路照旧握着）",
+            sorted(still_holding) == sorted(holding_ids),
+            f"{holding_ids} -> {still_holding}",
+        )
+        status, _ = running.call("POST", "/api/observe/focus", {"instance_id": "inst-404"})
+        check("切看没有的那一路 = 400", status == 400, str(status))
+        status, _ = running.call("POST", "/api/observe/focus", {})
+        check("切看没指名 = 400", status == 400, str(status))
+
         # ---- 未知实例号
         status, payload = running.call(
             "POST", "/api/observe/send", {"mode": "text", "text": "x", "instance_id": "inst-404"}
@@ -703,6 +736,11 @@ def check_multi_device_instances() -> None:
             "",
         )
         check(
+            "清单只列正在跑的那几路（断开再重连不多出同名行）",
+            "if (!row.holding) continue;" in model_text,
+            "",
+        )
+        check(
             "状态区里有清单容器，默认 hidden（单设备高度不变）",
             'class="observe-instances" id="observeInstances" hidden' in html_text,
             "",
@@ -719,6 +757,18 @@ def check_multi_device_instances() -> None:
             "清单函数真的接进了页面的模型表（不是只在模型文件里）",
             app_text.count("instanceList") >= 2,
             str(app_text.count("instanceList")),
+        )
+        check(
+            "清单行是按钮、当前那一路带 aria-current（点一行＝切看那一路）",
+            'document.createElement("button")' in screen_text
+            and 'setAttribute("aria-current"' in screen_text
+            and "wireInstanceList(host);" in screen_text,
+            "",
+        )
+        check(
+            "切看走页面唯一的传输出口",
+            'postJson("/api/observe/focus", { instance_id: wanted })' in screen_text,
+            "",
         )
     finally:
         running.close()

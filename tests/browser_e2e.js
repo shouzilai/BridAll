@@ -623,6 +623,39 @@ async function runDesktop(browser) {
   );
   await shot(page, 'desktop-05-instances.png');
 
+  // ---- 逐路切看（M4）：点清单里另一路 ⇒ 页面默认跟到那一路（服务端只换指向，不碰串口）
+  const switched = await page.evaluate(async () => {
+    const rows = Array.from(document.querySelectorAll('#observeInstances .observe-instance'));
+    const other = rows.find((row) => row.dataset.focused !== '1');
+    if (!other) return { ok: false, reason: '没有第二条可切的', rows: rows.length };
+    const wanted = String(other.dataset.instanceId || '');
+    other.click();
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      const state = await (await fetch('/api/state')).json();
+      const shown = String(((state.observe || {}).instance_id) || '');
+      if (shown === wanted) return { ok: true, wanted, shown };
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    return { ok: false, wanted, reason: '切看之后默认实例没跟过去' };
+  });
+  check('点清单里另一路即切看那一路', switched.ok === true, JSON.stringify(switched));
+  let focusedNow = '';
+  try {
+    await page.waitForFunction(
+      (wanted) => {
+        const row = document.querySelector(
+          '#observeInstances .observe-instance[data-instance-id="' + wanted + '"]',
+        );
+        return row && row.dataset.focused === '1' && row.getAttribute('aria-current') === 'true';
+      },
+      switched.wanted, { timeout: 15000 },
+    );
+    focusedNow = switched.wanted;
+  } catch (error) {
+    focusedNow = '';
+  }
+  check('清单上标出“正在看的那一路”（aria-current）', Boolean(focusedNow), focusedNow);
+
   const released = await page.evaluate(async (instanceId) => {
     const response = await fetch('/api/observe/disconnect', {
       method: 'POST',
@@ -646,6 +679,7 @@ async function runDesktop(browser) {
     backToSingle = false;
   }
   check('只剩一路时清单又收起来（第一路仍连着）', backToSingle, '');
+
 
   // ⚠️ 收尾必须**断开**：串口 owner 是**服务端**唯一的（一个进程只握着一条口），
   // 而窄屏那一段是**同一个服务**的另一个上下文 —— 桌面段不放手，窄屏段就连不上

@@ -913,10 +913,11 @@ const observeScreen = createObserveScreenFeature({
   state: app,
   models: {
     SAY_DEFAULT, SAY_LEVELS, SAY_LEVEL_IDS, SAY_RAW, compactDuration, decodeReadyToShow,
-    decodeWhySay, identityHoverTitle, instanceList, observeCombination, observeCounters,
-    observeIdentitySay, observeNotice, observeStats, say, sayBlock, sayTitle, seg,
-    selectedSniffCard,
+    decodeWhySay, identityHoverTitle, instanceId, instanceList, observeCombination,
+    observeCounters, observeIdentitySay, observeNotice, observeStats, say, sayBlock, sayTitle,
+    seg, selectedSniffCard,
   },
+  api: { postJson },
   hooks: {
     receivingStore: (...args) => logViews.receivingStore(...args), showMessage: (...args) => toast.showMessage(...args), updateLogIndicators: (...args) => paneControls.updateLogIndicators(...args),
     /* 行号基准域装配在后 ⇒ 延迟取。 */

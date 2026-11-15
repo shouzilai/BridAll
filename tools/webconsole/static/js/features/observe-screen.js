@@ -15,14 +15,15 @@
   "use strict";
 
   function createObserveScreenFeature(deps) {
-    const { dom, state, models, hooks } = deps;
+    const { dom, state, models, hooks, api } = deps;
     const $ = dom;
     const app = state;
+    const { postJson } = api;
     const {
       SAY_DEFAULT, SAY_LEVELS, SAY_LEVEL_IDS, SAY_RAW, compactDuration, decodeReadyToShow,
-      decodeWhySay, identityHoverTitle, instanceList, observeCombination, observeCounters,
-      observeIdentitySay, observeNotice, observeStats, say, sayBlock, sayTitle, seg,
-      selectedSniffCard,
+      decodeWhySay, identityHoverTitle, instanceId, instanceList, observeCombination,
+      observeCounters, observeIdentitySay, observeNotice, observeStats, say, sayBlock, sayTitle,
+      seg, selectedSniffCard,
     } = models;
     const {
       applyRowLayout, collapsePane, expandPane, receivingStore, renderObserve, resetSources,
@@ -345,10 +346,12 @@ function startLiveWindows() {
  * ⚠️ 这里**只换选中项**：不连接、不打开串口、不发字节。
  * ⚠️ 能力是**逐路**声明的：不做“拿参考目标的能力套所有板子”那种事 ——
  * 所以选项上直接写清这一路有没有解码 / 身份，而不是等用户点了才发现不支持。 */
-/* 逐设备清单（MULTIOBS-001 / M4 第一步）：**只显示事实**，不做连接控制。
+/* 逐设备清单（MULTIOBS-001 / M4）：**看得见 + 能切看**，但不做连接控制。
  *
- * 一台设备时整块隐藏 —— 单设备的界面与以前逐像素相同（它也不占高度）。
- * 行里只放“这一路是谁、什么状态”；收发字节与实例号进悬停（屏幕不铺开）。 */
+ * 少于两路（含“一台都没在跑”）时整块隐藏 —— 单设备的界面与以前逐像素相同。
+ * 行里只放“这一路是谁、什么状态”；收发字节与实例号进悬停（屏幕不铺开）。
+ * 点一行 = 让**页面改看那一路**（只换指向：不连、不断、不碰串口）；
+ * 当前正在看的那一行带 `aria-current`。 */
 function renderInstanceList(observe) {
   const host = $("observeInstances");
   if (!host) return;
@@ -359,19 +362,55 @@ function renderInstanceList(observe) {
     return;
   }
   host.hidden = false;
+  const focused = instanceId(observe);
   const fragment = document.createDocumentFragment();
   for (const row of rows) {
-    const line = document.createElement("div");
+    const line = document.createElement("button");
+    line.type = "button";
     line.className = "observe-instance";
     line.dataset.instanceId = row.id;
     line.dataset.holding = row.holding ? "1" : "0";
+    const current = Boolean(focused) && row.id === focused;
+    line.dataset.focused = current ? "1" : "0";
+    line.setAttribute("aria-current", current ? "true" : "false");
     line.textContent = `${row.label} · ${row.state || "未知"}`;
-    line.title = [row.id, row.port, `RX ${row.rx} B / TX ${row.tx} B`]
+    line.title = [
+      row.id,
+      row.port,
+      `RX ${row.rx} B / TX ${row.tx} B`,
+      current ? "页面正在看这一路" : "点一下：页面改看这一路",
+    ]
       .filter((part) => String(part || "").trim())
       .join(" · ");
     fragment.appendChild(line);
   }
   host.replaceChildren(fragment);
+  wireInstanceList(host);
+}
+
+/* 清单只绑一次委托：每 2 s 都会重画，逐行绑监听会越积越多。 */
+function wireInstanceList(host) {
+  if (host.dataset.wired === "1") return;
+  host.dataset.wired = "1";
+  host.addEventListener("click", (event) => {
+    const line = event.target && event.target.closest ? event.target.closest(".observe-instance") : null;
+    if (!line || !host.contains(line)) return;
+    const wanted = String(line.dataset.instanceId || "");
+    if (!wanted || wanted === instanceId(app.observe)) return;
+    focusInstance(wanted);
+  });
+}
+
+/* 切看那一路：服务端只换默认指向（不碰串口），页面拿返回的快照重画。
+ * 失败就把服务端那句话原样说出来 —— 不自己编“切看成功了”。 */
+async function focusInstance(wanted) {
+  try {
+    const payload = await postJson("/api/observe/focus", { instance_id: wanted });
+    const next = (payload && payload.observe) || null;
+    if (next) renderObserve(next);
+  } catch (error) {
+    showMessage(`切看这一路失败：${(error && error.message) || error}`, "fail", "observe");
+  }
 }
 
 function renderObserveTargets(observe) {

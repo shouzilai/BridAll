@@ -329,6 +329,26 @@ class ObserveCenter:
             self._default_instance = (holding or mine or [""])[-1]
         return self.snapshot()
 
+    # ------------------------------------------------------- 逐路切看（M4）
+    def focus(self, instance_id: str) -> dict[str, Any]:
+        """页面改看哪一路（**只换默认指向**：不连、不断、不碰串口）。
+
+        ⚠️ 只接受**已知**的实例号：凭空编一个号不能说"切成功了"。
+        ⚠️ 这一路断没断开不影响切换 —— 断开的容器照样能被看（页面显示它的
+        "未连接"与最后那份状态），切过去之后重连就作用于它，这正是逐设备面板要的行为。
+        """
+        wanted = str(instance_id or "")
+        if not wanted:
+            raise ObserveError("切看要指名是哪一路（instance_id）", status=400)
+        with self._lock:
+            if wanted not in self._instances:
+                raise ObserveError(
+                    f"没有这一路观察 {wanted!r}：现在有 {sorted(self._instances) or '（一路都没有）'}",
+                    status=400,
+                )
+            self._default_instance = wanted
+        return self.snapshot()
+
     def connect(
         self,
         device_key: str,

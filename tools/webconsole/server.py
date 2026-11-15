@@ -1084,6 +1084,12 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                     instance_id=str(body.get("instance_id") or "") or None)},
                 status=202,
             )
+        if path == "/api/observe/focus":
+            # 逐路切看（MULTIOBS-001 / M4）：只把页面默认指向换成**另一路已存在的实例**，
+            # 不连、不断、不碰串口。未知 / 空实例号当场 400（不能让页面以为切成功了）。
+            return self._send_json(
+                {"observe": self.observe.focus(str(body.get("instance_id") or ""))}
+            )
         if path == "/api/observe/send":
             # 一次发送：文本（正文 + 所选行结束符）或纯十六进制。
             # 非法输入会以 400 回来，并且**一个字节也不会发出去**。

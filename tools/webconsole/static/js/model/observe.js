@@ -361,7 +361,9 @@
   /* 逐设备清单（MULTIOBS-001 / M4）：`observe.instances[]` → 页面要画的几行。
    *
    * 只做**归一化**：写不出半个字就当没有（空实例号直接丢弃），也不替服务端排序。
-   * 一台设备时该不该显示由调用方决定（本函数只回事实）。 */
+   * ⚠️ 只列**正在跑的那几路**（`holding`）：已经关掉的容器先不占屏幕——
+   *   “断开再重连”不该在单设备用户眼前多出两行同名设备（单设备观感零变化）。
+   *   已关闭的容器等 M3b 的“每设备一个容器”再以容器形式留下。 */
   function instanceList(observe) {
     const rows = Array.isArray(observe && observe.instances) ? observe.instances : [];
     const out = [];
@@ -369,6 +371,7 @@
       if (!row || typeof row !== "object") continue;
       const id = String(row.instance_id || "");
       if (!id) continue;
+      if (!row.holding) continue;
       out.push({
         id,
         port: String(row.port || ""),
