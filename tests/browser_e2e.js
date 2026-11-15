@@ -1414,8 +1414,9 @@ async function runDesktop(browser) {
     const scope = clone ? clone.closest('.log-grid') || clone.parentElement : null;
     if (!scope) return { ok: false, reason: '没有克隆出来的工作区' };
     const buttons = Array.from(scope.querySelectorAll('button, a, input, select'))
-      /* 已经接上的域允许出现（现在只有「全屏」）；其余一律不许摆。 */
-      .filter((node) => !String(node.id || '').startsWith('full-'))
+      /* 已经接上的域允许出现（全屏、暂停/跳尾/未读药丸）；其余一律不许摆。 */
+      .filter((node) => !['full-', 'pause-', 'tail-', 'pending-']
+        .some((prefix) => String(node.id || '').startsWith(prefix)))
       .map((node) => String(node.id || node.className || node.tagName));
     return { ok: buttons.length === 0, buttons: buttons.slice(0, 6) };
   });
@@ -1482,6 +1483,79 @@ async function runDesktop(browser) {
     '[M3b] 克隆里的全屏只作用于它自己（主工作区全屏状态不受影响）',
     cloneFull.ok === true,
     JSON.stringify(cloneFull),
+  );
+
+  /* 已接的域：暂停 / 跳尾 / 未读药丸。
+     暂停只冻结**这一路自己的画面**，采集与证据落盘照旧；跳尾把冻结期间的行按原顺序补齐。 */
+  const clonePause = await page.evaluate(async () => {
+    const stages = Array.from(document.querySelectorAll('.device-stage'));
+    const other = stages.find((stage) => stage.dataset.focused !== '1');
+    const clone = other ? other.querySelector('.log-grid[data-stage="preview"]') : null;
+    if (!clone) return { ok: false, reason: '没有克隆出来的工作区' };
+    const routeId = String(other.dataset.instanceId || '');
+    const pane = clone.querySelector('.log-pane[data-source="raw"]');
+    const pause = pane ? pane.querySelector('[id^="pause-raw"]') : null;
+    const tail = pane ? pane.querySelector('[id^="tail-raw"]') : null;
+    const pill = pane ? pane.querySelector('[id^="pending-raw"]') : null;
+    const lines = pane ? pane.querySelector('[id^="lines-raw"]') : null;
+    if (!pause || !tail || !pill || !lines) {
+      return {
+        ok: false,
+        reason: '克隆里缺少暂停/跳尾/药丸/行容器',
+        ids: Array.from((pane || clone).querySelectorAll('[id]'))
+          .map((node) => String(node.id || '')).slice(0, 14),
+      };
+    }
+    pause.click();
+    const frozen = lines.children.length;
+    const afterPause = {
+      label: String(pause.textContent || '').trim(),
+      pressed: pause.getAttribute('aria-pressed'),
+    };
+    const response = await fetch('/api/observe/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'text', text: 'pause-probe', line_ending: 'crlf', instance_id: routeId,
+      }),
+    });
+    /* 等这一路自己的缓冲长大（设备标签上写着行数）：采集在跑，而画面应该冻住。 */
+    const tabLines = () => {
+      const tab = document.querySelector(
+        '#observeInstances .observe-instance[data-instance-id="' + routeId + '"]',
+      );
+      const match = /(\d+)\s*行/.exec(String((tab || {}).textContent || ''));
+      return match ? Number(match[1]) : 0;
+    };
+    const before = tabLines();
+    for (let attempt = 0; attempt < 40 && tabLines() <= before; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    /* 等它自己的 2 s 重画跑过一拍（那一拍会同步新行，也会重写按钮与药丸）。 */
+    await new Promise((resolve) => setTimeout(resolve, 2400));
+    const frozenNow = lines.children.length;
+    const pillShown = pill.hidden === false;
+    const pillCount = Number(String((pill.querySelector('span') || {}).textContent || '0'));
+    tail.click();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const afterTail = lines.children.length;
+    const pillAfterTail = pill.hidden;
+    const stillPaused = String(pause.textContent || '').trim();
+    pause.click();   // 复原：继续（后面的判据不指望它停在冻结态）
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    return {
+      ok: Boolean(response.ok)
+        && afterPause.label === '继续' && afterPause.pressed === 'true'
+        && frozenNow === frozen && pillShown && pillCount > 0
+        && afterTail > frozenNow && pillAfterTail === true && stillPaused === '继续',
+      sent: Boolean(response.ok), routeId, frozen, frozenNow, pillShown, pillCount,
+      afterTail, pillAfterTail, afterPause, stillPaused,
+    };
+  });
+  check(
+    '[M3b] 克隆里的暂停只冻结这一路（采集照旧、药丸记账、跳尾补齐）',
+    clonePause.ok === true,
+    JSON.stringify(clonePause),
   );
 
   // ---- 逐路切看（M4）：点清单里另一路 ⇒ 页面默认跟到那一路（服务端只换指向，不碰串口）

@@ -826,7 +826,10 @@ const deviceWorkspace = createDeviceWorkspaceFeature({
       ...globalThis.PWModelLogSource,
       ...globalThis.PWModelFormat,
     },
-    store: { createLogStore: globalThis.PWModelLogStore.createLogStore },
+    store: {
+      createLogStore: globalThis.PWModelLogStore.createLogStore,
+      setPaused: globalThis.PWModelLogStore.setPaused,
+    },
     dom: { createStoreDomFeature: globalThis.PWFeatureStoreDom.createStoreDomFeature },
   },
 });

@@ -2393,6 +2393,20 @@ def check_frontend_models_live_outside_the_page() -> None:
         and "document.getElementById(id)" not in device_ws,
         "",
     )
+    # 已接的域：暂停/跳尾/未读药丸。冻结的是**画面**，行照旧进模型（与主工作区同一套语义）。
+    check(
+        "第二份工作区的暂停只冻结画面（行照旧进模型，暂停与继续都走既有状态动作）",
+        "setPaused(store, id, paused)" in device_ws
+        and "const added = source.paused ? 0 : entry.domFeature.renderPending" in device_ws
+        and "setPaused: globalThis.PWModelLogStore.setPaused" in app_js,
+        "",
+    )
+    check(
+        "第二份工作区保留已接的行流控件（暂停/跳尾/未读药丸），未接的工具栏控件不克隆",
+        ".pending-pill" not in device_ws
+        and '.pane-tools > :not([id^="pause-"]):not([id^="tail-"])' in device_ws,
+        "",
+    )
     # 每设备一套窗口的前提是 **id 不重名**（基线里 `observeLineEnding` 曾经有两份）。
     page_ids = re.findall(r'\bid="([^"]+)"', index_html)
     duplicated = sorted({name for name in page_ids if page_ids.count(name) > 1})

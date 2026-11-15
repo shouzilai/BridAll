@@ -7,9 +7,9 @@
  * - store：`PWModelLogStore.createLogStore()`（每个窗口一份 view 状态，这里再要一份）；
  * - 渲染：`PWFeatureStoreDom.createStoreDomFeature()`（行节点、追加、裁剪、贴尾，全是现成的）。
  *
- * ⚠️ 这一层**只负责“把一份工作区立起来并把行画进去”**。工具栏上的搜索/筛选/暂停/全屏
- * 等控件按域逐个接（每个域都要自己的 store + 自己的 dom）—— 在那之前调用方**不要**把
- * 这一份挂到可见位置，否则用户会看到一排点了没反应的按钮。
+ * ⚠️ 这一层负责“把一份工作区立起来、把行画进去”，并按**域**接控件（每个域都要自己的
+ * store + 自己的 dom）。已接：全屏、暂停/跳尾/未读药丸。**没接的域连节点都不克隆** ——
+ * 摆一排点了没反应的按钮比没有更糟；接一个域才放一个。
  */
 (function (global) {
   "use strict";
@@ -22,7 +22,7 @@
       acceptItem, beijingClock, isWatched, lineTime, markRendered, resetView, trimSource,
       visibleItem, visibleLineText,
     } = models.log;
-    const { createLogStore } = models.store;
+    const { createLogStore, setPaused } = models.store;
     const { createStoreDomFeature } = models.dom;
 
     /** key → { root, store, dom, domFeature } */
@@ -53,9 +53,21 @@
          克隆一份就等于第二套同名的输入框与菜单，事件与状态会互相干扰
          （实测：主工作区的「文本排除」输入框就此失灵）。 */
       for (const part of root.querySelectorAll(
-        ".pane-menu, .pane-find, .pane-notice, .pending-pill, .result-layer, .pane-capture,"
-        + " .pane-tools, .pane-foot",
+        ".pane-menu, .pane-find, .pane-notice, .result-layer, .pane-capture, .pane-foot",
       )) {
+        part.remove();
+      }
+      /* 工具栏里只留**已接的域**：暂停/跳尾（由 `wireControls()` 一个窗一个窗接）。
+         终端视图、向前加载、下载、统计还没接 —— 不摆点了没反应的控件。 */
+      for (const part of Array.from(root.querySelectorAll(
+        '.pane-tools > :not([id^="pause-"]):not([id^="tail-"])',
+      ))) {
+        part.remove();
+      }
+      /* 测试阶段那一窗是**卡片**（没有“行”），它的暂停/药丸/跳尾属于卡片域，本轮不接。 */
+      for (const part of Array.from(root.querySelectorAll(
+        '[id^="pause-stage"], [id^="tail-stage"], [id^="pending-stage"]',
+      ))) {
         part.remove();
       }
       /* 已接的域：**全屏**（只作用于这一份工作区自己）。其余 `.fold-ico`（收起筛选行）
@@ -84,6 +96,8 @@
       if (existing) {
         /* ⚠️ 容器每轮重画会 `replaceChildren()`：同一份工作区的根必须**放回去**。 */
         if (container && existing.root.parentNode !== container) container.appendChild(existing.root);
+        /* 每 2 s 重画都会走到这里：药丸/暂停文案趁这一拍对齐模型（暂停中没有新行时也一样）。 */
+        refreshControls(existing);
         return existing;
       }
       if (!template) throw new Error("没有可克隆的工作区模板");
@@ -96,6 +110,11 @@
         if (!source) continue;
         source.el = dom(`lines-${id}`);
         source.pane = dom(`pane-${id}`);
+        /* 已接的域：暂停 / 跳尾 / 未读药丸（都是**行流**窗口才有的控件）。 */
+        source.pauseBtn = dom(`pause-${id}`);
+        source.tailBtn = dom(`tail-${id}`);
+        source.pill = dom(`pending-${id}`);
+        source.pillCount = dom(`pendingCount-${id}`);
       }
       const domFeature = createStoreDomFeature({
         dom,
@@ -113,9 +132,76 @@
         },
       });
       const entry = { key: name, root, store, dom, domFeature, pushed: {} };
-      wireFullScreen(root);
+      wireControls(root, entry);
       mounted.set(name, entry);
+      refreshControls(entry);
       return entry;
+    }
+
+    /**
+     * 行流窗口的控件（暂停 / 跳尾 / 未读药丸）：与主工作区**同一套语义** ——
+     * 暂停只冻结这一路**画面**，采集与证据落盘照旧；跳尾把冻结期间的行按原顺序补齐。
+     * ⚠️ 每个窗只碰自己那一份 store 与那一份 DOM，不读 `app`（两份工作区各看各的）。
+     */
+    function wireControls(root, entry) {
+      wireFullScreen(root);
+      const store = entry.store;
+      for (const pane of Array.from(root.querySelectorAll(".log-pane"))) {
+        const id = String(pane.dataset.source || "");
+        const source = store.sources[id];
+        if (!source) continue;
+        if (source.pauseBtn) {
+          source.pauseBtn.addEventListener("click", () => {
+            const paused = !source.paused;
+            setPaused(store, id, paused);
+            if (!paused) {
+              /* 继续 = 补齐冻结期间到达的行（一行都不丢），再看要不要贴尾。 */
+              entry.domFeature.renderPending(store, id);
+              if (source.el && source.followTail) source.el.scrollTop = source.el.scrollHeight;
+            }
+            refreshControls(entry);
+          });
+        }
+        if (source.tailBtn) source.tailBtn.addEventListener("click", () => jumpLatest(entry, id));
+        if (source.pill) source.pill.addEventListener("click", () => jumpLatest(entry, id));
+      }
+    }
+
+    /**
+     * “补齐并跳到最新”，只作用于这一路的那一窗：暂停时也照做（视图与模型对齐，暂停状态不变）——
+     * 与主工作区的 `jumpToLatest()` 口径相同。
+     */
+    function jumpLatest(entry, id) {
+      const source = entry.store.sources[id];
+      if (!source) return;
+      entry.domFeature.renderPending(entry.store, id);
+      source.followTail = true;
+      source.pending = 0;
+      if (source.el) source.el.scrollTop = source.el.scrollHeight;
+      refreshControls(entry);
+    }
+
+    /** 把“冻结了多少行”“暂停还是继续”这类状态写回这一份工作区自己的按钮与药丸。 */
+    function refreshControls(entry) {
+      for (const id of SOURCE_IDS) {
+        const source = entry.store.sources[id];
+        if (!source) continue;
+        if (source.pauseBtn) {
+          source.pauseBtn.setAttribute("aria-pressed", source.paused ? "true" : "false");
+          source.pauseBtn.textContent = source.paused ? "继续" : "暂停";
+          source.pauseBtn.title = source.paused
+            ? "这一路已冻结：采集与证据落盘仍在继续。点“继续”按原顺序补齐冻结期间到达的行"
+            : "只冻结这一路的画面：采集与证据落盘继续。暂停期间到达的行一行都不会丢";
+        }
+        /* 落后多少行是**算出来的**（模型行数 − 已画行数），不另立一份计数。 */
+        const behind = Math.max(0, source.lines.length - source.rendered);
+        if (source.pillCount) source.pillCount.textContent = String(behind);
+        if (source.pill) {
+          source.pill.hidden = behind === 0;
+          const label = SOURCE_BY_ID[id] ? SOURCE_BY_ID[id].label : id;
+          source.pill.title = `${label}：${behind} 行还没显示（点一下补齐并跳到最新）`;
+        }
+      }
     }
 
     /**
@@ -137,7 +223,8 @@
       }
     }
 
-    /** 往某一窗推一批行（与主工作区同一条路径：`renderPending`）。 */
+    /** 往某一窗推一批行（与主工作区同一条路径：`renderPending`）。
+     * ⚠️ 暂停中的那一窗**只进模型不画** —— 冻结的是画面，采集与证据不归这里管。 */
     function pushLines(key, sourceId, lines) {
       const entry = mounted.get(String(key || "").trim());
       if (!entry) return 0;
@@ -147,7 +234,9 @@
         source.lines.push(String(text));
         if (Array.isArray(source.seqs)) source.seqs.push(null);
       }
-      return entry.domFeature.renderPending(entry.store, sourceId);
+      const added = source.paused ? 0 : entry.domFeature.renderPending(entry.store, sourceId);
+      refreshControls(entry);
+      return added;
     }
 
     /**
@@ -188,7 +277,7 @@
     }
 
     return Object.freeze({
-      domFor, lineCount, keys, mount, pushLines, scopedClone, syncLines, unmount,
+      domFor, lineCount, keys, mount, pushLines, refreshControls, scopedClone, syncLines, unmount,
     });
   }
 
