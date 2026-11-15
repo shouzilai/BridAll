@@ -647,6 +647,13 @@ const paneControls = createPaneControlsFeature({
   hooks: {
     /* 六样都是别的功能域的 const 别名（装配在前/后）⇒ 一律延迟取。 */
     evidenceSession: (...args) => observeScreen.evidenceSession(...args),
+    /* 收起筛选行要还给日志区的高度：写页面根这一个地方（额外工作区传空实现）。 */
+    foldGain: (gain) => {
+      const root = document.documentElement;
+      if (root.style.getPropertyValue("--pane-fold-gain") !== gain) {
+        root.style.setProperty("--pane-fold-gain", gain);
+      }
+    },
     isAttached: (...args) => sourceIsolation.isAttached(...args),
     renderBundleEntry: (...args) => offlineDiagnosis.renderBundleEntry(...args),
     stageIndicators: (...args) => stagePane.stageIndicators(...args),
@@ -818,6 +825,7 @@ const { buildWorkspace } = workspaceWiring;
  * 实现住在 `static/js/features/device-workspace.js`：克隆同一套窗口 → 另一份 DOM + 另一份 store，
  * 行仍然走**同一个** `createStoreDomFeature()`。这里只把名字交给观察屏那一域。 */
 const deviceWorkspace = createDeviceWorkspaceFeature({
+  state: app,
   models: {
     workspace: globalThis.PWModelWorkspace,
     sources: { SOURCE_IDS, SOURCE_BY_ID },
@@ -831,7 +839,22 @@ const deviceWorkspace = createDeviceWorkspaceFeature({
       setPaused: globalThis.PWModelLogStore.setPaused,
     },
     dom: { createStoreDomFeature: globalThis.PWFeatureStoreDom.createStoreDomFeature },
+    /* 已接的域：用**真身工厂**（不另写投影/搜索），每个工作区各建一份、各绑自己的 store 与 DOM。 */
+    features: {
+      createPaneControlsFeature: globalThis.PWFeaturePaneControls.createPaneControlsFeature,
+      createSearchFilterFeature: globalThis.PWFeatureSearchFilter.createSearchFilterFeature,
+    },
+    /* 这两个域要的模型与主工作区**同一批名字**（组合根里的别名就是同一个实现）。 */
+    paneControls: {
+      SOURCE_BY_ID, SOURCE_IDS, SOURCE_LABEL, SPLIT_MAX, SPLIT_MIN, byteText, compileExclude,
+      compileQuery, excludeActive, excludedCount, sessionEvidenceLink, totalHits, windowNote,
+    },
+    searchFilter: {
+      SOURCE_BY_ID, SOURCE_IDS, compileQuery, excludedCount, locateHit, parseLine, terminalCopyText,
+      totalHits, viewItems, viewText,
+    },
   },
+  hooks: { statParts: (...args) => lineBase.statParts(...args) },
 });
 
 

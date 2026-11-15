@@ -15,8 +15,8 @@
   "use strict";
 
   function createDeviceWorkspaceFeature(deps) {
-    const { models } = deps;
-    const { WORKSPACE_ATTR, ID_REF_ATTRS, scopedId } = models.workspace;
+    const { models, state } = deps;
+    const { WORKSPACE_ATTR, ID_REF_ATTRS, baseIdOf, scopedId } = models.workspace;
     const { SOURCE_IDS, SOURCE_BY_ID } = models.sources;
     const {
       acceptItem, beijingClock, isWatched, lineTime, markRendered, resetView, trimSource,
@@ -24,6 +24,9 @@
     } = models.log;
     const { createLogStore, setPaused } = models.store;
     const { createStoreDomFeature } = models.dom;
+    /* 已接的功能域：**用真身**（同一个工厂），不另写一份投影/搜索实现。 */
+    const { createPaneControlsFeature, createSearchFilterFeature } = models.features;
+    const statParts = (deps.hooks && deps.hooks.statParts) || (() => ({ short: "", long: "" }));
 
     /** key → { root, store, dom, domFeature } */
     const mounted = new Map();
@@ -49,11 +52,12 @@
       };
       fix(root);
       root.setAttribute(WORKSPACE_ATTR, key);
-      /* ⚠️ 没接的功能域**连节点都不要克隆**：菜单/筛选行/结果层里全是表单控件，
-         克隆一份就等于第二套同名的输入框与菜单，事件与状态会互相干扰
-         （实测：主工作区的「文本排除」输入框就此失灵）。 */
+      /* ⚠️ 还没接的功能域**连节点都不要克隆**：结果层、键盘接管按钮、窗口底部命令行
+         都是点一次就会改状态的东西，克隆一份等于第二套没人接的输入框
+         （实测：主工作区的「文本排除」输入框曾因此失灵）。
+         搜索/筛选行与「选项」面板**已经接了**（它们的处理函数只认这一份的 store 与 DOM）。 */
       for (const part of root.querySelectorAll(
-        ".pane-menu, .pane-find, .pane-notice, .result-layer, .pane-capture, .pane-foot",
+        ".result-layer, .pane-capture, .pane-foot",
       )) {
         part.remove();
       }
@@ -64,9 +68,14 @@
       ))) {
         part.remove();
       }
-      /* 测试阶段那一窗是**卡片**（没有“行”），它的暂停/药丸/跳尾属于卡片域，本轮不接。 */
+      /* 测试阶段那一窗是**卡片**（没有“行”），它的暂停/药丸/跳尾/筛选/菜单属于卡片域，本轮不接。 */
       for (const part of Array.from(root.querySelectorAll(
         '[id^="pause-stage"], [id^="tail-stage"], [id^="pending-stage"]',
+      ))) {
+        part.remove();
+      }
+      for (const part of Array.from(root.querySelectorAll(
+        '.log-pane[data-source="stage"] .pane-find, .log-pane[data-source="stage"] .pane-menu',
       ))) {
         part.remove();
       }
@@ -110,32 +119,95 @@
         if (!source) continue;
         source.el = dom(`lines-${id}`);
         source.pane = dom(`pane-${id}`);
-        /* 已接的域：暂停 / 跳尾 / 未读药丸（都是**行流**窗口才有的控件）。 */
+        /* 已接的域（行流窗口）：暂停 / 跳尾 / 未读药丸 / 搜索 / 筛选 / 折叠筛选行。
+           ⚠️ `full-*` 不绑给控件域：这一份的全屏由 `wireFullScreen()` 独占（根属性），
+              否则两边每 2 s 互相改写按钮文字。 */
         source.pauseBtn = dom(`pause-${id}`);
         source.tailBtn = dom(`tail-${id}`);
         source.pill = dom(`pending-${id}`);
         source.pillCount = dom(`pendingCount-${id}`);
+        source.searchInput = dom(`search-${id}`);
+        source.regexBtn = dom(`regex-${id}`);
+        source.prevBtn = dom(`prev-${id}`);
+        source.nextBtn = dom(`next-${id}`);
+        source.hitsLabel = dom(`hits-${id}`);
+        source.errorsBtn = dom(`errorsonly-${id}`);
+        source.excludeBtn = dom(`exclude-${id}`);
+        source.excludeCount = dom(`excludeCount-${id}`);
+        source.menuBtn = dom(`menu-${id}`);
+        source.menu = dom(`panel-${id}`);
+        source.foldBtn = dom(`fold-${id}`);
+        source.findRow = dom(`find-${id}`);
+        source.notice = dom(`notice-${id}`);
       }
-      const domFeature = createStoreDomFeature({
+      const entry = { key: name, root, store, dom, pushed: {} };
+      entry.domFeature = createStoreDomFeature({
         dom,
         models: {
           SOURCE_BY_ID, acceptItem, beijingClock, isWatched, lineTime, markRendered, resetView,
           trimSource, visibleItem, visibleLineText,
         },
         hooks: {
-          /* 这一份工作区只画行：终端视图、阶段卡片与指示器属于各自的功能域（另行接入）。 */
+          /* 终端视图、阶段卡片与指示器属于各自的功能域（这一份暂不接）。 */
           applyStageFilter: () => {},
           isAttached: () => true,
           renderTerminalNow: () => {},
           terminalOn: () => false,
-          updateLogIndicators: () => {},
+          updateLogIndicators: () => refreshControls(entry),
         },
       });
-      const entry = { key: name, root, store, dom, domFeature, pushed: {} };
+      /* 这一份的“状态片”：日志 store 与最近操作的窗口是自己的，其余照旧读主状态。 */
+      entry.state = childState(store);
+      entry.controls = createPaneControlsFeature({
+        dom,
+        state: entry.state,
+        models: models.paneControls,
+        hooks: {
+          evidenceSession: () => null,
+          isAttached: () => true,
+          renderBundleEntry: () => {},
+          stageIndicators: () => {},
+          statParts,
+          terminalOn: () => false,
+          /* 页面根上那个“收起多少筛选行就还多少高度”的变量属于主工作区：这里不写。 */
+          foldGain: () => {},
+        },
+      });
+      entry.search = createSearchFilterFeature({
+        dom,
+        state: entry.state,
+        models: models.searchFilter,
+        hooks: {
+          applyStageFilter: () => {},
+          renderTerminalNow: () => {},
+          renderView: (target, id) => entry.domFeature.renderView(target, id),
+          /* 额外工作区的折叠/条件**不写回主偏好**：两份工作区互不污染。 */
+          savePrefs: () => {},
+          stageVisibleItems: () => [],
+          terminalOn: () => false,
+          updateLogIndicators: () => refreshControls(entry),
+        },
+      });
       wireControls(root, entry);
       mounted.set(name, entry);
       refreshControls(entry);
       return entry;
+    }
+
+    /** 这一份工作区的状态片：`log`/`lastPane`/`prefs.folded` 按实例，其余沿原型读主状态。 */
+    function childState(store) {
+      const child = Object.create(state || null);
+      /* ⚠️ `app.log` 在主状态上是**只读访问器**（`get log()` 指向当前那一屏的 store），
+         直接 `child.log = store` 会抛 “only a getter” —— 必须用自己的属性盖掉它。 */
+      const own = (key, value) => Object.defineProperty(child, key, {
+        value, writable: true, configurable: true, enumerable: true,
+      });
+      own("log", store);
+      own("lastPane", "");
+      const prefs = (state && state.prefs) || {};
+      /* 折叠筛选行是阅读偏好：额外工作区改它不写回主偏好（两份互不污染）。 */
+      own("prefs", { ...prefs, folded: { ...(prefs.folded || {}) } });
+      return child;
     }
 
     /**
@@ -164,6 +236,79 @@
         }
         if (source.tailBtn) source.tailBtn.addEventListener("click", () => jumpLatest(entry, id));
         if (source.pill) source.pill.addEventListener("click", () => jumpLatest(entry, id));
+        /* —— 搜索 / 筛选 / 折叠筛选行：处理函数来自搜索域的真身，只认这一份 store 与 DOM。 */
+        if (source.foldBtn) {
+          source.foldBtn.addEventListener("click", () => {
+            /* 收起/展开筛选行：与主工作区同一个动作，但**不写主偏好**（这一份的折叠只属于它）。 */
+            entry.search.setFindFolded(store, id, !source.view.folded, { persist: false });
+            refreshControls(entry);
+          });
+        }
+        if (source.regexBtn) {
+          source.regexBtn.addEventListener("click", () => {
+            source.view.regex = !source.view.regex;
+            entry.search.refreshView(store, id);
+          });
+        }
+        if (source.prevBtn) source.prevBtn.addEventListener("click", () => entry.search.gotoHit(id, -1));
+        if (source.nextBtn) source.nextBtn.addEventListener("click", () => entry.search.gotoHit(id, 1));
+        if (source.errorsBtn) {
+          source.errorsBtn.addEventListener("click", () => {
+            source.view.errorsOnly = !source.view.errorsOnly;
+            entry.search.refreshView(store, id);
+          });
+        }
+        if (source.excludeBtn) {
+          source.excludeBtn.addEventListener("click", () => entry.search.toggleExclude(id));
+        }
+        if (source.searchInput) {
+          let timer = 0;
+          const apply = () => {
+            source.view.query = String(source.searchInput.value || "").trim();
+            entry.search.refreshView(store, id);
+          };
+          /* 边打边搜，但不是每个键都重建一次（重建会清掉选区）—— 与主工作区同一条规矩。 */
+          source.searchInput.addEventListener("input", () => {
+            clearTimeout(timer);
+            timer = setTimeout(apply, 120);
+          });
+          source.searchInput.addEventListener("keydown", (event) => {
+            if (event.key !== "Enter") return;
+            event.preventDefault();
+            clearTimeout(timer);
+            apply();
+          });
+        }
+        if (source.menuBtn) {
+          source.menuBtn.addEventListener("click", () => {
+            source.menuOpen = !source.menuOpen;
+            if (source.menuOpen) {
+              entry.search.closeMenus(store, id);
+              entry.search.buildMenu(store, SOURCE_BY_ID[id]);
+              scopeMenuIds(source.menu, entry.key);
+            }
+            refreshControls(entry);
+          });
+        }
+        /* “选项”面板里那些控件的 id 是 `buildMenu()` 按**来源名**现生成的
+           （`excludeInput-raw` 这类）—— 不跟着命名空间走就会与主工作区重名。
+           面板一建就补上后缀（行流窗口才有面板）。 */
+        if (source.menu) {
+          entry.search.buildMenu(store, SOURCE_BY_ID[id]);
+          scopeMenuIds(source.menu, entry.key);
+          entry.search.refreshModuleOptions(source);
+        }
+        /* 复选框/下拉框不会自动跟着“菜单是否收起”：面板的显示由控件域投影（`menuOpen`）。 */
+      }
+    }
+
+    /** 菜单/选项面板里现生成的 id 也要带命名空间（否则与主工作区重名）。 */
+    function scopeMenuIds(menu, key) {
+      if (!menu) return;
+      for (const node of Array.from(menu.querySelectorAll("[id]"))) {
+        const id = String(node.getAttribute("id") || "");
+        if (!id || id.endsWith(`--${key}`)) continue;
+        node.setAttribute("id", scopedId(baseIdOf(id), key));
       }
     }
 
@@ -181,27 +326,16 @@
       refreshControls(entry);
     }
 
-    /** 把“冻结了多少行”“暂停还是继续”这类状态写回这一份工作区自己的按钮与药丸。 */
+    /** 把这一份工作区的状态写回它自己的 DOM：**投影用工作台控件域的真身**，不另写一份。 */
     function refreshControls(entry) {
+      if (!entry || !entry.controls) return;
       for (const id of SOURCE_IDS) {
         const source = entry.store.sources[id];
         if (!source) continue;
-        if (source.pauseBtn) {
-          source.pauseBtn.setAttribute("aria-pressed", source.paused ? "true" : "false");
-          source.pauseBtn.textContent = source.paused ? "继续" : "暂停";
-          source.pauseBtn.title = source.paused
-            ? "这一路已冻结：采集与证据落盘仍在继续。点“继续”按原顺序补齐冻结期间到达的行"
-            : "只冻结这一路的画面：采集与证据落盘继续。暂停期间到达的行一行都不会丢";
-        }
-        /* 落后多少行是**算出来的**（模型行数 − 已画行数），不另立一份计数。 */
-        const behind = Math.max(0, source.lines.length - source.rendered);
-        if (source.pillCount) source.pillCount.textContent = String(behind);
-        if (source.pill) {
-          source.pill.hidden = behind === 0;
-          const label = SOURCE_BY_ID[id] ? SOURCE_BY_ID[id].label : id;
-          source.pill.title = `${label}：${behind} 行还没显示（点一下补齐并跳到最新）`;
-        }
+        /* 落后多少行 = 模型行数 − 已画行数（暂停 / 没看过的那部分）。不另立一份计数。 */
+        source.pending = Math.max(0, source.lines.length - source.rendered);
       }
+      entry.controls.updateLogIndicators(entry.store);
     }
 
     /**

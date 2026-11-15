@@ -2407,6 +2407,26 @@ def check_frontend_models_live_outside_the_page() -> None:
         and '.pane-tools > :not([id^="pause-"]):not([id^="tail-"])' in device_ws,
         "",
     )
+    # 搜索/筛选/折叠筛选行：**复用两个真身功能域**（同一工厂），不另写投影或搜索实现。
+    pane_controls_js = (
+        static_dir / "js" / "features" / "pane-controls.js").read_text(encoding="utf-8")
+    check(
+        "第二份工作区的搜索/折叠复用搜索域与控件域的真身（不自建第二套投影）",
+        "createPaneControlsFeature({" in device_ws
+        and "createSearchFilterFeature({" in device_ws
+        and "updateLogIndicators: () => refreshControls(entry)" in device_ws
+        and "renderView: (target, id) => entry.domFeature.renderView(target, id)" in device_ws,
+        "",
+    )
+    # 页面根上那个“收起多少筛选行就还多少高度”的变量只能有一个写入口，且额外工作区不写。
+    check(
+        "折叠高度变量只有一个写入口（主工作区写页面根，额外工作区不写）",
+        "foldGain(gain, foldedCount)" in pane_controls_js
+        and "document.documentElement.style.setProperty" not in pane_controls_js
+        and "foldGain: () => {}" in device_ws
+        and '"--pane-fold-gain"' in app_js,
+        "",
+    )
     # 每设备一套窗口的前提是 **id 不重名**（基线里 `observeLineEnding` 曾经有两份）。
     page_ids = re.findall(r'\bid="([^"]+)"', index_html)
     duplicated = sorted({name for name in page_ids if page_ids.count(name) > 1})

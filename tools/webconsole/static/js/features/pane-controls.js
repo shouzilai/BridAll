@@ -20,7 +20,7 @@
       compileQuery, excludeActive, excludedCount, sessionEvidenceLink, totalHits, windowNote,
     } = models;
     const {
-      evidenceSession, isAttached, renderBundleEntry, stageIndicators, statParts, terminalOn,
+      evidenceSession, foldGain, isAttached, renderBundleEntry, stageIndicators, statParts, terminalOn,
     } = hooks;
 
 /* ------------------------------------------------------------ 工作台控件 */
@@ -32,10 +32,10 @@ function updateLogIndicators(store) {
   // 收起一个窗口的筛选行 = 给**所有**窗口的日志区多留一截高度（它们等高，所以是一起变高）。
   const foldedCount = SOURCE_IDS.filter((id) => store.sources[id].view.folded).length;
   const gain = `${Math.round(foldedCount * app.foldStep)}px`;
-  const root = document.documentElement;
-  if (root.style.getPropertyValue("--pane-fold-gain") !== gain) {
-    root.style.setProperty("--pane-fold-gain", gain);
-  }
+  /* ⚠️ 这个 CSS 变量是**主工作区**的布局输入。多设备并排时每份工作区都有自己的 store，
+     所以要“写页面根”这件事抽成 hook：默认实现写页面根，额外工作区传空实现
+     （它们的折叠只作用于自己那份 DOM，不能拨动主工作区的高度）。 */
+  foldGain(gain, foldedCount);
     // 工作区那一栏的“收起/展开筛选行”：四个都收起时才换成“展开”。
   const foldAllBtn = $("foldAll");
   if (foldAllBtn) {

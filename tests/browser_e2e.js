@@ -1413,10 +1413,15 @@ async function runDesktop(browser) {
     const clone = other.querySelector('[id^="lines-raw--"]');
     const scope = clone ? clone.closest('.log-grid') || clone.parentElement : null;
     if (!scope) return { ok: false, reason: '没有克隆出来的工作区' };
+    const allowed = [
+      'full-', 'pause-', 'tail-', 'pending-', 'search-', 'regex-', 'prev-', 'next-',
+      'exclude-', 'excludeInput-', 'excludeRegex-', 'errorsonly-', 'menu-', 'module-',
+      'copy-', 'selectall-', 'clear-',
+    ];
     const buttons = Array.from(scope.querySelectorAll('button, a, input, select'))
-      /* 已经接上的域允许出现（全屏、暂停/跳尾/未读药丸）；其余一律不许摆。 */
-      .filter((node) => !['full-', 'pause-', 'tail-', 'pending-']
-        .some((prefix) => String(node.id || '').startsWith(prefix)))
+      /* 「选项」面板里的开关由搜索域现建（已接，按这一份的 store 生效）—— 不在这条白名单里算。 */
+      .filter((node) => !(node.closest && node.closest('.pane-menu')))
+      .filter((node) => !allowed.some((prefix) => String(node.id || '').startsWith(prefix)))
       .map((node) => String(node.id || node.className || node.tagName));
     return { ok: buttons.length === 0, buttons: buttons.slice(0, 6) };
   });
@@ -1556,6 +1561,43 @@ async function runDesktop(browser) {
     '[M3b] 克隆里的暂停只冻结这一路（采集照旧、药丸记账、跳尾补齐）',
     clonePause.ok === true,
     JSON.stringify(clonePause),
+  );
+
+  /* 已接的域：搜索只作用于**这一份**（两份工作区的阅读状态互不污染）。 */
+  const cloneSearch = await page.evaluate(async () => {
+    const stages = Array.from(document.querySelectorAll('.device-stage'));
+    const other = stages.find((stage) => stage.dataset.focused !== '1');
+    const clone = other ? other.querySelector('.log-grid[data-stage="preview"]') : null;
+    if (!clone) return { ok: false, reason: '没有克隆出来的工作区' };
+    const input = clone.querySelector('[id^="search-raw"]');
+    const hits = clone.querySelector('[id^="hits-raw"]');
+    const lines = clone.querySelector('[id^="lines-raw"]');
+    if (!input || !hits || !lines) return { ok: false, reason: '克隆里没有搜索框/命中计数' };
+    const mainInput = document.getElementById('search-raw');
+    const mainBefore = String((mainInput || {}).value || '');
+    input.value = 'probe';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    let total = 0;
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      const match = /^(\d+)\/(\d+)$/.exec(String(hits.textContent || '').trim());
+      if (match && Number(match[2]) > 0) { total = Number(match[2]); break; }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    const marked = lines.querySelectorAll('mark.hit').length;
+    const mainAfter = String((mainInput || {}).value || '');
+    input.value = '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const cleared = String(hits.textContent || '').trim();
+    return {
+      ok: total > 0 && marked > 0 && mainAfter === mainBefore && cleared === '0/0',
+      total, marked, mainBefore, mainAfter, cleared,
+    };
+  });
+  check(
+    '[M3b] 克隆里的搜索只改它自己（命中计数与高亮在这一路，主工作区的搜索框不动）',
+    cloneSearch.ok === true,
+    JSON.stringify(cloneSearch),
   );
 
   // ---- 逐路切看（M4）：点清单里另一路 ⇒ 页面默认跟到那一路（服务端只换指向，不碰串口）
