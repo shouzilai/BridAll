@@ -1055,10 +1055,17 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return self._send_json({"observe": snapshot}, status=202)
         if path == "/api/observe/disconnect":
             reason = str(body.get("reason") or "用户在页面上断开")
-            return self._send_json({"observe": self.observe.disconnect(reason=reason)})
+            # MULTIOBS-001 / M1：多路并行时**必须**带 `instance_id`（不带且只有一路时照旧可用）。
+            return self._send_json(
+                {"observe": self.observe.disconnect(
+                    reason=reason, instance_id=str(body.get("instance_id") or "") or None)}
+            )
         if path == "/api/observe/reconnect":
             return self._send_json(
-                {"observe": self.observe.reconnect(serial=body.get("serial"))}, status=202
+                {"observe": self.observe.reconnect(
+                    serial=body.get("serial"),
+                    instance_id=str(body.get("instance_id") or "") or None)},
+                status=202,
             )
         if path == "/api/observe/send":
             # 一次发送：文本（正文 + 所选行结束符）或纯十六进制。
@@ -1067,6 +1074,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 mode=str(body.get("mode") or "text"),
                 text=str(body.get("text") or ""),
                 line_ending=body.get("line_ending"),
+                instance_id=str(body.get("instance_id") or "") or None,
             )
             return self._send_json(
                 {"sent": sent, "observe": self.observe.snapshot()}, status=202
@@ -1074,7 +1082,10 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         if path == "/api/observe/keys":
             # 终端直输：一批**按键描述**（不是字节）。按键 → 字节的换算只在服务端做，
             # 页面只说"按了什么"—— 于是映射只有一份实现（需求 §4.2）。
-            sent = self.observe.send_keys(body.get("keys"), body.get("backspace"))
+            sent = self.observe.send_keys(
+                body.get("keys"), body.get("backspace"),
+                instance_id=str(body.get("instance_id") or "") or None,
+            )
             return self._send_json(
                 {"sent": sent, "observe": self.observe.snapshot()}, status=202
             )
@@ -1085,7 +1096,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return self._send_json(self.server._cancel_live_tests(body), status=202)
         if path == "/api/observe/identity":
             # 保留手动补发入口；常规身份握手已在连接/重连成功后自动执行。
-            sent = self.observe.query_identity()
+            sent = self.observe.query_identity(
+                instance_id=str(body.get("instance_id") or "") or None
+            )
             return self._send_json(
                 {"sent": sent, "observe": self.observe.snapshot()}, status=202
             )
@@ -1100,11 +1113,24 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         """
         force = bool(body.get("force"))
         snapshot = self.observe.snapshot()
+        # MULTIOBS-001 / M1：多路并行时拒绝理由必须把**每一路**都说出来，
+        # 只看默认那一路会让人以为“只停一个口就行”。
+        held_rows: list[tuple[str, str]] = []
+        reader = getattr(self.observe, "held_ports", None)
+        if callable(reader):
+            try:
+                held_rows = [(str(key), str(port)) for key, port in reader()]
+            except Exception:  # noqa: BLE001 - 取不到占用明细不影响停服判定
+                held_rows = []
         state = str(snapshot.get("state") or "")
         holding = state in HOLDING_STATES
         busy = bool((self.pipeline.snapshot() or {}).get("busy"))
         blockers: list[str] = []
-        if holding:
+        if held_rows:
+            blockers.append(
+                "实时观察正握着 " + "、".join(f"{port}（{key}）" for key, port in held_rows)
+            )
+        elif holding:
             port = (snapshot.get("device") or {}).get("port") or snapshot.get("port") or "?"
             blockers.append(f"实时观察正握着 {port}（{snapshot.get('state_label') or state}）")
         if busy:
@@ -1638,25 +1664,56 @@ class ConsoleServer(ThreadingHTTPServer):
         return False
 
     # ============================  / L4：受控测试的服务端入口
-    def _live_test_context(self, firmware_id: str = "") -> dict:
+    def _live_test_context(self, firmware_id: str = "", instance_id: str = "") -> dict:
         """跑受控测试要的几样东西（会话 + 项目包 + 协议 + 事实），缺什么就说什么。
 
         ⚠️ 事实全部来自**这条会话**（它的设备键、身份自报、能力声明），而不是
         页面交上来的选择。页面交的只有"选了哪些用例、参数是什么"。
+
+        ⚠️ MULTIOBS-001 / M1：多路并行时按 `instance_id` 定位那一**路**；同一份固件的
+        两台设备各有一条会话，受控测试批次也各开各的（不许把 A 的批次当成 B 的）。
         """
         center = getattr(self, "observe", None)
         if center is None:
             return {"reason": "这台服务没有实时观察这条链"}
-        try:
-            selected = self._observe_selected(center)
-        except LiveTestError as error:
-            return {"reason": str(error)}
-        chosen = str(firmware_id or selected or self._live_test_default_firmware(center))
-        session = center.session(chosen) if hasattr(center, "session") else center
+        wanted = str(instance_id or "").strip()
+        if wanted:
+            try:
+                _instance, session = center.resolve(wanted)
+            except ObserveError as error:
+                return {"reason": str(error)}
+            chosen = center.firmware_of(wanted) if hasattr(center, "firmware_of") else ""
+            transparent = (
+                center.transparent_for(wanted) if hasattr(center, "transparent_for")
+                else bool(getattr(center, "transparent", False))
+            )
+        else:
+            try:
+                selected = self._observe_selected(center)
+            except LiveTestError as error:
+                return {"reason": str(error)}
+            # 不带实例号时作用在**默认那一路**（最近连接的那一路）。多路同时连着时
+            # `resolve()` 会如实拒绝 —— 受控测试绝不能“挑一路”跑（那会把 A 的用例
+            # 跑到 B 的设备上）。一路都没连时它退回模板会话，下一条检查就说清原因。
+            try:
+                _instance, session = center.resolve()
+            except ObserveError as error:
+                return {"reason": str(error)}
+            chosen = str(
+                firmware_id
+                or (center.firmware_of(_instance) if hasattr(center, "firmware_of") else "")
+                or selected
+                or self._live_test_default_firmware(center)
+            )
+            transparent = (
+                center.transparent_for(_instance or None)
+                if hasattr(center, "transparent_for")
+                else bool(getattr(center, "transparent", False))
+            )
         snapshot = session.snapshot()
         if str(snapshot.get("state") or "") != OBSERVE_CONNECTED:
             return {"reason": "实时观察还没连接设备：连接之后才能跑受控测试"}
-        if getattr(center, "transparent", False):
+        if transparent:
             # 用户口径（2026-10-13）：身份未识别 ⇒ 这一条会话按**原始串口模式**工作，
             # 用例的能力要求要对着“具体一份固件 + 项目包”判，而这里没有它
             # ⇒ 受控用例在屏幕上显示「不适用」（`applicable=False`），理由进悬停。
@@ -1771,7 +1828,9 @@ class ConsoleServer(ThreadingHTTPServer):
 
     def _start_live_tests(self, body: dict) -> dict:
         """启动一批受控测试：先凑事实、再**逐条再校验一次**、最后才写命令。"""
-        context = self._live_test_context(str(body.get("firmware_id") or ""))
+        context = self._live_test_context(
+            str(body.get("firmware_id") or ""), str(body.get("instance_id") or "")
+        )
         if context.get("reason"):
             raise RequestError(str(context["reason"]), status=409)
         facts = context["facts"]
@@ -1840,7 +1899,9 @@ class ConsoleServer(ThreadingHTTPServer):
 
     def _cancel_live_tests(self, body: dict) -> dict:
         """取消正在跑的那一批（没跑过就 409，不静默成功）。"""
-        context = self._live_test_context(str(body.get("firmware_id") or ""))
+        context = self._live_test_context(
+            str(body.get("firmware_id") or ""), str(body.get("instance_id") or "")
+        )
         if context.get("reason"):
             raise RequestError(str(context["reason"]), status=409)
         session = context["session"]

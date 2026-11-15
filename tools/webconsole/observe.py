@@ -637,6 +637,41 @@ class ObserveSession:
         # "安静多久算一行"：阈值随波特率放宽（慢波特率下 30 ms 会盖不住一行，见 core_primitives）。
         self._partial_idle_s = partial_idle_s(OBSERVE_BAUD)
 
+        # 多设备（MULTIOBS-001 / M1）：**一份连接 = 一个会话实例**。
+        # 这里记下装配依赖，`clone()` 据此再造一份**空状态**的会话。共用的是
+        # 设备登记、插件束（串口实现/探针/解析器）、广播出口与字典库；
+        # 连接、证据目录、计数、身份与受控测试批次完全独立 —— 否则两路会互相覆盖。
+        self._clone_kwargs: dict[str, Any] = {
+            "registry": self.registry,
+            "port_factory": self._port_factory,
+            "probe": self._probe,
+            "active_run": active_run,
+            "emit": upstream,
+            "rx_sink": rx_sink,
+            "store_factory": store_factory,
+            "sessions_dir": self.sessions_dir,
+            "imports_dir": self.imports_dir,
+            "baud": self._default_baud,
+            # 字典库按**对象**共享：每份会话各建一个索引会把同一个归档扫 N 遍。
+            "archive_index": self._archive,
+            "decoder_factory": decoder_factory,
+            "plugins": self.plugins,
+            "identity_wait_s": self.identity_wait_s,
+            "identity_query_text": identity_query_text,
+            "identity_query_delay_s": identity_query_delay_s,
+            "auto_identity": auto_identity,
+            "expected_identity": expected_identity,
+        }
+
+    def clone(self) -> "ObserveSession":
+        """再造一份**同配置、空状态**的会话（多设备并行用）。
+
+        为什么不是"新写一个轻量会话"：观察这一层的状态机、证据不变量、身份握手与
+        受控测试接线都在这一个类里；另写一套等于让两条路各有一种行为（既有约定：
+        不建第二份实现）。装配依赖相同，连状态互不相干。
+        """
+        return ObserveSession(**self._clone_kwargs)
+
     # ============================================================= public API
     def snapshot(self) -> dict[str, Any]:
         with self._lock:

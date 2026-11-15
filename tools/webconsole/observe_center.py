@@ -17,9 +17,11 @@ ObserveCenter
 
 四条规矩（每一条都有宿主回归钉着）：
 
-1. **一次只连一个设备。** 这是既有边界（需求 §3.2）：不做多设备并行。所以
-   `select()` 在**另一份会话正握着串口**时拒绝，并在理由里点名是谁握着 ——
-   隐式地把别人的串口断掉是"平台替用户做决定"，那比拒绝更糟。
+1. **一次连接一个设备，一个中心可以同时挂多路。** 2026-11-15（MULTIOBS-001 / M1）起，
+   每一路连接是**该固件会话的一份独立实例**（`ObserveSession.clone()`），最多 `MAX_INSTANCES` 路；
+   选择、发送、断开、重连都**显式指定实例**。不带实例号的调用在只有一路连接时照旧可用，
+   多路同时连着时如实拒绝并列出候选 —— 平台不替使用者挑一路（否则 A 的命令会发到 B 上）。
+   不变的是：**同一个物理口只能有一个 owner**。
 2. **不许借用别的固件的字典/解析器。** 每条会话拿到的是**它自己**的插件束；
    center 只做分派，从不把 A 的 registry 交给 B，也从不把 A 的能力表当成 B 的。
    于是 RT-Thread 那一路的 `decode` 如实是 `unsupported`（项目包没给字典），
@@ -44,6 +46,13 @@ except ImportError:  # 直接跑脚本/测试时的回退
 
 #: 观察目标一行的 JSON 形状版本（页面与 E2E 都读它）。
 SCHEMA = 1
+
+#: 同时连接的设备上限（MULTIOBS-001 需求 §3：最多六路）。
+#: 服务端**强制**：超限明确拒绝，不隐式挤掉已在跑的那几路。
+MAX_INSTANCES = 6
+
+#: 实例号的形状（页面、接口与证据都用它认路）。
+INSTANCE_PREFIX = "inst-"
 
 
 @dataclass(frozen=True)
@@ -102,6 +111,15 @@ class ObserveCenter:
             )
         self._selected = self._primary
         self._lock = threading.RLock()
+        # ---- 设备实例（MULTIOBS-001 / M1）-------------------------------------
+        #: 一次连接 = 一个实例。键是实例号（`inst-1` …），值是**这一路自己的会话**。
+        self._instances: dict[str, ObserveSession] = {}
+        self._instance_firmware: dict[str, str] = {}
+        self._instance_device: dict[str, str] = {}
+        self._instance_transparent: dict[str, bool] = {}
+        self._instance_seq = 0
+        #: 不带实例号的调用默认作用在哪一路（最近一次连接/重连成功的那一路）。
+        self._default_instance = ""
         # 连接时身份**没有**唯一匹配 ⇒ 这一条会话按「原始串口模式」工作（用户口径 2026-10-13）。
         # 它只影响**页面怎么说**（“身份未识别，已进入原始串口模式” + 解码/受控用例说“不适用”）：
         # 串口本身照常收字节（raw.bin / io_events.jsonl 都落盘），会话连上之后照样去问身份。
@@ -124,8 +142,11 @@ class ObserveCenter:
 
     @property
     def transparent(self) -> bool:
-        """这一条会话是不是「身份未识别、按原始串口工作」（连接时定的，用户口径 2026-10-13）。"""
+        """默认那一路是不是「身份未识别、按原始串口工作」（连接时定的，用户口径 2026-10-13）。"""
         with self._lock:
+            instance = self._default_instance
+            if instance in self._instances:
+                return bool(self._instance_transparent.get(instance, False))
             return bool(self._transparent)
 
     def session(self, firmware_id: str | None = None) -> ObserveSession:
@@ -158,20 +179,127 @@ class ObserveCenter:
     def active_session_id(self) -> str | None:
         """正在写的那一个观察会话号（会话清单用它标出"这一条还在跑"）。
 
-        一次只能连一个设备 ⇒ 顶多一个非空；逐份问，取第一个非空的。
+        多路并行时可能同时有多个；这里只取**第一路**的，逐路清单看 `instance_rows()`。
         """
+        with self._lock:
+            rows = list(self._instances.values())
+        for session in rows:
+            found = session.active_session_id()
+            if found:
+                return found
         for key in self._order:
             found = self._sessions[key].active_session_id()
             if found:
                 return found
         return None
 
+    # ------------------------------------------------------- 实例（多设备）
+    @property
+    def instance_ids(self) -> tuple[str, ...]:
+        """现在登记着的实例号（含已断开但保留容器的那些）。"""
+        with self._lock:
+            return tuple(self._instances)
+
+    def holding_instance_ids(self) -> tuple[str, ...]:
+        """正握着串口的实例号（六路上限与“动作要指名”都只看这几路）。"""
+        with self._lock:
+            rows = list(self._instances.items())
+        return tuple(
+            instance_id
+            for instance_id, session in rows
+            if bool(session.snapshot().get("holding"))
+        )
+
+    def instance_rows(self) -> list[dict[str, Any]]:
+        """每一路的现状（`/api/state.observe.instances[]`；页面据此逐路画容器）。
+
+        行里只放**这一路自己的事实**：设备键、口、状态、会话号、计数、能力。
+        不在行里替页面算结论（能力来自那一份会话自己，不共用一个表）。
+        """
+        with self._lock:
+            rows = list(self._instances.items())
+        out: list[dict[str, Any]] = []
+        for instance_id, session in rows:
+            snapshot = session.snapshot()
+            device = snapshot.get("device") or {}
+            part = snapshot.get("session") or {}
+            out.append(
+                {
+                    "instance_id": instance_id,
+                    "firmware_id": self._instance_firmware.get(instance_id, ""),
+                    "device_key": str(device.get("key") or self._instance_device.get(instance_id, "")),
+                    "label": str(device.get("label") or ""),
+                    "port": snapshot.get("port"),
+                    "state": snapshot.get("state"),
+                    "state_label": snapshot.get("state_label"),
+                    "detail": snapshot.get("detail"),
+                    "holding": bool(snapshot.get("holding")),
+                    "session_id": part.get("session_id"),
+                    "transparent": bool(self._instance_transparent.get(instance_id, False)),
+                    "capabilities": dict(snapshot.get("capabilities") or {}),
+                    "rx_bytes": part.get("rx_bytes"),
+                    "tx_bytes": part.get("tx_bytes"),
+                    "opens": snapshot.get("opens"),
+                }
+            )
+        return out
+
+    def firmware_of(self, instance_id: str) -> str:
+        """这一路实例属于哪一份固件（查不到就空串 —— 不猜）。"""
+        with self._lock:
+            return str(self._instance_firmware.get(str(instance_id or "").strip(), ""))
+
+    def transparent_for(self, instance_id: str | None = None) -> bool:
+        """指定那一路是不是「身份未识别、按原始串口工作」（不给就看默认那一路）。"""
+        wanted = str(instance_id or "").strip()
+        with self._lock:
+            if wanted:
+                return bool(self._instance_transparent.get(wanted, False))
+        return self.transparent
+
+    def resolve(self, instance_id: str | None = None) -> tuple[str, ObserveSession]:
+        """一次动作要作用在哪一路（MULTIOBS §3：动作显式指定实例）。
+
+        - 给了实例号：必须是这一路，否则如实拒绝（400）；
+        - 没给：只有**一路正在连接**时就是它（旧调用照旧可用）；多路同时连着时
+          如实拒绝并列出候选 —— 平台不替使用者挑一路；
+        - 一路都未连接：退回“当前选中的那一份固件会话”（旧行为：断开幂等、发送 409）。
+        """
+        wanted = str(instance_id or "").strip()
+        with self._lock:
+            if wanted:
+                session = self._instances.get(wanted)
+                if session is None:
+                    raise ObserveError(
+                        f"没有实例 {wanted!r}：现在有 {sorted(self._instances) or '（一路都没有）'}",
+                        status=400,
+                    )
+                return wanted, session
+            holding = [
+                instance_id
+                for instance_id, session in self._instances.items()
+                if bool(session.snapshot().get("holding"))
+            ]
+            if len(holding) == 1:
+                return holding[0], self._instances[holding[0]]
+            if len(holding) > 1:
+                raise ObserveError(
+                    "现在同时连着 %d 路：请说明要对哪一路操作（instance_id 可选 %s）"
+                    % (len(holding), "、".join(holding)),
+                    status=409,
+                )
+            default = self._default_instance
+            if default in self._instances:
+                return default, self._instances[default]
+        return "", self.session()
+
     # ------------------------------------------------------------- 选择/分派
     def select(self, firmware_id: str) -> dict[str, Any]:
-        """页面切目标：把"当前选中的那一路"换成 `firmware_id`。
+        """切“当前选中的那一份固件”（不带实例号的调用默认落在它的最新实例上）。
 
-        另一份会话正握着串口时**拒绝**（409）：先断开再切 —— 串口是独占资源，
-        平台不许隐式地把别人正在看的那条链路关掉。返回切换后的快照。
+        ⚠️ 2026-11-15（MULTIOBS-001 / M1）起**不再**因为“别路握着串口”而拒绝：多路并行
+        本身就是目标，切目标只是换个默认指向，一根串口都不动。仍然不变的是端口独占
+        —— 同一个口要再连一次会被 `connect()` 拒掉。
         """
         key = str(firmware_id or "")
         if key not in self._sessions:
@@ -179,12 +307,18 @@ class ObserveCenter:
                 f"未登记的观察目标 {key!r}：可用的是 {sorted(self._sessions)}"
             )
         with self._lock:
-            if key == self._selected:
-                return self.snapshot()
-            held = self._held_by_other(key)
-            if held:
-                raise ObserveError(held, status=409)
             self._selected = key
+            # 默认实例跟“这一份固件最近连接的那一路”走；没有就连模板会话（旧行为）。
+            mine = [
+                instance_id
+                for instance_id, firmware in self._instance_firmware.items()
+                if firmware == key and instance_id in self._instances
+            ]
+            holding = [
+                instance_id for instance_id in mine
+                if bool(self._instances[instance_id].snapshot().get("holding"))
+            ]
+            self._default_instance = (holding or mine or [""])[-1]
         return self.snapshot()
 
     def connect(
@@ -215,15 +349,49 @@ class ObserveCenter:
                     f"可用的是 {sorted(self._sessions)}",
                     status=409,
                 )
-            self.select(host)
+        else:
+            host = str(firmware_id or "") or self.selected
+            if host not in self._sessions:
+                raise ObserveError(
+                    f"未登记的观察目标 {host!r}：可用的是 {sorted(self._sessions)}"
+                )
+        key = str(device_key or "").strip().lower()
+        # ① 同一设备已经在连着 ⇒ 幂等返回（重复勾选 / 重复点连接不许二次开口、二次发查询）。
+        existing = self._holding_for(host, key)
+        if existing:
             with self._lock:
-                self._transparent = True
-            return self.session().connect(device_key, serial=serial)
-        if firmware_id and str(firmware_id) != self.selected:
-            self.select(str(firmware_id))
+                self._selected = host
+                self._default_instance = existing
+            return dict(self.snapshot())
+        # ② 端口独占：任意一路（包括其它实例）握着这个口都不行。
+        port = self._port_of(host, key)
+        if port:
+            taken = self._port_taken(port)
+            if taken:
+                raise ObserveError(taken, status=409)
+        # ③ 六路上限：超限明确拒绝，不隐式挤掉已在跑的那几路。
         with self._lock:
-            self._transparent = False
-        return self.session().connect(device_key, serial=serial)
+            holding = self._holding_ids_locked()
+            if len(holding) >= MAX_INSTANCES:
+                raise ObserveError(
+                    f"已经同时连着 {len(holding)} 路（上限 {MAX_INSTANCES}）："
+                    f"先断开其中一路再连新的（当前：{'、'.join(holding)}）",
+                    status=409,
+                )
+        instance_id = self._new_instance(host, transparent=transparent)
+        try:
+            self._instances[instance_id].connect(key, serial=serial)
+        except Exception:
+            # 开不起来就撤掉：不留下一个空实例把“哪一路”变含糊（证据文件仍由会话自己留下）。
+            self._forget_instance(instance_id)
+            raise
+        with self._lock:
+            self._selected = host
+            self._default_instance = instance_id
+            self._instance_device[instance_id] = key
+            # 兼容读法：没有实例时 `transparent` 属性读的是这一份。
+            self._transparent = bool(transparent)
+        return dict(self.snapshot())
 
     def _host_for_device(self, device_key: str) -> str:
         """这个设备键能挂在哪一条链上（身份未知时用它挑“承载这次连接”的那一条）。
@@ -248,42 +416,95 @@ class ObserveCenter:
         selected = self.selected
         return selected if selected in hosts else hosts[0]
 
-    def disconnect(self, *, reason: str = "用户断开") -> dict[str, Any]:
-        return self.session().disconnect(reason=reason)
+    def disconnect(
+        self, *, reason: str = "用户断开", instance_id: str | None = None
+    ) -> dict[str, Any]:
+        """断开**指定那一路**（不给就在只有一路连接时作用于它；多路同时连着时如实拒绝）。"""
+        _instance, session = self.resolve(instance_id)
+        session.disconnect(reason=reason)
+        return self.snapshot()
 
-    def reconnect(self, *, serial: Mapping[str, Any] | None = None) -> dict[str, Any]:
-        return self.session().reconnect(serial=serial)
+    def reconnect(
+        self,
+        *,
+        serial: Mapping[str, Any] | None = None,
+        instance_id: str | None = None,
+    ) -> dict[str, Any]:
+        """重连**指定那一路**（沿用同一会话号，`opens` 递增）。"""
+        _instance, session = self.resolve(instance_id)
+        session.reconnect(serial=serial)
+        return self.snapshot()
 
-    def serial_settings(self) -> dict[str, Any]:
-        """当前那条会话生效的串口参数（需求 §6.10；页面与快照都读它）。"""
+    def serial_settings(self, instance_id: str | None = None) -> dict[str, Any]:
+        """那一路生效的串口参数（需求 §6.10；页面与快照都读它）。
+
+        ⚠️ 这是一条**只读**问答：不带实例号时取"默认那一路"（最近连接的那一路），
+        不因为多路并行而报歧义 —— 歧义拒绝只属于会动硬件的动作（发送 / 断开 / 重连）。
+        """
+        wanted = str(instance_id or "").strip()
+        if not wanted:
+            with self._lock:
+                if self._default_instance in self._instances:
+                    wanted = self._default_instance
+                else:
+                    holding = self._holding_ids_locked()
+                    wanted = holding[0] if len(holding) == 1 else ""
+        session = self._instances.get(wanted) if wanted else None
+        if session is not None:
+            return session.serial_settings()
         return self.session().serial_settings()
 
-    def send(self, *, mode: str, text: str, line_ending: object = None) -> dict[str, Any]:
-        return self.session().send(mode=mode, text=text, line_ending=line_ending)
+    def send(
+        self,
+        *,
+        mode: str,
+        text: str,
+        line_ending: object = None,
+        instance_id: str | None = None,
+    ) -> dict[str, Any]:
+        """往**指定那一路**发一条（没有实例号时只在只有一路连接时成立）。"""
+        _instance, session = self.resolve(instance_id)
+        return session.send(mode=mode, text=text, line_ending=line_ending)
 
-    def send_keys(self, keys: object, backspace: object = None) -> dict[str, Any]:
-        return self.session().send_keys(keys, backspace)
+    def send_keys(
+        self, keys: object, backspace: object = None, *, instance_id: str | None = None
+    ) -> dict[str, Any]:
+        _instance, session = self.resolve(instance_id)
+        return session.send_keys(keys, backspace)
 
-    def query_identity(self) -> dict[str, Any]:
-        return self.session().query_identity()
+    def query_identity(self, instance_id: str | None = None) -> dict[str, Any]:
+        _instance, session = self.resolve(instance_id)
+        return session.query_identity()
 
     # ----------------------------------------------------------------- 闸门
     def port_conflict(self, port: str) -> str | None:
-        """自动验证的闸门：**任何一份**实时观察会话握着这个口都给理由。
+        """自动验证的闸门：**任何一路**实时观察会话握着这个口都给理由。
 
-        ⚠️ 这里必须逐份问，而不是只看当前选中的那一份：页面把观察切到 STM32 之后，
-        ESP32 那一路仍可能握着 COM<n>（状态机没断），此时启动 ESP32 的自动验证
-        必须照样被拒绝 —— 否则两个 owner 会同时写同一个口。
+        ⚠️ 必须逐路问（现在包含每一个实例），而不是只看默认那一路：别的一路仍可能
+        握着同一个口，此时启动自动验证必须照样被拒绝 —— 否则两个 owner 会同时写
+        同一个口（MULTIOBS / M1 把这条从“单路”扩到“每一路”）。
         """
-        for key in self._order:
-            reason = self._sessions[key].port_conflict(port)
+        with self._lock:
+            sessions = list(self._instances.values()) + [self._sessions[key] for key in self._order]
+        for session in sessions:
+            reason = session.port_conflict(port)
             if reason:
                 return reason
         return None
 
     def held_ports(self) -> list[tuple[str, str]]:
-        """谁握着哪个口（只读；页面与测试用它说清当前占用）。"""
+        """谁握着哪个口（实例号 → 口；只读，页面与测试用它说清当前占用）。"""
         out: list[tuple[str, str]] = []
+        with self._lock:
+            rows = list(self._instances.items())
+        for instance_id, session in rows:
+            snapshot = session.snapshot()
+            port = str(snapshot.get("port") or "")
+            if snapshot.get("holding") and port:
+                out.append((instance_id, port))
+        if out:
+            return out
+        # 兼容：有人直接用会话对象连过（不是经由中心的 `connect()`）。
         for key in self._order:
             snapshot = self._sessions[key].snapshot()
             port = str(snapshot.get("port") or "")
@@ -292,10 +513,12 @@ class ObserveCenter:
         return out
 
     def held_snapshot(self, port: str) -> dict[str, Any] | None:
-        """Return the live-session facts for a port already owned by this center."""
+        """这个口已经被本中心某一路握着时，返回**那一路**的会话快照。"""
         wanted = str(port or "").strip().upper()
-        for key in self._order:
-            snapshot = self._sessions[key].snapshot()
+        with self._lock:
+            sessions = list(self._instances.values()) + [self._sessions[key] for key in self._order]
+        for session in sessions:
+            snapshot = session.snapshot()
             if not snapshot.get("holding"):
                 continue
             if str(snapshot.get("port") or "").strip().upper() == wanted:
@@ -304,12 +527,32 @@ class ObserveCenter:
 
     # ----------------------------------------------------------------- 快照
     def targets(self) -> list[dict[str, Any]]:
-        """页面上可选的那几路（每条链一行，**逐路**带自己的能力与设备）。"""
+        """页面上可选的那几路（每条链一行，**逐路**带自己的能力与设备）。
+
+        `state` / `port` / `holding` 取**这一条链上最近连接的那一路实例**的事实；
+        这一条链还没有实例时退回模板会话（= 未连接）。`instances` 列出这一条链
+        现在的实例号，页面据此把"一条链多台同型号设备"逐台画出来。
+        """
         out: list[dict[str, Any]] = []
+        with self._lock:
+            instances = list(self._instances.items())
         for key in self._order:
             row = self._targets[key]
             session = self._sessions[key]
-            snapshot = session.snapshot()
+            mine = [
+                (instance_id, instance)
+                for instance_id, instance in instances
+                if self._instance_firmware.get(instance_id, "") == key
+            ]
+            chosen = next(
+                (
+                    instance
+                    for _instance_id, instance in reversed(mine)
+                    if bool(instance.snapshot().get("holding"))
+                ),
+                mine[-1][1] if mine else session,
+            )
+            snapshot = chosen.snapshot()
             out.append(
                 {
                     "firmware_id": row.firmware_id,
@@ -324,39 +567,128 @@ class ObserveCenter:
                     "holding": bool(snapshot.get("holding")),
                     "port": snapshot.get("port"),
                     "devices": list(snapshot.get("options") or []),
+                    "instances": [instance_id for instance_id, _instance in mine],
                 }
             )
         return out
 
     def snapshot(self) -> dict[str, Any]:
-        """选中那一份的快照 + 选择信息（**所有旧键原样保留**）。"""
+        """默认那一路的快照 + 选择信息（**所有旧键原样保留**，另加 `instances[]`）。
+
+        只有一路时它与改造前逐字段相同（页面、Hook 与 E2E 不需要改）；
+        多路时顶层仍是"默认那一路"，逐路事实在 `instances[]` 里。
+        """
         with self._lock:
             key = self._selected
-        base = dict(self.session(key).snapshot())
-        base["firmware_id"] = key
+            instance = self._default_instance if self._default_instance in self._instances else ""
+            legacy_transparent = bool(self._transparent)
+        if instance:
+            base = dict(self._instances[instance].snapshot())
+            base["firmware_id"] = self._instance_firmware.get(instance, key)
+            base["selected"] = key
+            base["instance_id"] = instance
+            # 「身份未识别、按原始串口工作」只在**真握着串口**时才算（断开之后那条连接不存在了）。
+            base["transparent"] = bool(
+                self._instance_transparent.get(instance, False) and base.get("holding")
+            )
+        else:
+            base = dict(self.session(key).snapshot())
+            base["firmware_id"] = key
+            base["selected"] = key
+            base["transparent"] = bool(legacy_transparent and base.get("holding"))
         base["schema"] = SCHEMA
-        base["selected"] = key
-        # 「身份未识别、按原始串口工作」只在**真握着串口**时才算（断开之后那条连接不存在了）。
-        base["transparent"] = bool(self.transparent and base.get("holding"))
         base["targets"] = self.targets()
+        base["instances"] = self.instance_rows()
         return base
 
-    # ----------------------------------------------------------- 装配期辅助
-    def _held_by_other(self, firmware_id: str) -> str | None:
-        """另一路正握着串口吗（是则给出一句**点名**的拒绝理由）。"""
-        for key in self._order:
-            if key == firmware_id:
+    # ------------------------------------------------------- 实例的内部助手
+    def _holding_ids_locked(self) -> list[str]:
+        """（持锁调用）正握着串口的实例号。"""
+        return [
+            instance_id
+            for instance_id, session in self._instances.items()
+            if bool(session.snapshot().get("holding"))
+        ]
+
+    def _holding_for(self, firmware_id: str, device_key: str) -> str:
+        """这个设备（在这一条链上）已经在连着的实例号（没有就空串）。"""
+        wanted = str(device_key or "").strip().lower()
+        with self._lock:
+            rows = list(self._instances.items())
+        for instance_id, session in rows:
+            if self._instance_firmware.get(instance_id, "") != firmware_id:
                 continue
-            snapshot = self._sessions[key].snapshot()
+            snapshot = session.snapshot()
             if not snapshot.get("holding"):
                 continue
-            port = str(snapshot.get("port") or "")
-            label = self._targets[key].label or key
+            device = snapshot.get("device") or {}
+            if str(device.get("key") or "").strip().lower() == wanted:
+                return instance_id
+        return ""
+
+    def _port_of(self, firmware_id: str, device_key: str) -> str:
+        """这个设备在这一条链上登记的口（答不出来就空串 —— 不猜）。"""
+        spec = self._sessions[firmware_id].registry.get(str(device_key or "").strip().lower())
+        return str(getattr(spec, "port", "") or "").strip()
+
+    def _port_taken(self, port: str) -> str:
+        """这个口已经被哪一路占着（是则给一句点名理由；否则空串）。"""
+        wanted = str(port or "").strip().upper()
+        if not wanted:
+            return ""
+        for instance_id, held in self.held_ports():
+            if str(held or "").strip().upper() != wanted:
+                continue
+            session = self._instances.get(instance_id) or self._sessions.get(instance_id)
+            snapshot = session.snapshot() if session is not None else {}
+            device = snapshot.get("device") or {}
+            label = str(device.get("label") or instance_id)
             return (
-                f"{label} 那一组还在握着串口 {port or '(未知口)'}"
-                "：先在页面上断开它，再切到其它目标（同一个串口不能有两个 owner）"
+                f"{label}（{held}）已经被实时观察占着（{instance_id}）："
+                "同一个串口不能有两个 owner，先断开那一路再连"
             )
-        return None
+        return ""
+
+    def _new_instance(self, firmware_id: str, *, transparent: bool) -> str:
+        """按这一条链的会话再造一份空实例。
+
+        装不下时只腾**已经断开的空容器**（证据在磁盘上，不丢）；正在跑的那几路
+        一个也不动 —— "超限拒绝、不隐式挤掉已有设备"（需求 §3）。
+        """
+        with self._lock:
+            if len(self._instances) >= MAX_INSTANCES:
+                stale = [
+                    instance_id
+                    for instance_id, session in self._instances.items()
+                    if not bool(session.snapshot().get("holding"))
+                ]
+                if stale:
+                    self._forget_instance_locked(stale[0])
+            self._instance_seq += 1
+            instance_id = f"{INSTANCE_PREFIX}{self._instance_seq}"
+            self._instances[instance_id] = self._sessions[firmware_id].clone()
+            self._instance_firmware[instance_id] = firmware_id
+            self._instance_transparent[instance_id] = bool(transparent)
+            self._instance_device[instance_id] = ""
+        return instance_id
+
+    def _forget_instance_locked(self, instance_id: str) -> None:
+        self._instances.pop(instance_id, None)
+        self._instance_firmware.pop(instance_id, None)
+        self._instance_device.pop(instance_id, None)
+        self._instance_transparent.pop(instance_id, None)
+        if self._default_instance == instance_id:
+            self._default_instance = ""
+
+    def _forget_instance(self, instance_id: str) -> None:
+        with self._lock:
+            self._forget_instance_locked(instance_id)
 
 
-__all__ = ["SCHEMA", "ObserveCenter", "ObserveTarget"]
+__all__ = [
+    "INSTANCE_PREFIX",
+    "MAX_INSTANCES",
+    "SCHEMA",
+    "ObserveCenter",
+    "ObserveTarget",
+]

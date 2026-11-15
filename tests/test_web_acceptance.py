@@ -13,6 +13,7 @@
 | 身份未知设备也能先连接 | 静默设备：连上后 `transparent`，理由说得出 |
 | 已连接的口不被嗅探抢占 | 连接状态下再嗅探：那个口**没有重开、没有写字节** |
 | 只读目标不许跑自动验证 | `/api/run` 被拒，理由点名“策略不允许” |
+| 多设备并行（每路一份会话实例） | 同一条链上两路同时连、指名发送只到那一路、六路上限与断开不连坐 |
 
 ⚠️ 传输是**注入的假串口**（`FakePort` 系）：这台机器上没有硬件、也没有 pyserial，
 所以"能连上"这件事必须靠一个可控的内存串口来证明 —— 而**页面与 API 那条路一个字没改**。
@@ -421,6 +422,217 @@ def check_live_lifecycle() -> None:
               or "未登记" in json.dumps(payload, ensure_ascii=False)
               or "套件" in json.dumps(payload, ensure_ascii=False),
               json.dumps(payload, ensure_ascii=False)[:200])
+    finally:
+        running.close()
+
+
+def check_multi_device_instances() -> None:
+    """MULTIOBS-001 / M1：多设备并行 = 每一路一份会话实例。
+
+    盖住的几条（对应任务 M1 的完成定义）：
+    - 同一份固件（同型号）的两台设备可以同时连，各自开自己的会话与证据目录；
+    - 动作**显式指名实例**；两路同时连着时不带实例号就如实拒绝并列出候选；
+    - 重复连接同一台是幂等的（不二次开口）；
+    - 六路是服务端强制的上限，超限拒绝且不挤掉已在跑的那几路；
+    - 断开一路不连坐；每一路握着的口都进自动验证的闸门。
+    """
+    print("\n[4] 多设备并行：实例、六路上限、端口互斥与显式寻址")
+    work = Path(tempfile.mkdtemp())
+    bench_file = work / "bench.local.json"
+    bench_file.write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "tools": {},
+                "projects": {},
+                "devices": {"stm32a": {"port": PORT_ANSWERS}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    bench_setup.install_from(cli_path=str(bench_file))
+    # 六个“台架没点名、系统枚举到”的口：它们会登记成同一条链上的通用设备
+    # ⇒ 正好是“同一份固件的两台（六台）设备并行”那个场景。
+    generics = tuple(f"socket://127.0.0.1:878{index}" for index in range(6))
+    # ⚠️ 六个通用口都**会答身份**：静默口每条要等 3 次 × 4 s 重试，七个口一起嗅会把
+    #    这一步拖到几十秒（本轮实测撞到 30 s 超时）。身份能不能问到不是这条用例的主题。
+    answers = {port: IDENTITY_LINE for port in (*generics, PORT_ANSWERS)}
+    fake = FakeTransport(answers, enumerated=generics)
+    assembled = console_server.build_live_assembly(
+        work / "runs",
+        sessions_dir=work / "ses",
+        imports_dir=work / "imp",
+        transport=fake.as_transport(),
+        sniff_dir=work / "sniff",
+    )
+    running = Running(assembled)
+    center = assembled.observe
+    cards: dict[str, dict] = {}
+
+    def ref(port: str) -> dict:
+        return {"scan_seq": (cards.get(port) or {}).get("scan_seq"), "port": port}
+
+    def observe() -> dict:
+        return running.call("GET", "/api/state")[1].get("observe") or {}
+
+    try:
+        check("装配自检为空", not assembled.problems(), str(assembled.problems()))
+        status, payload = running.call("POST", "/api/sniff", {})
+        check("嗅探 = 202", status == 202, str(status))
+        cards = {
+            str(card.get("port")): card
+            for card in ((payload.get("sniff") or {}).get("cards") or [])
+        }
+        check("候选口 = 台架一个 + 系统枚举六个", len(cards) == 7, str(sorted(cards)))
+
+        # ---- 同一份固件的两台设备（通用口 ⇒ 都挂在同一条链上）
+        status, first = running.call("POST", "/api/observe/connect", {"device": ref(generics[0])})
+        first_id = str((first.get("observe") or {}).get("instance_id") or "")
+        check("第一路连接 = 202 且拿到实例号", status == 202 and bool(first_id), f"{status} {first_id}")
+
+        status, second = running.call("POST", "/api/observe/connect", {"device": ref(generics[1])})
+        second_observe = second.get("observe") or {}
+        second_id = str(second_observe.get("instance_id") or "")
+        rows = list(second_observe.get("instances") or [])
+        check(
+            "第二路连接 = 202 且是另一个实例",
+            status == 202 and bool(second_id) and second_id != first_id,
+            f"{status} {first_id}/{second_id}",
+        )
+        check(
+            "两路都在 instances 里且都在收（同型号并行）",
+            len(rows) == 2 and all(bool(row.get("holding")) for row in rows),
+            json.dumps(
+                [(r.get("instance_id"), r.get("port"), r.get("holding")) for r in rows],
+                ensure_ascii=False,
+            ),
+        )
+        check(
+            "两路各自的会话号（各一份证据目录）",
+            len({str(row.get("session_id")) for row in rows}) == 2,
+            json.dumps([row.get("session_id") for row in rows], ensure_ascii=False),
+        )
+        check(
+            "/api/state 里也有逐路清单",
+            len(list(observe().get("instances") or [])) == 2,
+            json.dumps(observe().get("instances"), ensure_ascii=False)[:200],
+        )
+
+        # ---- 动作必须指名
+        status, payload = running.call("POST", "/api/observe/send", {"mode": "text", "text": "x"})
+        check("两路同时连着时不带实例号发送 = 409", status == 409, str(status))
+        blob = json.dumps(payload, ensure_ascii=False)
+        check("拒绝理由列出候选实例", first_id in blob and second_id in blob, blob[:200])
+
+        status, payload = running.call(
+            "POST",
+            "/api/observe/send",
+            {"mode": "text", "text": "to-first", "line_ending": "crlf", "instance_id": first_id},
+        )
+        check("指名发送 = 202", status == 202, str(status))
+        handle_first = fake.handles.get(generics[0])
+        handle_second = fake.handles.get(generics[1])
+        check(
+            "字节只到了第一路那个口",
+            any(b"to-first" in chunk for chunk in (getattr(handle_first, "writes", []) or []))
+            and not any(b"to-first" in chunk for chunk in (getattr(handle_second, "writes", []) or [])),
+            f"{getattr(handle_first, 'writes', None)} / {getattr(handle_second, 'writes', None)}",
+        )
+
+        # ---- 重复连接同一台：幂等
+        opened_before = list(fake.opened).count(generics[0])
+        status, payload = running.call("POST", "/api/observe/connect", {"device": ref(generics[0])})
+        again = payload.get("observe") or {}
+        check(
+            "重复连接同一台 = 202、仍是那一个实例、不新增实例",
+            status == 202
+            and str(again.get("instance_id")) == first_id
+            and len(list(again.get("instances") or [])) == 2,
+            f"{status} {again.get('instance_id')}",
+        )
+        check(
+            "重复连接没有再次打开那个口",
+            list(fake.opened).count(generics[0]) == opened_before,
+            f"{opened_before} → {list(fake.opened).count(generics[0])}",
+        )
+
+        # ---- 端口互斥：每一路握着的口都在闸门里
+        check(
+            "闸门认出第一路的口",
+            bool(center.port_conflict(generics[0])),
+            str(center.port_conflict(generics[0])),
+        )
+        check(
+            "闸门也认出第二路的口（不是只看一路）",
+            bool(center.port_conflict(generics[1])),
+            str(center.port_conflict(generics[1])),
+        )
+        check(
+            "没被占的口不拦",
+            not center.port_conflict("socket://127.0.0.1:8798"),
+            str(center.port_conflict("socket://127.0.0.1:8798")),
+        )
+
+        # ---- 端口互斥（台架把两台设备写到一个口上的情形）：第二路必须被拒
+        first_firmware = center.firmware_of(first_id)
+        other_chain = next(
+            (chain for chain in center.firmware_ids if chain != first_firmware), ""
+        )
+        shared_key = ""
+        if other_chain:
+            shared_spec = bench_target.generic_spec_for_port(generics[0])
+            shared_key = str(shared_spec.key)
+            other_session = center.session(other_chain)
+            if other_session.registry.get(shared_key) is None:
+                other_session.registry.register(shared_spec)
+        refused = ""
+        if other_chain and shared_key:
+            try:
+                center.connect(shared_key, firmware_id=other_chain)
+            except Exception as error:  # noqa: BLE001 - 这条只看“被拒且说得清”
+                refused = str(error)
+        check(
+            "同一个口要连第二路（换一条链）被拒",
+            bool(refused) and "owner" in refused,
+            refused or "没有被拒（同一个口出现了两个 owner）",
+        )
+
+        # ---- 六路上限
+        for index, port in enumerate(generics[2:], start=3):
+            status, payload = running.call("POST", "/api/observe/connect", {"device": ref(port)})
+            check(f"连第 {index} 路 = 202", status == 202, f"{status} {payload}")
+        check("六路都连上了", len(list(center.holding_instance_ids())) == 6,
+              str(center.holding_instance_ids()))
+        status, payload = running.call("POST", "/api/observe/connect", {"device": ref(PORT_ANSWERS)})
+        check("第七路被拒（六路上限，服务端强制）", status == 409, str(status))
+        check(
+            "超限拒绝没有挤掉已在跑的那几路",
+            len(list(center.holding_instance_ids())) == 6,
+            str(center.holding_instance_ids()),
+        )
+
+        # ---- 断开一路不连坐
+        status, payload = running.call(
+            "POST", "/api/observe/disconnect", {"instance_id": first_id, "reason": "只停第一路"}
+        )
+        after = payload.get("observe") or {}
+        rows_after = list(after.get("instances") or [])
+        by_id = {str(row.get("instance_id")): row for row in rows_after}
+        check("断开第一路 = 200", status == 200, str(status))
+        check(
+            "被断开的那一路不再握着口，其它路照旧",
+            not bool(by_id.get(first_id, {}).get("holding"))
+            and bool(by_id.get(second_id, {}).get("holding")),
+            json.dumps(rows_after, ensure_ascii=False)[:240],
+        )
+        status, payload = running.call("POST", "/api/observe/connect", {"device": ref(PORT_ANSWERS)})
+        check("空出来的位置可以再连一台", status == 202, str(status))
+
+        # ---- 未知实例号
+        status, payload = running.call(
+            "POST", "/api/observe/send", {"mode": "text", "text": "x", "instance_id": "inst-404"}
+        )
+        check("未知实例号 = 400", status == 400, f"{status} {payload}")
     finally:
         running.close()
 
@@ -1858,8 +2070,12 @@ def check_backspace_is_selectable() -> None:
     )
     check(
         "中心层也把 backspace 往下传（漏一层就是 500）",
-        "def send_keys(self, keys: object, backspace: object = None) -> dict[str, Any]:\n        return self.session().send_keys(keys, backspace)"
-        in center_py,
+        # 守**意图**：中心层的 `send_keys` 收下 backspace 并原样交给那一路会话。
+        # 不钉整行字面量 —— MULTIOBS-001 / M1 起它多了一个可选的 `instance_id`，
+        # 钉形状会让一次合法的签名扩展变成假红。
+        "def send_keys(" in center_py
+        and "backspace: object = None" in center_py
+        and "send_keys(keys, backspace)" in center_py,
         "",
     )
     sys.path.insert(0, str(CONSOLE_DIR))
@@ -2294,6 +2510,7 @@ def main() -> int:
     check_demo_pages()
     check_live_without_bench()
     check_live_lifecycle()
+    check_multi_device_instances()
     check_serial_settings()
     check_sniff_transport_and_failure_modes()
     check_sniff_progress_and_the_concurrency_gate()
