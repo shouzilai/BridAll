@@ -2458,6 +2458,16 @@ def check_frontend_models_live_outside_the_page() -> None:
         and '.log-pane[data-source="raw"][data-terminal="1"] .term-view' in style_css,
         "",
     )
+    # 命令输入按实例：发送落到这一路自己的实例（`capturingId` 在模型里闭包的是页面全局 app）。
+    check(
+        "第二份工作区的命令输入按实例（键盘归属与发送落点都读自己那份状态）",
+        "createCommandInputFeature({" in device_ws
+        and "capturingId: () => {" in device_ws
+        and "models.command.CAPTURE_PANES.includes(capture)" in device_ws
+        and "entry.command.wirePaneCapture()" in device_ws
+        and "routeWorkspace: (...args) => deviceWorkspace.setRoute(...args)" in app_js,
+        "",
+    )
     # 每设备一套窗口的前提是 **id 不重名**（基线里 `observeLineEnding` 曾经有两份）。
     page_ids = re.findall(r'\bid="([^"]+)"', index_html)
     duplicated = sorted({name for name in page_ids if page_ids.count(name) > 1})

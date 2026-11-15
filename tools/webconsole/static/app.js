@@ -844,6 +844,7 @@ const deviceWorkspace = createDeviceWorkspaceFeature({
       createPaneControlsFeature: globalThis.PWFeaturePaneControls.createPaneControlsFeature,
       createSearchFilterFeature: globalThis.PWFeatureSearchFilter.createSearchFilterFeature,
       createTerminalViewFeature: globalThis.PWFeatureTerminalView.createTerminalViewFeature,
+      createCommandInputFeature: globalThis.PWFeatureCommandInput.createCommandInputFeature,
     },
     /* 这两个域要的模型与主工作区**同一批名字**（组合根里的别名就是同一个实现）。 */
     paneControls: {
@@ -859,6 +860,14 @@ const deviceWorkspace = createDeviceWorkspaceFeature({
       beijingClock, compileQuery, createTermState, hiddenReason, matchRanges,
       termApplyBytes: termApplyBytesInto, termHexBytes, termSnapshotRows, terminalRowPlan,
     },
+    /* 命令输入域：模型整个命名空间 + 发送口（与主工作区同一实现）。
+       ⚠️ 这三个口所在的 const 可能晚于本块定义 ⇒ 一律延迟取。 */
+    command: {
+      ...globalThis.PWModelCommand,
+      instanceId: (...args) => instanceId(...args),
+    },
+    api: { postJson: (...args) => postJson(...args) },
+    showMessage: (...args) => showMessage(...args),
   },
   hooks: { statParts: (...args) => lineBase.statParts(...args) },
 });
@@ -983,6 +992,7 @@ const observeScreen = createObserveScreenFeature({
     mountRouteWorkspace: (...args) => deviceWorkspace.mount(...args),
     syncRouteLines: (...args) => deviceWorkspace.syncLines(...args),
     evidenceRouteWorkspace: (...args) => deviceWorkspace.setEvidence(...args),
+    routeWorkspace: (...args) => deviceWorkspace.setRoute(...args),
   },
 });
 const {

@@ -1551,7 +1551,7 @@ async function runDesktop(browser) {
     const allowed = [
       'full-', 'pause-', 'tail-', 'pending-', 'search-', 'regex-', 'prev-', 'next-',
       'exclude-', 'excludeInput-', 'excludeRegex-', 'errorsonly-', 'menu-', 'module-',
-      'copy-', 'selectall-', 'clear-', 'download-', 'terminal-',
+      'copy-', 'selectall-', 'clear-', 'download-', 'terminal-', 'cap-',
     ];
     const buttons = Array.from(scope.querySelectorAll('button, a, input, select'))
       /* 「选项」面板里的开关由搜索域现建（已接，按这一份的 store 生效）—— 不在这条白名单里算。 */
@@ -1807,7 +1807,53 @@ async function runDesktop(browser) {
     JSON.stringify(cloneTerminal),
   );
 
+  /* 已接的域：窗口内直接敲键并发送。发送必须落到**这一路自己的实例**（需求 §4 / §7.4）。 */
+  const cloneSend = await page.evaluate(async () => {
+    const stages = Array.from(document.querySelectorAll('.device-stage'));
+    const other = stages.find((stage) => stage.dataset.focused !== '1');
+    const clone = other ? other.querySelector('.log-grid[data-stage="preview"]') : null;
+    if (!clone) return { ok: false, reason: '没有克隆出来的工作区' };
+    const routeId = String(other.dataset.instanceId || '');
+    const body = clone.querySelector('[id^="lines-raw"]');
+    if (!body) return { ok: false, reason: '克隆里没有行容器' };
+    const at = { bubbles: true, clientX: 12, clientY: 12, button: 0 };
+    body.dispatchEvent(new MouseEvent('mousedown', at));
+    body.dispatchEvent(new MouseEvent('mouseup', at));
+    let captured = false;
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      if (String(body.dataset.capture || '') === '1') { captured = true; break; }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    if (captured) {
+      for (const key of ['a', 'b']) {
+        body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 120));
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    }
+    return { ok: captured, routeId, capture: String(body.dataset.capture || '') };
+  });
+  const keyPosts = (page.__observePosts || []).filter((row) => /\/api\/observe\/keys$/.test(row.url));
+  const sentToClone = keyPosts.filter((row) => String(((row.body || {}).instance_id) || '') === cloneSend.routeId);
+  check(
+    '[M3b] 克隆里直接敲键，发送落到这一路自己的实例',
+    cloneSend.ok === true && sentToClone.length >= 1,
+    JSON.stringify({
+      routeId: cloneSend.routeId,
+      posts: keyPosts.slice(-3).map((row) => ({ url: row.url, id: (row.body || {}).instance_id })),
+    }),
+  );
+
   // ---- 逐路切看（M4）：点清单里另一路 ⇒ 页面默认跟到那一路（服务端只换指向，不碰串口）
+  /* ⚠️ 清单每 2 s 重画一次（`replaceChildren`）：量之前先等它**真的有两行**，
+     否则会撞在重画的空档上，看起来像“没有第二条可切的”。 */
+  try {
+    await page.waitForFunction(
+      () => document.querySelectorAll('#observeInstances .observe-instance').length >= 2,
+      null, { timeout: 15000 },
+    );
+  } catch (error) { /* 下面那条判据会说清楚 */ }
   const switched = await page.evaluate(async () => {
     const rows = Array.from(document.querySelectorAll('#observeInstances .observe-instance'));
     const other = rows.find((row) => row.dataset.focused !== '1');

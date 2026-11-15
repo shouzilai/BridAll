@@ -27,6 +27,7 @@
     /* 已接的功能域：**用真身**（同一个工厂），不另写一份投影/搜索实现。 */
     const { createPaneControlsFeature, createSearchFilterFeature, createTerminalViewFeature } =
       models.features;
+    const { createCommandInputFeature } = models.features;
     const statParts = (deps.hooks && deps.hooks.statParts) || (() => ({ short: "", long: "" }));
 
     /** key → { root, store, dom, domFeature } */
@@ -53,12 +54,12 @@
       };
       fix(root);
       root.setAttribute(WORKSPACE_ATTR, key);
-      /* ⚠️ 还没接的功能域**连节点都不要克隆**：结果层、键盘接管按钮、窗口底部命令行
+      /* ⚠️ 还没接的功能域**连节点都不要克隆**：结果层与窗口底部命令行
          都是点一次就会改状态的东西，克隆一份等于第二套没人接的输入框
          （实测：主工作区的「文本排除」输入框曾因此失灵）。
-         搜索/筛选行与「选项」面板**已经接了**（它们的处理函数只认这一份的 store 与 DOM）。 */
+         搜索/筛选行、「选项」面板与键盘接管圆点（`pane-capture`）**已经接了**。 */
       for (const part of root.querySelectorAll(
-        ".result-layer, .pane-capture, .pane-foot",
+        ".result-layer, .pane-foot",
       )) {
         part.remove();
       }
@@ -208,13 +209,38 @@
           savePrefs: () => {},
         },
       });
+      /* 命令输入（窗口内直接敲键）：发送落到**这一路自己的实例**，不是页面当前看的那一路。
+         ⚠️ `capturingId()` 在模型里闭包的是**页面全局 app**，所以这里换成读这一份自己的状态，
+         否则克隆里“谁拿着键盘”永远为空、按键一个也发不出去。 */
+      const commandModels = {
+        ...models.command,
+        capturingId: () => {
+          const capture = entry.state.capture;
+          return models.command.CAPTURE_PANES.includes(capture) ? capture : "";
+        },
+      };
+      entry.command = createCommandInputFeature({
+        dom,
+        state: entry.state,
+        api: models.api,
+        models: commandModels,
+        hooks: {
+          renderObserve: () => {},
+          showMessage: models.showMessage || (() => {}),
+          updateButtons: () => {},
+          /* 命令历史不落盘（只属于主工作区那一份）。 */
+          writePref: () => {},
+        },
+      });
+      entry.command.wirePaneCapture();
       wireControls(root, entry);
       mounted.set(name, entry);
       refreshControls(entry);
       return entry;
     }
 
-    /** 这一份工作区的状态片：`log`/`lastPane`/`prefs.folded` 按实例，其余沿原型读主状态。 */    function childState(store) {
+    /** 这一份工作区的状态片：`log`/`lastPane`/`observe`/`prefs.folded` 按实例，其余沿原型读主状态。 */
+    function childState(store) {
       const child = Object.create(state || null);
       /* ⚠️ `app.log` 在主状态上是**只读访问器**（`get log()` 指向当前那一屏的 store），
          直接 `child.log = store` 会抛 “only a getter” —— 必须用自己的属性盖掉它。 */
@@ -223,6 +249,10 @@
       });
       own("log", store);
       own("lastPane", "");
+      /* `observe` 给一份**自己的副本**：这一路的“连没连上 / 哪个口”与主工作区可能不同，
+         而命令输入域靠它判断能不能敲键、发到哪个实例；其余字段从主快照拷一份。
+         ⚠️ 拷出来的对象由调用方通过 `setRoute()` 就地改（不要换引用）。 */
+      own("observe", { ...((state && state.observe) || {}) });
       const prefs = (state && state.prefs) || {};
       /* 折叠筛选行是阅读偏好：额外工作区改它不写回主偏好（两份互不污染）。 */
       own("prefs", { ...prefs, folded: { ...(prefs.folded || {}) } });
@@ -347,6 +377,19 @@
     }
 
     /**
+     * 告诉这一份工作区“它这一路现在是什么状态、哪个口”（键盘接管与发送都靠它）：
+     * 就地改进 `entry.state.observe`（不换引用），然后重画接管标记。
+     */
+    function setRoute(key, route) {
+      const entry = mounted.get(String(key || "").trim());
+      if (!entry || !entry.state || !entry.state.observe) return false;
+      const target = entry.state.observe;
+      if (route && typeof route === "object") Object.assign(target, route);
+      if (entry.command) entry.command.renderCapture();
+      return true;
+    }
+
+    /**
      * “补齐并跳到最新”，只作用于这一路的那一窗：暂停时也照做（视图与模型对齐，暂停状态不变）——
      * 与主工作区的 `jumpToLatest()` 口径相同。
      */
@@ -450,8 +493,8 @@
     }
 
     return Object.freeze({
-      domFor, lineCount, keys, mount, pushLines, refreshControls, scopedClone, setEvidence, syncLines,
-      unmount,
+      domFor, lineCount, keys, mount, pushLines, refreshControls, scopedClone, setEvidence, setRoute,
+      syncLines, unmount,
     });
   }
 

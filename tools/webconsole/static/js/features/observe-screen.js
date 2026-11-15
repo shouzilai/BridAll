@@ -27,8 +27,8 @@
     } = models;
     const {
       applyRowLayout, collapsePane, evidenceRouteWorkspace, expandPane, mountRouteWorkspace,
-      paneTouched, receivingStore, renderObserve, resetSources, showMessage, syncRouteLines,
-      updateLogIndicators,
+      paneTouched, receivingStore, renderObserve, resetSources, routeWorkspace, showMessage,
+      syncRouteLines, updateLogIndicators,
     } = hooks;
 
 /* ------------------------------------------------- 状态句的档位（用户口径 2026-10-10）
@@ -584,11 +584,17 @@ function renderDeviceStages(rows, focused) {
     try {
       mountRouteWorkspace(grid, `inst-${routeId}`, body);
       syncRouteLines(`inst-${routeId}`, "raw", texts);
-      /* 证据归属（需求 §4）：这一份工作区的下载链接要指向**这一路自己**的会话。 */
+      /* 证据归属（需求 §4）：这一份工作区的下载链接要指向**这一路自己**的会话；
+         同时告诉它这一路的口与连没连上（键盘接管与发送靠这两项）。 */
       evidenceRouteWorkspace(
         `inst-${routeId}`,
         row && row.session ? { session_id: String(row.session) } : null,
       );
+      routeWorkspace(`inst-${routeId}`, {
+        instance_id: routeId,
+        state: row ? String(row.stateCode || "") : "",
+        port: row ? String(row.port || "") : "",
+      });
     } catch (error) {
       const hint = document.createElement("div");
       hint.className = "device-stage-hint";
