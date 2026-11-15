@@ -732,6 +732,41 @@ class ObserveCenter:
         """
         return joint_session.read_joints(self.sessions_dir)
 
+    def joint_detail(self, joint_id: str) -> dict[str, Any] | None:
+        """一份联合观察的详情：成员 + 每路证据状态 + **这次到底该怎么解释**。
+
+        ⚠️ “还在进行”与“被强杀”在磁盘上长得一样（正在写的会话也缺 `closed_utc`）——
+        只有**本进程**知道自己还在写哪一路。所以这一条事实从实例表拿，
+        不写进账本：写进去就会过期，而“过期的事实”比没有更糟。
+        """
+        row = joint_session.read_joint(self.sessions_dir, joint_id)
+        if row is None:
+            return None
+        with self._lock:
+            sessions = list(self._instances.values())
+        # ⚠️ “正在写”只看**真握着串口**的那几路：`active_session_id()` 断开之后仍返回
+        # 最后那个号（会话清单靠它标"这一条还在跑"），拿它当“活着”会把已收口的
+        # 会话说成进行中。
+        live: set[str] = set()
+        for session in sessions:
+            snapshot = session.snapshot()
+            if not snapshot.get("holding"):
+                continue
+            session_id = str((snapshot.get("session") or {}).get("session_id") or "")
+            if session_id:
+                live.add(session_id)
+        members = []
+        for member in row.get("members") or []:
+            if not isinstance(member, dict):
+                continue
+            facts = joint_session.member_evidence_facts(
+                self.sessions_dir, str(member.get("session_id") or "")
+            )
+            members.append({**member, **facts, "live": str(member.get("session_id") or "") in live})
+        detail = {**row, "members": members}
+        detail["interruption_kind"] = joint_session.interruption_kind(row, live)
+        return detail
+
     def _member_row(self, instance_id: str) -> dict[str, Any]:
         """这一路进清单的那一行（实例号 / 会话号 / 设备 / 口 / 固件 / 收发字节）。"""
         session = self._instances.get(str(instance_id or ""))

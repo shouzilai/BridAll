@@ -769,6 +769,25 @@ def check_joint_sessions_and_graceful_stop() -> None:
             str([(e.get("kind"), e.get("instance_id")) for e in tool_events][-3:]),
         )
 
+        # ---- 联合清单详情：进行中 / 已收口 该怎么说
+        joint_id = str(rows[0].get("joint_id") if rows else "")
+        status, detail_payload = running.call(
+            "GET", f"/api/observe/joints/{joint_id}"
+        )
+        detail = detail_payload.get("joint") or {}
+        check(
+            "进行中的联合观察被说成 running（不是中断）",
+            status == 200 and detail.get("interruption_kind") == "running",
+            f"{status} {detail.get('interruption_kind')}",
+        )
+        detail_members = list(detail.get("members") or [])
+        check(
+            "详情里每一路都标明“还在写”与证据是否收口",
+            len(detail_members) == 2
+            and all(member.get("live") is True and member.get("session_exists") for member in detail_members),
+            json.dumps(detail_members, ensure_ascii=False)[:240],
+        )
+
         # ---- 断开一路：成员收口；降到一路时联合收口
         running.call(
             "POST", "/api/observe/disconnect", {"instance_id": second_id, "reason": "收工"}
@@ -787,6 +806,13 @@ def check_joint_sessions_and_graceful_stop() -> None:
             "降到一路时联合清单收口（interrupted=False）",
             joint.get("state") == "closed" and joint.get("interrupted") is False,
             json.dumps({k: joint.get(k) for k in ("state", "interrupted")}, ensure_ascii=False),
+        )
+        status, closed_payload = running.call("GET", f"/api/observe/joints/{joint_id}")
+        closed_detail = closed_payload.get("joint") or {}
+        check(
+            "已收口的联合观察被说成 none（不是中断）",
+            status == 200 and closed_detail.get("interruption_kind") == "none",
+            f"{status} {closed_detail.get('interruption_kind')}",
         )
 
         # ---- 再开一路：新的一份，不复用旧的
@@ -881,6 +907,35 @@ def check_joint_sessions_and_graceful_stop() -> None:
     check(
         "没有联合清单的旧证据目录读出来是空表",
         joint_session.read_joints(Path(tempfile.mkdtemp())) == [],
+        "",
+    )
+    # 中断的四种解释（读账本 + 问“谁还在写”）
+    sealed_open = {
+        "state": "open",
+        "members": [{"session_id": "s-a", "session_exists": True, "session_closed": False}],
+    }
+    check(
+        "还在写 ⇒ running",
+        joint_session.interruption_kind(sealed_open, {"s-a"}) == "running",
+        joint_session.interruption_kind(sealed_open, {"s-a"}),
+    )
+    check(
+        "没人写了、成员没封口 ⇒ crashed",
+        joint_session.interruption_kind(sealed_open, set()) == "crashed",
+        joint_session.interruption_kind(sealed_open, set()),
+    )
+    all_sealed = {
+        "state": "open",
+        "members": [{"session_id": "s-a", "session_exists": True, "session_closed": True}],
+    }
+    check(
+        "没人写了、成员都封口 ⇒ crashed_after_seal",
+        joint_session.interruption_kind(all_sealed, set()) == "crashed_after_seal",
+        joint_session.interruption_kind(all_sealed, set()),
+    )
+    check(
+        "有收口记录 ⇒ none",
+        joint_session.interruption_kind({**sealed_open, "state": "closed"}, {"s-a"}) == "none",
         "",
     )
 

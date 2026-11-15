@@ -26,7 +26,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import threading
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 try:  # 包内 import（`python -m webconsole.server`）
     from .core_primitives import utc_now
@@ -254,7 +254,63 @@ def _apply_member_closed(row: dict[str, Any], record: dict[str, Any]) -> None:
         )
 
 
+def read_joint(sessions_dir: Path, joint_id: str) -> dict[str, Any] | None:
+    """读一份联合清单（找不到就是 `None` —— 不编一张空表）。"""
+    wanted = str(joint_id or "")
+    for row in read_joints(sessions_dir):
+        if str(row.get("joint_id")) == wanted:
+            return row
+    return None
+
+
+def member_evidence_facts(sessions_dir: Path, session_id: str) -> dict[str, Any]:
+    """单路证据目录能回答的两个事实：目录在不在、会话有没有收口。
+
+    ⚠️ **只有这两件**。会话正在写时 `closed_utc` 也一定缺 —— 单看文件分不出
+    “还在进行”与“进程被强杀”。要分得问服务进程（谁还在写这一路会话），
+    那条事实在 `ObserveCenter.joint_detail()` 里补，不写进账本（会过期）。
+    """
+    directory = Path(sessions_dir) / str(session_id or "")
+    manifest_path = directory / "manifest.json"
+    if not session_id or not manifest_path.is_file():
+        return {"session_exists": False, "session_closed": False, "end_reason": ""}
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {"session_exists": True, "session_closed": False, "end_reason": ""}
+    closed = str((manifest or {}).get("closed_utc") or "")
+    return {
+        "session_exists": True,
+        "session_closed": bool(closed),
+        "end_reason": str((manifest or {}).get("end_reason") or ""),
+    }
+
+
+#: 一份**没有收口记录**的联合观察，可以怎么解释（MULTIOBS 需求 §2「异常退出后标明中断」）。
+#:
+#: - `none`：账本有收口记录，这次联合观察是正常结束的；
+#: - `running`：账本没收口，但服务进程**还在写**其中某一路 ⇒ 此刻正在进行；
+#: - `crashed_after_seal`：账本没收口、所有成员会话都已收口 ⇒ 收尾前进程死了；
+#: - `crashed`：账本没收口，还有成员会话没封口 ⇒ 被强杀（现场留在磁盘上）。
+INTERRUPTION_KINDS = ("none", "running", "crashed_after_seal", "crashed")
+
+
+def interruption_kind(row: dict[str, Any], live_session_ids: Iterable[str] = ()) -> str:
+    """一次联合观察该怎么说（纯函数；`live_session_ids` 由服务进程给）。"""
+    if str(row.get("state") or "") == "closed":
+        return "none"
+    live = {str(item) for item in live_session_ids if item}
+    members = [member for member in (row.get("members") or []) if isinstance(member, dict)]
+    if any(str(member.get("session_id") or "") in live for member in members):
+        return "running"
+    known = [member for member in members if member.get("session_exists")]
+    if known and all(bool(member.get("session_closed")) for member in known):
+        return "crashed_after_seal"
+    return "crashed"
+
+
 __all__ = [
+    "INTERRUPTION_KINDS",
     "KIND_CLOSED",
     "KIND_MEMBER_CLOSED",
     "KIND_MEMBER_OPENED",
@@ -264,7 +320,10 @@ __all__ = [
     "MEMBER_FIELDS",
     "SCHEMA",
     "JointLedger",
+    "interruption_kind",
     "ledger_path",
+    "member_evidence_facts",
     "new_joint_id",
+    "read_joint",
     "read_joints",
 ]

@@ -609,6 +609,13 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                         "sessions_dir": str(self.sessions_dir),
                     }
                 )
+            if segment[:3] == ["api", "observe", "joints"] and len(segment) == 4:
+                # 一份联合观察的详情：成员 + 每路证据是否收口 + **该怎么说中断**（M5 读口）。
+                reader = getattr(self.observe, "joint_detail", None)
+                detail = reader(segment[3]) if callable(reader) else None
+                if detail is None:
+                    return self._send_error_json(404, f"没有这次联合观察：{segment[3]}")
+                return self._send_json({"joint": detail})
             if segment[:3] == ["api", "observe", "sessions"] and len(segment) == 3:
                 # 会话清单（切片 6）：只读目录里的 manifest，不碰串口。
                 # 切片 8 起把**导入的包**也列进来（每行带 origin，界面必须能分辨）。
