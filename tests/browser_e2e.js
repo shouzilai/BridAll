@@ -656,15 +656,28 @@ async function runDesktop(browser) {
   }
   check('清单上标出“正在看的那一路”（aria-current）', Boolean(focusedNow), focusedNow);
 
-  const released = await page.evaluate(async (instanceId) => {
-    const response = await fetch('/api/observe/disconnect', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ instance_id: instanceId, reason: 'E2E：收掉第二路' }),
-    });
-    return response.ok;
+  const released = await page.evaluate(async (wanted) => {
+    const stop = document.querySelector(
+      '#observeInstances .observe-instance-stop[data-instance-id="' + wanted + '"]',
+    );
+    if (!stop) return { ok: false, reason: '没有这一路的断开按钮', others: [] };
+    stop.click();
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      const state = await (await fetch('/api/state')).json();
+      const rows = ((state.observe || {}).instances) || [];
+      const mine = rows.find((item) => String(item.instance_id || '') === wanted);
+      if (mine && !mine.holding) {
+        const others = rows
+          .filter((item) => String(item.instance_id || '') !== wanted && item.holding)
+          .map((item) => String(item.instance_id || ''));
+        return { ok: true, others };
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    return { ok: false, reason: '点了 ✕ 之后这一路还握着口', others: [] };
   }, second.instanceId);
-  check('第二路按实例号收掉（不连坐第一路）', released === true, String(released));
+  check('点清单行的 ✕ 只断开那一路（页面上就能逐路收口）', released.ok === true, JSON.stringify(released));
+  check('被断开那一路之外仍有路在跑（不连坐）', (released.others || []).length >= 1, JSON.stringify(released));
   let backToSingle = false;
   try {
     await page.waitForFunction(

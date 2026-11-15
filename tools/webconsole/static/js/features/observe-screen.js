@@ -350,8 +350,8 @@ function startLiveWindows() {
  *
  * 少于两路（含“一台都没在跑”）时整块隐藏 —— 单设备的界面与以前逐像素相同。
  * 行里只放“这一路是谁、什么状态”；收发字节与实例号进悬停（屏幕不铺开）。
- * 点一行 = 让**页面改看那一路**（只换指向：不连、不断、不碰串口）；
- * 当前正在看的那一行带 `aria-current`。 */
+ * 点名字 = 让**页面改看那一路**（只换指向：不连、不断、不碰串口）；
+ * 当前正在看的那一行带 `aria-current`；行尾那枚 ✕ = **只断开这一路**（不连坐其它路）。 */
 function renderInstanceList(observe) {
   const host = $("observeInstances");
   if (!host) return;
@@ -365,6 +365,9 @@ function renderInstanceList(observe) {
   const focused = instanceId(observe);
   const fragment = document.createDocumentFragment();
   for (const row of rows) {
+    const item = document.createElement("span");
+    item.className = "observe-instance-row";
+    item.dataset.instanceId = row.id;
     const line = document.createElement("button");
     line.type = "button";
     line.className = "observe-instance";
@@ -382,7 +385,16 @@ function renderInstanceList(observe) {
     ]
       .filter((part) => String(part || "").trim())
       .join(" · ");
-    fragment.appendChild(line);
+    item.appendChild(line);
+    const stop = document.createElement("button");
+    stop.type = "button";
+    stop.className = "observe-instance-stop";
+    stop.dataset.instanceId = row.id;
+    stop.textContent = "✕";
+    stop.setAttribute("aria-label", `断开${row.label}（只停这一路）`);
+    stop.title = `断开这一路：只停 ${row.id}（${row.port || row.label}），其它路照旧`;
+    item.appendChild(stop);
+    fragment.appendChild(item);
   }
   host.replaceChildren(fragment);
   wireInstanceList(host);
@@ -393,7 +405,15 @@ function wireInstanceList(host) {
   if (host.dataset.wired === "1") return;
   host.dataset.wired = "1";
   host.addEventListener("click", (event) => {
-    const line = event.target && event.target.closest ? event.target.closest(".observe-instance") : null;
+    const target = event.target;
+    if (!target || !target.closest) return;
+    const stop = target.closest(".observe-instance-stop");
+    if (stop && host.contains(stop)) {
+      const stopId = String(stop.dataset.instanceId || "");
+      if (stopId) stopInstance(stopId);
+      return;
+    }
+    const line = target.closest(".observe-instance");
     if (!line || !host.contains(line)) return;
     const wanted = String(line.dataset.instanceId || "");
     if (!wanted || wanted === instanceId(app.observe)) return;
@@ -410,6 +430,21 @@ async function focusInstance(wanted) {
     if (next) renderObserve(next);
   } catch (error) {
     showMessage(`切看这一路失败：${(error && error.message) || error}`, "fail", "observe");
+  }
+}
+
+/* 只断开清单里的这一路（多设备时的“单路收口”）。不论断开的是不是页面正在看的那一路，
+ * 都拿服务端返回的快照重画 —— 默认指向由服务端补回，页面不自己挑。 */
+async function stopInstance(wanted) {
+  try {
+    const payload = await postJson("/api/observe/disconnect", {
+      instance_id: wanted,
+      reason: "页面上断开这一路",
+    });
+    const next = (payload && payload.observe) || null;
+    if (next) renderObserve(next);
+  } catch (error) {
+    showMessage(`断开这一路失败：${(error && error.message) || error}`, "fail", "observe");
   }
 }
 

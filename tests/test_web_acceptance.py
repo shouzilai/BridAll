@@ -770,6 +770,19 @@ def check_multi_device_instances() -> None:
             'postJson("/api/observe/focus", { instance_id: wanted })' in screen_text,
             "",
         )
+        check(
+            "清单行自带“只断开这一路”（✕ 按钮 + 带 aria-label）",
+            ".observe-instance-stop" in screen_text
+            and "stopInstance(wanted)" in screen_text
+            and 'setAttribute("aria-label"' in screen_text,
+            "",
+        )
+        check(
+            "单路断开也走唯一传输出口，且带实例号",
+            'postJson("/api/observe/disconnect", {' in screen_text
+            and "instance_id: wanted," in screen_text,
+            "",
+        )
     finally:
         running.close()
 
