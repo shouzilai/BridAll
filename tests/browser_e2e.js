@@ -1366,6 +1366,26 @@ async function runDesktop(browser) {
     JSON.stringify(parallel),
   );
 
+  /* 克隆出来的那一份里**不许有按钮**：搜索/筛选/暂停/全屏/下载都还没接，
+     摆一排点了没反应的控件比没有更糟（接一个域才放一个）。 */
+  const noDeadButtons = await page.evaluate(() => {
+    const stages = Array.from(document.querySelectorAll('.device-stage'));
+    const other = stages.find((stage) => stage.dataset.focused !== '1');
+    if (!other) return { ok: false, reason: '没有非聚焦的那一路' };
+    const clone = other.querySelector('[id^="lines-raw--"]');
+    const scope = clone ? clone.closest('.log-grid') || clone.parentElement : null;
+    if (!scope) return { ok: false, reason: '没有克隆出来的工作区' };
+    const buttons = Array.from(scope.querySelectorAll('button, a, input, select')).map(
+      (node) => String(node.id || node.className || node.tagName),
+    );
+    return { ok: buttons.length === 0, buttons: buttons.slice(0, 6) };
+  });
+  check(
+    '[M3b] 克隆出来的窗口里没有点了没反应的控件（未接的域不摆按钮）',
+    noDeadButtons.ok === true,
+    JSON.stringify(noDeadButtons),
+  );
+
   // ---- 逐路切看（M4）：点清单里另一路 ⇒ 页面默认跟到那一路（服务端只换指向，不碰串口）
   const switched = await page.evaluate(async () => {
     const rows = Array.from(document.querySelectorAll('#observeInstances .observe-instance'));

@@ -2320,3 +2320,7 @@ label { user-select: none; }
 .result-row .result-where { color: var(--log-muted); flex: none; }
 /* 被定位到的那一行终端（只改样式，不改内容）：标记一直留着，直到下一次定位。 */
 .term-row[data-located="1"] { background: var(--loc-bg-strong); box-shadow: -3px 0 0 0 var(--loc); }
+
+/* 并排：克隆出来的工作区在窄屏里不许把页面撑宽（宽度由容器决定，超出就在格子里滚）。 */
+.device-stage, .device-stage-body { min-width: 0; }
+.device-stage-body > .log-grid { min-width: 0; max-width: 100%; overflow-x: auto; }

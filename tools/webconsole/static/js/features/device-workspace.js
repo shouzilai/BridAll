@@ -53,7 +53,8 @@
          克隆一份就等于第二套同名的输入框与菜单，事件与状态会互相干扰
          （实测：主工作区的「文本排除」输入框就此失灵）。 */
       for (const part of root.querySelectorAll(
-        ".pane-menu, .pane-find, .pane-notice, .pending-pill, .result-layer, .pane-capture",
+        ".pane-menu, .pane-find, .pane-notice, .pending-pill, .result-layer, .pane-capture,"
+        + " .pane-tools, .fold-ico, .pane-foot",
       )) {
         part.remove();
       }
