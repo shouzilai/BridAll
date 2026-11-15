@@ -26,8 +26,8 @@
       seg, selectedSniffCard,
     } = models;
     const {
-      applyRowLayout, collapsePane, expandPane, paneTouched, receivingStore, renderObserve,
-      resetSources, showMessage, updateLogIndicators,
+      applyRowLayout, collapsePane, expandPane, mountRouteWorkspace, paneTouched, receivingStore,
+      renderObserve, resetSources, showMessage, syncRouteLines, updateLogIndicators,
     } = hooks;
 
 /* ------------------------------------------------- 状态句的档位（用户口径 2026-10-10）
@@ -571,10 +571,23 @@ function renderDeviceStages(rows, focused) {
       continue;
     }
     body.replaceChildren();
-    const hint = document.createElement("div");
-    hint.className = "device-stage-hint";
-    hint.textContent = "切看这一路：窗口会搬过来（这一路的采集一直在跑）";
-    body.appendChild(hint);
+    /* 并排（需求 §4）：非聚焦的那一路也**看得见它自己的行**——把同一套窗口克隆进它自己的
+       容器（另一份 DOM + 另一份 store，行仍走同一个渲染器）。表单类控件在克隆时已经被剥掉，
+       所以不会跟主工作区的输入框/菜单打打。 */
+    const routeId = String(stage.dataset.instanceId || "");
+    const buffer = (app.instanceLines && app.instanceLines[routeId]) || [];
+    const texts = buffer
+      .map((row) => (typeof row === "string" ? row : row && row.text))
+      .filter((one) => one !== null && one !== undefined);
+    try {
+      mountRouteWorkspace(grid, `inst-${routeId}`, body);
+      syncRouteLines(`inst-${routeId}`, "raw", texts);
+    } catch (error) {
+      const hint = document.createElement("div");
+      hint.className = "device-stage-hint";
+      hint.textContent = `这一路的窗口没立起来：${(error && error.message) || error}`;
+      body.replaceChildren(hint);
+    }
   }
 }
 

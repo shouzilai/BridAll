@@ -1331,6 +1331,41 @@ async function runDesktop(browser) {
     JSON.stringify(movedTo),
   );
 
+  /* ---- 并排（需求 §4）：**非聚焦**的那一路也有自己的窗口，而且画的是它自己的行。
+     `#lines-raw--inst-<实例>` 是克隆出来的那一份（主工作区那份 id 不带后缀）。 */
+  const parallel = await page.evaluate(async () => {
+    const stages = Array.from(document.querySelectorAll('.device-stage'));
+    const other = stages.find((stage) => stage.dataset.focused !== '1');
+    if (!other) return { ok: false, reason: '没有非聚焦的那一路', stages: stages.length };
+    const id = String(other.dataset.instanceId || '');
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const own = other.querySelector('[id^="lines-raw--"]');
+      if (own && own.children.length > 0) {
+        const main = document.getElementById('lines-raw');
+        return {
+          ok: true,
+          id,
+          ownId: own.id,
+          ownLines: own.children.length,
+          mainLines: main ? main.children.length : 0,
+          mainInsideFocused: Boolean(main && main.closest('.device-stage[data-focused="1"]')),
+          firstText: String((own.children[0] || {}).textContent || '').slice(0, 60),
+        };
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    const own = other.querySelector('[id^="lines-raw--"]');
+    return {
+      ok: false, id, hasWindow: Boolean(own), lines: own ? own.children.length : 0,
+      text: String(other.textContent || '').replace(/\s+/g, ' ').slice(0, 200),
+    };
+  });
+  check(
+    '[M3b] 非聚焦那一路有自己的窗口，并且画的是它自己的行（并排）',
+    parallel.ok === true && parallel.mainInsideFocused === true,
+    JSON.stringify(parallel),
+  );
+
   // ---- 逐路切看（M4）：点清单里另一路 ⇒ 页面默认跟到那一路（服务端只换指向，不碰串口）
   const switched = await page.evaluate(async () => {
     const rows = Array.from(document.querySelectorAll('#observeInstances .observe-instance'));

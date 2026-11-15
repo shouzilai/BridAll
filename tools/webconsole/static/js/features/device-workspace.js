@@ -49,12 +49,15 @@
       };
       fix(root);
       root.setAttribute(WORKSPACE_ATTR, key);
-      /* ⚠️ 还没接的功能域**不显示按钮**：一排点了没反应的控件比没有更糟。
-         按域接入一个就把它放出来（`data-stage` 由调用方决定是 preview 还是 live）。 */
-      root.dataset.stage = "preview";
-      for (const part of root.querySelectorAll(".pane-tools, .pane-find")) {
-        part.setAttribute("hidden", "");
+      /* ⚠️ 没接的功能域**连节点都不要克隆**：菜单/筛选行/结果层里全是表单控件，
+         克隆一份就等于第二套同名的输入框与菜单，事件与状态会互相干扰
+         （实测：主工作区的「文本排除」输入框就此失灵）。 */
+      for (const part of root.querySelectorAll(
+        ".pane-menu, .pane-find, .pane-notice, .pending-pill, .result-layer, .pane-capture",
+      )) {
+        part.remove();
       }
+      root.dataset.stage = "preview";
       return root;
     }
 
@@ -66,7 +69,11 @@
       const name = String(key || "").trim();
       if (!name) throw new Error("额外工作区必须有 key（默认工作区就是页面上那一份）");
       const existing = mounted.get(name);
-      if (existing) return existing;
+      if (existing) {
+        /* ⚠️ 容器每轮重画会 `replaceChildren()`：同一份工作区的根必须**放回去**。 */
+        if (container && existing.root.parentNode !== container) container.appendChild(existing.root);
+        return existing;
+      }
       if (!template) throw new Error("没有可克隆的工作区模板");
       const root = scopedClone(template, name);
       if (container) container.appendChild(root);
@@ -93,7 +100,7 @@
           updateLogIndicators: () => {},
         },
       });
-      const entry = { key: name, root, store, dom, domFeature };
+      const entry = { key: name, root, store, dom, domFeature, pushed: {} };
       mounted.set(name, entry);
       return entry;
     }
@@ -109,6 +116,22 @@
         if (Array.isArray(source.seqs)) source.seqs.push(null);
       }
       return entry.domFeature.renderPending(entry.store, sourceId);
+    }
+
+    /**
+     * 把“这一路最新的行”同步进它的工作区：**按条数增量**（每 2 s 重画一次，整批重推会让
+     * 同一行出现 N 次）。
+     */
+    function syncLines(key, sourceId, texts) {
+      const name = String(key || "").trim();
+      const entry = mounted.get(name);
+      if (!entry) return 0;
+      const all = Array.isArray(texts) ? texts : [];
+      const seen = entry.pushed[sourceId] || 0;
+      if (all.length <= seen) return 0;
+      const added = pushLines(name, sourceId, all.slice(seen));
+      entry.pushed[sourceId] = all.length;
+      return added;
     }
 
     /** 这一份工作区的行容器里现在有几个节点（判据用；不做任何隐式计算）。 */
@@ -132,8 +155,14 @@
       return Array.from(mounted.keys());
     }
 
-    return Object.freeze({ domFor, lineCount, keys, mount, pushLines, scopedClone, unmount });
+    return Object.freeze({
+      domFor, lineCount, keys, mount, pushLines, scopedClone, syncLines, unmount,
+    });
   }
 
+  /* ⚠️ 组合根是**按裸名**调用工厂的（与其它功能域一致），所以除了命名空间之外
+     还要挂一个同名全局 —— 否则 `createDeviceWorkspaceFeature(...)` 是 ReferenceError，
+     而它会发生在装配阶段、把整页的后半段一起干掉。 */
+  global.createDeviceWorkspaceFeature = createDeviceWorkspaceFeature;
   global.PWFeatureDeviceWorkspace = Object.freeze({ createDeviceWorkspaceFeature });
 })(globalThis);

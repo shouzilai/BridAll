@@ -814,6 +814,23 @@ const workspaceWiring = createWorkspaceWiringFeature({
 });
 const { buildWorkspace } = workspaceWiring;
 
+/* ---------------------------------------- 每设备一份工作区（并排，MULTIOBS-001）
+ * 实现住在 `static/js/features/device-workspace.js`：克隆同一套窗口 → 另一份 DOM + 另一份 store，
+ * 行仍然走**同一个** `createStoreDomFeature()`。这里只把名字交给观察屏那一域。 */
+const deviceWorkspace = createDeviceWorkspaceFeature({
+  models: {
+    workspace: globalThis.PWModelWorkspace,
+    sources: { SOURCE_IDS, SOURCE_BY_ID },
+    log: {
+      ...globalThis.PWModelLogFilter,
+      ...globalThis.PWModelLogSource,
+      ...globalThis.PWModelFormat,
+    },
+    store: { createLogStore: globalThis.PWModelLogStore.createLogStore },
+    dom: { createStoreDomFeature: globalThis.PWFeatureStoreDom.createStoreDomFeature },
+  },
+});
+
 /* 用户口径（2026-10-10）：顶栏那排“板 A / 板 B / STM32F103C8 …”设备芯片**整块删掉、不再使用**
  *（`renderDevices` / `DEVICE_LABEL` / `.chip` 一起走）。理由是它们与设备嗅探卡片说的是同一件事，
  * 而且“板 A / 板 B”是本机台架的名字 —— 设备事实一律以**本次嗅探的卡片**为准（口 + 身份 + 兼容性）。
@@ -929,6 +946,9 @@ const observeScreen = createObserveScreenFeature({
     expandPane: (...args) => layoutForms.expandPane(...args),
     /* 受控测试面板域先装配、它在后面 ⇒ 延迟取。 */
     renderObserve: (observe) => renderObserve(observe),
+    /* 每设备一份工作区（并排）：只给“把这一路的行画进它自己的窗口”这两个口。 */
+    mountRouteWorkspace: (...args) => deviceWorkspace.mount(...args),
+    syncRouteLines: (...args) => deviceWorkspace.syncLines(...args),
   },
 });
 const {
