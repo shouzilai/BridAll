@@ -1442,6 +1442,28 @@ async function runNarrow(browser) {
   }, narrowSecond.instanceId || '');
   check('窄屏收掉第二路（把串口留给收尾）', narrowReleased === true, String(narrowReleased));
 
+  // ---- 窄屏 + 每设备容器（需求 §4「窄屏可操作」）：容器与小卡片都不许把页面撑宽
+  const narrowStages = await page.evaluate(() => {
+    const host = document.getElementById('deviceStages');
+    const grid = document.getElementById('logGrid');
+    const stages = host ? Array.from(host.querySelectorAll('.device-stage')) : [];
+    return {
+      visible: Boolean(host) && !host.hidden,
+      stages: stages.length,
+      overflow: document.documentElement.scrollWidth - window.innerWidth,
+      gridInsideStage: Boolean(grid && grid.closest('.device-stage')),
+      cardsInside: stages.every((row) => row.getBoundingClientRect().right
+        <= document.documentElement.clientWidth + 1),
+    };
+  });
+  check(
+    '[M3b] 窄屏下设备容器仍可操作（不撑宽页面、窗口仍在聚焦格）',
+    narrowStages.overflow <= 2 && narrowStages.cardsInside === true
+      && (narrowStages.visible ? narrowStages.gridInsideStage === true : true),
+    JSON.stringify(narrowStages),
+  );
+  await shot(page, 'narrow-05-stages.png');
+
   check('窄屏下浏览器没有报错', problems.length === 0, problems.slice(0, 3).join(' | '));
   await context.close();
 }
