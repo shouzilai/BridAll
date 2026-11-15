@@ -298,6 +298,27 @@
         }
         if (source.tailBtn) source.tailBtn.addEventListener("click", () => jumpLatest(entry, id));
         if (source.pill) source.pill.addEventListener("click", () => jumpLatest(entry, id));
+        /* —— 子窗折叠（需求 §4：折叠后保留可操作标题，展开恢复这一窗）：与主工作区同一套
+           `data-collapsed` 约定，但只作用于**这一份**（不碰主工作区的布局状态）。 */
+        {
+          const row = pane.querySelector(".pane-row");
+          const insideControl = (node) => Boolean(node && node.closest
+            && node.closest("button, a, input, select, label"));
+          if (row) {
+            row.addEventListener("dblclick", (event) => {
+              if (insideControl(event.target)) return;     // 双击工具栏按钮不该收窗
+              if (pane.dataset.collapsed === "1") return;  // 收成标签之后由单击展开
+              pane.dataset.collapsed = "1";
+              refreshControls(entry);
+            });
+          }
+          pane.addEventListener("click", (event) => {
+            if (pane.dataset.collapsed !== "1") return;
+            if (insideControl(event.target)) return;
+            delete pane.dataset.collapsed;
+            refreshControls(entry);
+          });
+        }
         /* —— 终端视图：只换这一路 raw 窗的画法（行模型、筛选、下载都不受影响）。 */
         if (source.terminalBtn) {
           source.terminalBtn.addEventListener("click", () => {

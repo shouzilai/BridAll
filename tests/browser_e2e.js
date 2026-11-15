@@ -1902,6 +1902,63 @@ async function runDesktop(browser) {
     }),
   );
 
+  /* 子窗折叠（需求 §4）：克隆里双击标题行收起这一窗，收起期间采集照旧；再点一下展开。 */
+  const cloneFold = await page.evaluate(async () => {
+    const stages = Array.from(document.querySelectorAll('.device-stage'));
+    const other = stages.find((stage) => stage.dataset.focused !== '1');
+    const clone = other ? other.querySelector('.log-grid[data-stage="preview"]') : null;
+    if (!clone) return { ok: false, reason: '没有克隆出来的工作区' };
+    const routeId = String(other.dataset.instanceId || '');
+    const pane = clone.querySelector('.log-pane[data-source="raw"]');
+    const row = pane ? pane.querySelector('.pane-row') : null;
+    const lines = pane ? pane.querySelector('[id^="lines-raw"]') : null;
+    if (!pane || !row || !lines) return { ok: false, reason: '克隆里没有原始串口窗' };
+    const shown = (node) => Boolean(node) && getComputedStyle(node).display !== 'none';
+    const before = { lines: shown(lines), collapsed: String(pane.dataset.collapsed || '') };
+    row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const folded = {
+      collapsed: String(pane.dataset.collapsed || ''),
+      lines: shown(lines),
+      head: shown(row),
+      tabLines: (() => {
+        const tab = document.querySelector(
+          '#observeInstances .observe-instance[data-instance-id="' + routeId + '"]',
+        );
+        const match = /(\d+)\s*行/.exec(String((tab || {}).textContent || ''));
+        return match ? Number(match[1]) : 0;
+      })(),
+    };
+    const response = await fetch('/api/observe/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'text', text: 'fold-probe', line_ending: 'crlf', instance_id: routeId }),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 2400));
+    const afterCollect = (() => {
+      const tab = document.querySelector(
+        '#observeInstances .observe-instance[data-instance-id="' + routeId + '"]',
+      );
+      const match = /(\d+)\s*行/.exec(String((tab || {}).textContent || ''));
+      return match ? Number(match[1]) : 0;
+    })();
+    pane.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const unfolded = { collapsed: String(pane.dataset.collapsed || ''), lines: shown(lines) };
+    return {
+      ok: before.collapsed !== '1' && before.lines === true
+        && folded.collapsed === '1' && folded.lines === false && folded.head === true
+        && Boolean(response.ok) && afterCollect > folded.tabLines
+        && unfolded.collapsed !== '1' && unfolded.lines === true,
+      before, folded, afterCollect, unfolded,
+    };
+  });
+  check(
+    '[M3b] 克隆里的子窗能收起再展开（收起期间采集照旧）',
+    cloneFold.ok === true,
+    JSON.stringify(cloneFold),
+  );
+
   // ---- 逐路切看（M4）：点清单里另一路 ⇒ 页面默认跟到那一路（服务端只换指向，不碰串口）
   /* ⚠️ 清单每 2 s 重画一次（`replaceChildren`）：量之前先等它**真的有两行**，
      否则会撞在重画的空档上，看起来像“没有第二条可切的”。 */
