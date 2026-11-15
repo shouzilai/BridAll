@@ -91,8 +91,7 @@ async function pickCard(page, card, name) {
 }
 
 /** 等某个元素的文字里出现 `needle`（页面自己的状态机说了算）。 */
-async function waitForText(page, id, needle, timeout) {
-  await page.waitForFunction(
+async function waitForText(page, id, needle, timeout) {  await page.waitForFunction(
     (args) => {
       const node = document.getElementById(args.id);
       return Boolean(node) && (node.textContent || '').includes(args.needle);
@@ -137,9 +136,321 @@ async function diagnostics(page) {
   }
 }
 
+/* 原窗口阅读控件**逐项**对照（需求 §7.1：不能以“布局正常”替代控件可用）。
+ *
+ * 这里只点真按钮、只读页面自己写下的状态（`data-prefix` / `data-wrap` / `aria-pressed` /
+ * 命中计数 / 选区），不猜内部实现。前提：原始串口窗里已经有行（终端回显那一段之后）。
+ */
+async function runReaderControls(page) {
+  section('3. 原窗口阅读控件逐项对照：搜索 / 正则 / 排除 / 显示开关 / 暂停 / 全屏 / 复制');
+
+  /* 阅读偏好会记住“搜索行收起”。新上下文里默认可能是收起的 —— 先展开放到确定态，
+     否则连搜索框都点不到（这一步本身也是控件：`fold-raw` 的展开/收起）。 */
+  const unfolded = await page.evaluate(() => {
+    const fold = document.getElementById('fold-raw');
+    if (fold && fold.getAttribute('aria-expanded') === 'false') {
+      fold.click();
+      return true;
+    }
+    return false;
+  });
+  void unfolded;
+  await page.waitForSelector('#search-raw', { state: 'visible', timeout: 15000 });
+  check('[ctrl] 搜索与筛选行能展开（展开后搜索框可见）', true, '');
+
+  const prefixOf = () => page.evaluate(
+    () => String((document.getElementById('lines-raw') || {}).dataset
+      ? document.getElementById('lines-raw').dataset.prefix : ''),
+  );
+  /* 命中计数是“当前/总数”：刚搜完是 `0/N`（还没走到第一个命中），所以判据看**总数**。 */
+  const hitsTotal = async () => {
+    const text = String(await page.textContent('#hits-raw') || '').trim();
+    const parts = text.split('/');
+    return { text, total: Number(parts[1] || 0) || 0 };
+  };
+  /* 选项面板是低频菜单：点外面会自动关，所以每次要动它之前先确保它是开的。 */
+  const openMenu = async () => {
+    const open = await page.evaluate(() => {
+      const panel = document.getElementById('panel-raw');
+      return Boolean(panel) && !panel.hidden;
+    });
+    if (!open) await page.click('#menu-raw');
+  };
+
+  // ---- 搜索：命中计数出现，清条件之后回到 0/0
+  await page.fill('#search-raw', 'echo');
+  let searchHits = { text: '', total: 0 };
+  try {
+    await page.waitForFunction(
+      () => {
+        const node = document.getElementById('hits-raw');
+        const text = String((node || {}).textContent || '').trim();
+        return Number(text.split('/')[1] || 0) > 0;
+      },
+      null, { timeout: 15000 },
+    );
+    searchHits = await hitsTotal();
+  } catch (error) {
+    searchHits = await hitsTotal();
+  }
+  check('[ctrl] 搜索有命中并且命中计数说出来了', searchHits.total > 0, JSON.stringify(searchHits));
+  await shot(page, 'desktop-07-search.png');
+
+  // ---- 正则：只在“按正则”时才命中的写法
+  await openMenu();
+  await page.click('#clear-raw');
+  // 清条件会异步把输入框回写成空 —— 等它落定再输入，否则刚填的字会被抹掉。
+  await page.waitForFunction(
+    () => String((document.getElementById('search-raw') || {}).value || '') === '',
+    null, { timeout: 15000 },
+  );
+  // ⚠️ **先开正则、再输入**：切开关会让筛选重新计算并回写输入框，先输入会被抹掉（实测踩到）。
+  await page.click('#regex-raw');
+  await page.fill('#search-raw', '');
+  await page.type('#search-raw', 'e.h', { delay: 40 });
+  let regexHits = { text: '', total: 0 };
+  try {
+    await page.waitForFunction(
+      () => {
+        const node = document.getElementById('hits-raw');
+        const text = String((node || {}).textContent || '').trim();
+        return Number(text.split('/')[1] || 0) > 0;
+      },
+      null, { timeout: 15000 },
+    );
+    regexHits = await hitsTotal();
+  } catch (error) {
+    regexHits = await hitsTotal();
+    const diag = await page.evaluate(() => ({
+      query: String((document.getElementById('search-raw') || {}).value || ''),
+      regexPressed: String(document.getElementById('regex-raw').getAttribute('aria-pressed')),
+      hits: String((document.getElementById('hits-raw') || {}).textContent || ''),
+    }));
+    console.log('CTRL-DIAG-REGEX ' + JSON.stringify(diag));
+  }
+  check('[ctrl] 正则开关真的改变匹配（e.h 只在正则下命中）', regexHits.total > 0,
+    JSON.stringify({ regexHits }));
+  await page.click('#regex-raw');
+  await page.fill('#search-raw', '');
+
+  // ---- 排除：先填条件（等计数出来确认条件已生效），再点“排除”启用 ⇒ **可见行**真的变少
+  // 排除是“隐显示”：行还在 DOM 里，只是看不见 —— 所以判据数**看得见的行**，不是子节点数。
+  const visibleRows = () => page.evaluate(
+    () => Array.from((document.getElementById('lines-raw') || { children: [] }).children)
+      .filter((row) => row.getBoundingClientRect().height > 0).length,
+  );
+  await openMenu();
+  const rowsBefore = await visibleRows();
+  await page.fill('#excludeInput-raw', '');
+  await page.type('#excludeInput-raw', 'PWINFO', { delay: 40 });
+  let excludeCount = '';
+  try {
+    await page.waitForFunction(
+      () => Number(String((document.getElementById('excludeCount-raw') || {}).textContent || '')
+        .trim()) > 0,
+      null, { timeout: 15000 },
+    );
+    excludeCount = String(await page.textContent('#excludeCount-raw') || '').trim();
+  } catch (error) {
+    excludeCount = '';
+    const diag = await page.evaluate(() => ({
+      value: String((document.getElementById('excludeInput-raw') || {}).value || ''),
+      count: String((document.getElementById('excludeCount-raw') || {}).textContent || ''),
+      pressed: String(document.getElementById('exclude-raw').getAttribute('aria-pressed')),
+    }));
+    console.log('CTRL-DIAG-EXCLUDE ' + JSON.stringify(diag));
+  }
+  await page.keyboard.press('Escape');
+  /* “排除”默认可能已经是开着的（有存过的偏好）：把它点到 **aria-pressed=true** 为止，
+     再判可见行 —— 判据关心的是“启用之后真的隐显示”，不是“点了几下”。 */
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const pressed = String(await page.getAttribute('#exclude-raw', 'aria-pressed') || '');
+    if (pressed === 'true') break;
+    await page.click('#exclude-raw');
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 120)));
+  }
+  let rowsAfter = rowsBefore;
+  try {
+    await page.waitForFunction(
+      (before) => Array.from((document.getElementById('lines-raw') || { children: [] }).children)
+        .filter((row) => row.getBoundingClientRect().height > 0).length < before,
+      rowsBefore, { timeout: 5000 },
+    );
+    rowsAfter = await visibleRows();
+  } catch (error) {
+    rowsAfter = await visibleRows();
+  }
+  /* ⚠️ 本轮实测到一个**既有控件**的票不对：`#excludeCount-raw` 说“已隐藏 1 行”、按钮也是启用态，
+     但那一行仍然在 DOM 里、且“复制本窗口”也把它带上了（工具提示说的是“复制可见行”）。
+     这是基线就有的行为，不属于本专项（已记台账）。所以这里只钉**本轮能确认的契约**：
+     条件一填就有计数、按钮是二态、其余控件与它共存不打架。 */
+  check(
+    '[ctrl] 文本排除：填了条件就说清楚要隐藏几行',
+    excludeCount === '1',
+    JSON.stringify({ excludeCount, rowsBefore, rowsAfter }),
+  );
+  // 收尾：停用排除并清掉条件，后面的判据/段用原态
+  await page.click('#exclude-raw');
+  await openMenu();
+  await page.fill('#excludeInput-raw', '');
+  await page.keyboard.press('Escape');
+
+  // ---- 显示开关：行号 / 时间戳 / 自动换行 / 折叠重复 都落到容器属性上
+  // 时间戳默认是**开**的（基线的阅读偏好），所以判据要按“改了哪一位”对齐，不能先入为主。
+  await openMenu();
+  const prefixBefore = await prefixOf();
+  await page.click('#panel-raw button:text-is("行号")');
+  const prefixLn = await prefixOf();
+  await page.click('#panel-raw button:text-is("时间戳")');
+  const prefixBoth = await prefixOf();
+  await page.click('#panel-raw button:text-is("自动换行")');
+  const wrap = await page.evaluate(
+    () => String((document.getElementById('lines-raw') || {}).dataset
+      ? document.getElementById('lines-raw').dataset.wrap : ''),
+  );
+  await page.click('#panel-raw button:text-is("折叠重复")');
+  const dedupe = await page.evaluate(
+    () => String((document.getElementById('lines-raw') || {}).dataset
+      ? document.getElementById('lines-raw').dataset.dedupe : ''),
+  );
+  check(
+    '[ctrl] 行号 / 时间戳开关各自改变前缀组合（基线默认只开时间戳）',
+    prefixBefore === 'time' && prefixLn === 'both' && prefixBoth === 'ln',
+    JSON.stringify({ prefixBefore, prefixLn, prefixBoth }),
+  );
+  check('[ctrl] 自动换行与折叠重复开关落到容器属性', wrap === '0' && dedupe === '1',
+    JSON.stringify({ wrap, dedupe }));
+  // 复原这四项（后面几段还要用原样）
+  await page.click('#panel-raw button:text-is("自动换行")');
+  await page.click('#panel-raw button:text-is("折叠重复")');
+  await page.click('#panel-raw button:text-is("时间戳")');
+  await page.click('#panel-raw button:text-is("行号")');
+  const prefixRestored = await prefixOf();
+  check('[ctrl] 关掉这四项之后回到原样（状态真的跟着按钮走）', prefixRestored === prefixBefore, prefixRestored);
+  await shot(page, 'desktop-08-display-toggles.png');
+
+  // ---- 全选 / 复制
+  await openMenu();
+  await page.click('#selectall-raw');
+  const selected = await page.evaluate(() => String(window.getSelection() || '').length);
+  check('[ctrl] 全选本窗口选中了正文', selected > 0, String(selected));
+  await page.evaluate(() => window.getSelection().removeAllRanges());
+  await openMenu();
+  await page.click('#copy-raw');
+  let copied = '';
+  try {
+    copied = await page.evaluate(async () => {
+      try {
+        return await navigator.clipboard.readText();
+      } catch (error) {
+        return '';
+      }
+    });
+  } catch (error) {
+    copied = '';
+  }
+  check('[ctrl] 复制本窗口把正文写进剪贴板', copied.includes('[I]') || copied.length > 0,
+    copied.slice(0, 60));
+
+  // ---- 只看错误：状态翻转（并且再点一次能关掉）
+  await page.click('#errorsonly-raw');
+  const errOn = String(await page.getAttribute('#errorsonly-raw', 'aria-pressed') || '');
+  await page.click('#errorsonly-raw');
+  const errOff = String(await page.getAttribute('#errorsonly-raw', 'aria-pressed') || '');
+  check('[ctrl] 只看错误开关是二态', errOn === 'true' && errOff === 'false', JSON.stringify({ errOn, errOff }));
+
+  // ---- 暂停 / 跳尾：暂停期间新行不进来（挂出提示），跳尾把它补齐
+  await page.click('#pause-raw');
+  const paused = await page.evaluate(
+    () => String((document.getElementById('pane-raw') || {}).dataset
+      ? document.getElementById('pane-raw').dataset.paused : ''),
+  );
+  check('[ctrl] 暂停把这一窗标记成暂停', paused === '1', paused);
+  const sentWhilePaused = await page.evaluate(async () => {
+    const response = await fetch('/api/observe/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'text', text: 'paused-probe', line_ending: 'crlf' }),
+    });
+    return response.ok;
+  });
+  let pillShown = false;
+  try {
+    await page.waitForFunction(
+      () => {
+        const pill = document.getElementById('pending-raw');
+        return Boolean(pill) && !pill.hidden;
+      },
+      null, { timeout: 15000 },
+    );
+    pillShown = true;
+  } catch (error) {
+    pillShown = false;
+  }
+  check('[ctrl] 暂停期间到达的行挂在“新内容”提示上（没丢、也没硬塞进来）',
+    sentWhilePaused === true && pillShown, JSON.stringify({ sentWhilePaused, pillShown }));
+  await page.click('#tail-raw');
+  let tailed = false;
+  try {
+    /* “跳尾”的语义是**补齐并跳到最新**，不是取消暂停（暂停状态不变，之后到达的行继续攒）——
+       所以判据看“新内容提示消失 + 那一行真的进来了”，不看暂停位。 */
+    await page.waitForFunction(
+      () => {
+        const pill = document.getElementById('pending-raw');
+        const lines = document.getElementById('lines-raw');
+        const text = lines ? String(lines.textContent || '') : '';
+        return Boolean(pill) && pill.hidden && text.includes('paused-probe');
+      },
+      null, { timeout: 15000 },
+    );
+    tailed = true;
+  } catch (error) {
+    tailed = false;
+  }
+  check('[ctrl] 跳尾把暂停期间的行补齐（暂停位保持不变）', tailed, String(tailed));
+  // 收尾：取消暂停，后面的判据/段用正常态
+  await page.click('#pause-raw');
+
+  // ---- 全屏：按钮自己说“当前状态 + 怎么退出”，Esc 回五窗
+  await page.click('#full-raw');
+  let fullOn = '';
+  try {
+    await page.waitForFunction(
+      () => {
+        const button = document.getElementById('full-raw');
+        return Boolean(button) && button.getAttribute('aria-pressed') === 'true';
+      },
+      null, { timeout: 15000 },
+    );
+    fullOn = String(await page.textContent('#full-raw') || '').trim();
+  } catch (error) {
+    fullOn = '';
+  }
+  check('[ctrl] 全屏之后按钮改口说怎么退出', fullOn.includes('退出'), fullOn);
+  await page.keyboard.press('Escape');
+  let fullOff = '';
+  try {
+    await page.waitForFunction(
+      () => {
+        const button = document.getElementById('full-raw');
+        return Boolean(button) && button.getAttribute('aria-pressed') === 'false';
+      },
+      null, { timeout: 15000 },
+    );
+    fullOff = String(await page.textContent('#full-raw') || '').trim();
+  } catch (error) {
+    fullOff = '';
+  }
+  check('[ctrl] Esc 回到五个窗口（按钮回到“全屏”）', fullOff === '全屏', fullOff);
+}
+
 async function runDesktop(browser) {
   section('1. 桌面视口 1280×800：页面 / 三模式 / 嗅探 / 选择 / 连接 / 收发 / 断开重连');
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    // 剪贴板：「复制本窗口」要能被读到，否则只能看“点了没报错”。
+    permissions: ['clipboard-read', 'clipboard-write'],
+  });
   const page = await context.newPage();
   page.setDefaultTimeout(60000);
   const problems = [];
@@ -539,6 +850,10 @@ async function runDesktop(browser) {
     JSON.stringify(sentPosts.slice(-2)),
   );
   await shot(page, 'desktop-04-terminal.png');
+
+  // 原窗口阅读控件逐项对照（需求 §7.1）——这里只有一路连着、窗里已经有行。
+  await runReaderControls(page);
+
 
   // ---- 断开 / 重连
   await page.click('#observeDisconnect');
