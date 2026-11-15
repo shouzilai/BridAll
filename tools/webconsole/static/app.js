@@ -238,7 +238,7 @@ const {
   SESSION_FILE_BY_SOURCE, sniffSkippedLine, observeStats, observeCounters, observeCombination,
   sessionEvidenceLink, OBSERVE_TROUBLE_STATES, observeNotice, observeSelectionNote,
   sniffCardKey, selectedSniffCard, sniffCardFirmwares, sniffCardFirmwareWhy,
-  runDeviceSelection, SNIFF_PROGRESS_STATES, sniffProgressModel, instanceId
+  runDeviceSelection, SNIFF_PROGRESS_STATES, sniffProgressModel, instanceId, instanceList
 } = globalThis.PWModelObserve;
 
 const $ = (id) => document.getElementById(id);
@@ -913,8 +913,9 @@ const observeScreen = createObserveScreenFeature({
   state: app,
   models: {
     SAY_DEFAULT, SAY_LEVELS, SAY_LEVEL_IDS, SAY_RAW, compactDuration, decodeReadyToShow,
-    decodeWhySay, identityHoverTitle, observeCombination, observeCounters, observeIdentitySay,
-    observeNotice, observeStats, say, sayBlock, sayTitle, seg, selectedSniffCard,
+    decodeWhySay, identityHoverTitle, instanceList, observeCombination, observeCounters,
+    observeIdentitySay, observeNotice, observeStats, say, sayBlock, sayTitle, seg,
+    selectedSniffCard,
   },
   hooks: {
     receivingStore: (...args) => logViews.receivingStore(...args), showMessage: (...args) => toast.showMessage(...args), updateLogIndicators: (...args) => paneControls.updateLogIndicators(...args),

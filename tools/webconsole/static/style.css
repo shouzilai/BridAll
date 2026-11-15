@@ -848,6 +848,16 @@ body.dock-resizing * { cursor: row-resize !important; }
 
 .run-id { font-family: var(--mono); font-size: 12px; }
 .run-sub { font-size: 11px; color: var(--muted); }
+/* 多设备：两路以上同时观察时逐路一行（实例号在悬停里）。
+   ⚠️ 一台设备时这一块 `hidden`（HTML 里就是），所以单设备的这一列高度与以前相同。 */
+.observe-instances { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 4px; }
+.observe-instance {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.observe-instance[data-holding="1"] { color: var(--text, inherit); }
 /* 自动验证那一屏的**主状态行**（“结果 PASS · 断言 … · 耗时 …”）：结果本身按语义上色 ——
    成功就是**那个绿**（与阶段卡、断言卡同一个 `--ok`），失败红、取消/未完成用 warn。
    ⚠️ 只上色，一个字都没改（`#runSub` 的正文与悬停事实保持原样）。 */

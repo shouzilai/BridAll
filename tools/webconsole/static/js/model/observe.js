@@ -358,8 +358,32 @@
     return String((observe && observe.instance_id) || "");
   }
 
+  /* 逐设备清单（MULTIOBS-001 / M4）：`observe.instances[]` → 页面要画的几行。
+   *
+   * 只做**归一化**：写不出半个字就当没有（空实例号直接丢弃），也不替服务端排序。
+   * 一台设备时该不该显示由调用方决定（本函数只回事实）。 */
+  function instanceList(observe) {
+    const rows = Array.isArray(observe && observe.instances) ? observe.instances : [];
+    const out = [];
+    for (const row of rows) {
+      if (!row || typeof row !== "object") continue;
+      const id = String(row.instance_id || "");
+      if (!id) continue;
+      out.push({
+        id,
+        port: String(row.port || ""),
+        label: String(row.label || row.device_key || row.port || id),
+        state: String(row.state_label || row.state || ""),
+        holding: Boolean(row.holding),
+        rx: Number(row.rx_bytes || 0),
+        tx: Number(row.tx_bytes || 0),
+      });
+    }
+    return out;
+  }
+
   global.PWModelObserve = Object.freeze({
-    instanceId,
+    instanceId, instanceList,
     SESSION_FILE_BY_SOURCE, sniffSkippedLine, observeStats, observeCounters,
     observeCombination, sessionEvidenceLink, OBSERVE_TROUBLE_STATES, observeNotice,
     observeSelectionNote,

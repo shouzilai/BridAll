@@ -630,6 +630,23 @@ def check_multi_device_instances() -> None:
         status, payload = running.call("POST", "/api/observe/connect", {"device": ref(PORT_ANSWERS)})
         check("空出来的位置可以再连一台", status == 202, str(status))
 
+        # ---- 默认实例回退：收掉的正好是页面正在看的那一路时，
+        # 页面要改看**还在握着口**的那一路；否则屏幕上写着“未连接”，另一台其实还在收数据。
+        shown_before = str(observe().get("instance_id") or "")
+        status, payload = running.call(
+            "POST", "/api/observe/disconnect",
+            {"instance_id": shown_before, "reason": "收掉页面正在看的那一路"},
+        )
+        shown_after = payload.get("observe") or {}
+        rows_now = {str(row.get("instance_id")): row for row in (shown_after.get("instances") or [])}
+        fallback = str(shown_after.get("instance_id") or "")
+        check("收掉默认那一路 = 200", status == 200, str(status))
+        check(
+            "页面改看还握着口的那一路（不留在“未连接”）",
+            bool(fallback) and fallback != shown_before and bool(rows_now.get(fallback, {}).get("holding")),
+            f"before={shown_before} after={fallback}",
+        )
+
         # ---- 未知实例号
         status, payload = running.call(
             "POST", "/api/observe/send", {"mode": "text", "text": "x", "instance_id": "inst-404"}
@@ -667,6 +684,41 @@ def check_multi_device_instances() -> None:
             "没有漏掉实例号的发送 / 受控请求",
             bool(posts) and not missing,
             f"{len(posts)} 处，缺：{missing}",
+        )
+
+        # ---- 逐设备可见（MULTIOBS-001 / M4 第一步）：两路以上才出现，一台设备时整块隐藏
+        screen_text = (static_root / "js/features/observe-screen.js").read_text(encoding="utf-8")
+        html_text = (static_root / "index.html").read_text(encoding="utf-8")
+        panel_text = (static_root / "js/features/live-test-panel.js").read_text(encoding="utf-8")
+        check(
+            "逐设备清单由模型里的纯函数归一（不另写一套取字段）",
+            "function instanceList(observe)" in model_text and "instanceList," in model_text,
+            "",
+        )
+        check(
+            "清单只在两路以上显示，一台设备时隐藏且清空",
+            "rows.length < 2" in screen_text
+            and "host.hidden = true" in screen_text
+            and "host.replaceChildren();" in screen_text,
+            "",
+        )
+        check(
+            "状态区里有清单容器，默认 hidden（单设备高度不变）",
+            'class="observe-instances" id="observeInstances" hidden' in html_text,
+            "",
+        )
+        check(
+            "每轮观察渲染都刷新清单",
+            "renderInstanceList(observe);" in panel_text and "observeScreen.renderInstanceList" in panel_text,
+            "",
+        )
+        # ⚠️ 实测踩过：纯函数写好了、`observe-screen` 也解构了，但 `app.js` 没把它放进
+        #    `models`，页面于是每 2 s 抛一次 `instanceList is not a function`。
+        app_text = (static_root / "app.js").read_text(encoding="utf-8")
+        check(
+            "清单函数真的接进了页面的模型表（不是只在模型文件里）",
+            app_text.count("instanceList") >= 2,
+            str(app_text.count("instanceList")),
         )
     finally:
         running.close()

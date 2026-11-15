@@ -551,6 +551,102 @@ async function runDesktop(browser) {
   await waitForText(page, 'observeState', '已连接', 40000);
   check('重连之后又是已连接', true);
 
+  // ---- 多设备可见（MULTIOBS / M4 第一步）：两路同时观察时逐设备列出，只剩一路就收起来。
+  // ⚠️ 第二路用页面之外的显式动作连上（卡片只常驻“一台设备”的选择，勾选框生命周期还没做），
+  //    这里要验的是**页面显示得对**：一行一台、实例号各不相同；收掉之后又回到单设备的样子。
+  const single = await page.evaluate(() => {
+    const host = document.getElementById('observeInstances');
+    return {
+      present: Boolean(host),
+      hidden: host ? host.hidden : null,
+      rows: host ? host.children.length : 0,
+    };
+  });
+  check(
+    '只有一路时逐设备清单不占位置（单设备界面不变）',
+    single.present && single.hidden === true && single.rows === 0,
+    JSON.stringify(single),
+  );
+
+  const second = await page.evaluate(async () => {
+    const state = await (await fetch('/api/state')).json();
+    const observe = state.observe || {};
+    const used = String((observe.device && observe.device.port) || observe.port || '').toUpperCase();
+    const cards = Array.from(document.querySelectorAll('#sniffCards .sniff-card[data-key]'))
+      .map((card) => ({
+        key: card.dataset.key || '',
+        num: Number((card.querySelector('.sniff-num') || {}).textContent.replace('#', '')) || 0,
+        port: String((card.querySelector('.sniff-port') || {}).textContent || '').trim(),
+      }))
+      .filter((card) => card.port && card.port.toUpperCase() !== used);
+    if (cards.length === 0) return { ok: false, reason: '没有第二张卡片', used };
+    const picked = cards[0];
+    const response = await fetch('/api/observe/connect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ device: { scan_seq: picked.num, port: picked.port } }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    return {
+      ok: response.ok,
+      status: response.status,
+      port: picked.port,
+      instanceId: String((payload.observe || {}).instance_id || ''),
+      reason: '',
+    };
+  });
+  check(
+    '第二路能连上（显式指名另一个口）',
+    second.ok === true && Boolean(second.instanceId),
+    JSON.stringify(second),
+  );
+  let listed = { rows: 0, ids: [], text: '' };
+  try {
+    await page.waitForFunction(
+      () => {
+        const host = document.getElementById('observeInstances');
+        return host && !host.hidden && host.querySelectorAll('.observe-instance').length >= 2;
+      },
+      null, { timeout: 30000 },
+    );
+    listed = await page.evaluate(() => {
+      const rows = Array.from(document.querySelectorAll('#observeInstances .observe-instance'));
+      return { rows: rows.length, ids: rows.map((row) => row.dataset.instanceId), text: rows.map((row) => row.textContent).join(' | ') };
+    });
+  } catch (error) {
+    listed = { rows: 0, ids: [], text: '' };
+  }
+  check(
+    '两路并行时页面按实例逐个列出（实例号各不相同）',
+    listed.rows >= 2 && new Set(listed.ids).size === listed.rows,
+    JSON.stringify(listed),
+  );
+  await shot(page, 'desktop-05-instances.png');
+
+  const released = await page.evaluate(async (instanceId) => {
+    const response = await fetch('/api/observe/disconnect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ instance_id: instanceId, reason: 'E2E：收掉第二路' }),
+    });
+    return response.ok;
+  }, second.instanceId);
+  check('第二路按实例号收掉（不连坐第一路）', released === true, String(released));
+  let backToSingle = false;
+  try {
+    await page.waitForFunction(
+      () => {
+        const host = document.getElementById('observeInstances');
+        return host && host.hidden === true;
+      },
+      null, { timeout: 30000 },
+    );
+    backToSingle = true;
+  } catch (error) {
+    backToSingle = false;
+  }
+  check('只剩一路时清单又收起来（第一路仍连着）', backToSingle, '');
+
   // ⚠️ 收尾必须**断开**：串口 owner 是**服务端**唯一的（一个进程只握着一条口），
   // 而窄屏那一段是**同一个服务**的另一个上下文 —— 桌面段不放手，窄屏段就连不上
   // （实测：窄屏那条一直等“连接按钮可用”，因为服务端此刻已经连着了）。

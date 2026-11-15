@@ -437,6 +437,18 @@ class ObserveCenter:
         if resolved:
             with self._lock:
                 self._note_joint_left(resolved, row, reason=reason)
+                # 收掉的正好是页面正在看的那一路、而**别的路还握着口** ⇒ 页面改看还在跑的
+                # 那一路。否则屏幕上会写着「未连接」，而实际上另一台设备还在收数据。
+                # ⚠️ 只有它一路时保持原样：页面照旧显示「未连接」，重连仍作用于这一份。
+                if self._default_instance == resolved:
+                    still = [
+                        other
+                        for other in self._instances
+                        if other != resolved
+                        and bool(self._instances[other].snapshot().get("holding"))
+                    ]
+                    if still:
+                        self._default_instance = still[0]
         return self.snapshot()
 
     def disconnect_all(self, *, reason: str = "停服") -> list[dict[str, Any]]:

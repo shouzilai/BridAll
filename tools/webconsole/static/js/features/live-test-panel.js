@@ -34,6 +34,7 @@
     const renderDecodeWhy = (...args) => observeScreen.renderDecodeWhy(...args);
     const renderIdentDetail = (...args) => observeScreen.renderIdentDetail(...args);
     const renderObserveTargets = (...args) => observeScreen.renderObserveTargets(...args);
+    const renderInstanceList = (...args) => observeScreen.renderInstanceList(...args);
     const startLiveWindows = (...args) => observeScreen.startLiveWindows(...args);
 
 /* ---------------------------------------------- 受控测试（ / L4b）
@@ -293,6 +294,7 @@ function renderObserve(observe) {
     renderIdentDetail();
   }
   renderObserveTargets(observe);
+  renderInstanceList(observe);
   renderLiveTests();
   applyLineEndingDefault(observe);
   applyBackspaceDefault(observe);

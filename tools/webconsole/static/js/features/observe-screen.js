@@ -20,8 +20,9 @@
     const app = state;
     const {
       SAY_DEFAULT, SAY_LEVELS, SAY_LEVEL_IDS, SAY_RAW, compactDuration, decodeReadyToShow,
-      decodeWhySay, identityHoverTitle, observeCombination, observeCounters, observeIdentitySay,
-      observeNotice, observeStats, say, sayBlock, sayTitle, seg, selectedSniffCard,
+      decodeWhySay, identityHoverTitle, instanceList, observeCombination, observeCounters,
+      observeIdentitySay, observeNotice, observeStats, say, sayBlock, sayTitle, seg,
+      selectedSniffCard,
     } = models;
     const {
       applyRowLayout, collapsePane, expandPane, receivingStore, renderObserve, resetSources,
@@ -344,6 +345,35 @@ function startLiveWindows() {
  * ⚠️ 这里**只换选中项**：不连接、不打开串口、不发字节。
  * ⚠️ 能力是**逐路**声明的：不做“拿参考目标的能力套所有板子”那种事 ——
  * 所以选项上直接写清这一路有没有解码 / 身份，而不是等用户点了才发现不支持。 */
+/* 逐设备清单（MULTIOBS-001 / M4 第一步）：**只显示事实**，不做连接控制。
+ *
+ * 一台设备时整块隐藏 —— 单设备的界面与以前逐像素相同（它也不占高度）。
+ * 行里只放“这一路是谁、什么状态”；收发字节与实例号进悬停（屏幕不铺开）。 */
+function renderInstanceList(observe) {
+  const host = $("observeInstances");
+  if (!host) return;
+  const rows = instanceList(observe);
+  if (rows.length < 2) {
+    host.hidden = true;
+    host.replaceChildren();
+    return;
+  }
+  host.hidden = false;
+  const fragment = document.createDocumentFragment();
+  for (const row of rows) {
+    const line = document.createElement("div");
+    line.className = "observe-instance";
+    line.dataset.instanceId = row.id;
+    line.dataset.holding = row.holding ? "1" : "0";
+    line.textContent = `${row.label} · ${row.state || "未知"}`;
+    line.title = [row.id, row.port, `RX ${row.rx} B / TX ${row.tx} B`]
+      .filter((part) => String(part || "").trim())
+      .join(" · ");
+    fragment.appendChild(line);
+  }
+  host.replaceChildren(fragment);
+}
+
 function renderObserveTargets(observe) {
   const select = $("observeFirmware");
   if (!select) return;
@@ -456,6 +486,7 @@ function setSayLevel(id) {
       loadSayLevel, sayLevel, sayLevelRow, observeStatSay, observeStatCompact, renderIdentDetail,
       screenDecodeCapability, assemblyForFirmware, currentRunFirmware, applyDecodeRailDefault,
       renderDecodeWhy, evidenceSession, startLiveWindows, renderObserveTargets, notifyObserve,
+      renderInstanceList,
       markObserveSession, clearObserveSession, seedSayLevel, setSayLevel,
     });
   }
