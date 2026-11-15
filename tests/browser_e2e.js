@@ -646,7 +646,7 @@ async function runDesktop(browser) {
         const row = document.querySelector(
           '#observeInstances .observe-instance[data-instance-id="' + wanted + '"]',
         );
-        return row && row.dataset.focused === '1' && row.getAttribute('aria-current') === 'true';
+        return row && row.dataset.focused === '1' && row.getAttribute('aria-selected') === 'true';
       },
       switched.wanted, { timeout: 15000 },
     );
@@ -654,7 +654,39 @@ async function runDesktop(browser) {
   } catch (error) {
     focusedNow = '';
   }
-  check('清单上标出“正在看的那一路”（aria-current）', Boolean(focusedNow), focusedNow);
+  check('清单上标出“正在看的那一路”（aria-selected）', Boolean(focusedNow), focusedNow);
+
+  // ---- 键盘：方向键走到哪个 tab 就切看哪一路（tablist 的自动激活）
+  const arrowed = await page.evaluate(async () => {
+    const host = document.getElementById('observeInstances');
+    if (!host) return { ok: false, reason: '没有清单容器' };
+    const tabs = Array.from(host.querySelectorAll('.observe-instance'));
+    const index = tabs.findIndex((tab) => tab.dataset.focused === '1');
+    if (index < 0 || tabs.length < 2) return { ok: false, reason: '没有两条可选' , tabs: tabs.length };
+    const expected = String(tabs[(index + 1) % tabs.length].dataset.instanceId || '');
+    tabs[index].focus();
+    tabs[index].dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'ArrowRight', bubbles: true, cancelable: true,
+    }));
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      const state = await (await fetch('/api/state')).json();
+      const shown = String(((state.observe || {}).instance_id) || '');
+      if (shown === expected) {
+        const active = document.activeElement;
+        const focusOk = Boolean(active && active.dataset)
+          && String(active.dataset.instanceId || '') === expected;
+        return { ok: true, expected, focusOk };
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    return { ok: false, expected, reason: '方向键之后默认实例没跟过去' };
+  });
+  check('[M4-tabs] 方向键能切看下一路', arrowed.ok === true, JSON.stringify(arrowed));
+  check(
+    '[M4-tabs] 重画之后焦点仍停在刚切到的那一路（键盘不丢位）',
+    arrowed.focusOk === true,
+    JSON.stringify(arrowed),
+  );
 
   const released = await page.evaluate(async (wanted) => {
     const stop = document.querySelector(

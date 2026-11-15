@@ -350,8 +350,13 @@ function startLiveWindows() {
  *
  * 少于两路（含“一台都没在跑”）时整块隐藏 —— 单设备的界面与以前逐像素相同。
  * 行里只放“这一路是谁、什么状态”；收发字节与实例号进悬停（屏幕不铺开）。
- * 点名字 = 让**页面改看那一路**（只换指向：不连、不断、不碰串口）；
- * 当前正在看的那一行带 `aria-current`；行尾那枚 ✕ = **只断开这一路**（不连坐其它路）。 */
+ * 每行是一个 **tab**（`role=tab` + `aria-selected`，方向键切换、Home/End 到两头）：
+ * 点一下（或按方向键）= 让**页面改看那一路**（只换指向：不连、不断、不碰串口）；
+ * 行尾那枚 ✕ = **只断开这一路**（不连坐其它路），它不是 tab 的一部分。
+ *
+ * ⚠️ 重画会换掉这些节点，所以重画前记下“焦点本来在哪个 tab 上”，画完再放回去 ——
+ * 否则用键盘切一次就把焦点丢了（读屏器会从头开始念）。
+ */
 function renderInstanceList(observe) {
   const host = $("observeInstances");
   if (!host) return;
@@ -362,6 +367,10 @@ function renderInstanceList(observe) {
     return;
   }
   host.hidden = false;
+  const active = document.activeElement;
+  const keepTab = active && active.closest && active.closest(".observe-instance")
+    ? String(active.dataset.instanceId || "")
+    : "";
   const focused = instanceId(observe);
   const fragment = document.createDocumentFragment();
   for (const row of rows) {
@@ -373,15 +382,18 @@ function renderInstanceList(observe) {
     line.className = "observe-instance";
     line.dataset.instanceId = row.id;
     line.dataset.holding = row.holding ? "1" : "0";
+    line.setAttribute("role", "tab");
     const current = Boolean(focused) && row.id === focused;
     line.dataset.focused = current ? "1" : "0";
-    line.setAttribute("aria-current", current ? "true" : "false");
+    line.setAttribute("aria-selected", current ? "true" : "false");
+    // roving tabindex：Tab 键只停在“正在看的那一路”上，其余靠方向键（浏览器与读屏器的惯例）。
+    line.tabIndex = current ? 0 : -1;
     line.textContent = `${row.label} · ${row.state || "未知"}`;
     line.title = [
       row.id,
       row.port,
       `RX ${row.rx} B / TX ${row.tx} B`,
-      current ? "页面正在看这一路" : "点一下：页面改看这一路",
+      current ? "页面正在看这一路" : "点一下（或方向键）：页面改看这一路",
     ]
       .filter((part) => String(part || "").trim())
       .join(" · ");
@@ -397,6 +409,10 @@ function renderInstanceList(observe) {
     fragment.appendChild(item);
   }
   host.replaceChildren(fragment);
+  if (keepTab) {
+    const again = host.querySelector(`.observe-instance[data-instance-id="${keepTab}"]`);
+    if (again) again.focus({ preventScroll: true });
+  }
   wireInstanceList(host);
 }
 
@@ -418,6 +434,26 @@ function wireInstanceList(host) {
     const wanted = String(line.dataset.instanceId || "");
     if (!wanted || wanted === instanceId(app.observe)) return;
     focusInstance(wanted);
+  });
+  /* 方向键 / Home / End：走到哪个 tab 就切看哪一路（tablist 的“自动激活”惯例）。
+   * 这里只认位置变更那几个键，其余键一个字都不拦（Tab、Esc、输入都照旧）。 */
+  host.addEventListener("keydown", (event) => {
+    const moved = ["ArrowLeft", "ArrowRight", "Home", "End"];
+    if (!moved.includes(event.key)) return;
+    const tabs = Array.from(host.querySelectorAll(".observe-instance"));
+    const index = tabs.indexOf(event.target);
+    if (index < 0 || tabs.length < 2) return;
+    event.preventDefault();
+    let next = index;
+    if (event.key === "ArrowLeft") next = (index - 1 + tabs.length) % tabs.length;
+    else if (event.key === "ArrowRight") next = (index + 1) % tabs.length;
+    else if (event.key === "Home") next = 0;
+    else next = tabs.length - 1;
+    const target = tabs[next];
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    const wanted = String(target.dataset.instanceId || "");
+    if (wanted && wanted !== instanceId(app.observe)) focusInstance(wanted);
   });
 }
 

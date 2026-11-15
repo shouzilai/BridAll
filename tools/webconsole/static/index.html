@@ -126,7 +126,8 @@
         <div class="run-id" id="observeState" data-state="idle">未连接</div>
         <!-- 多设备（MULTIOBS）：两路以上同时观察时逐路列出（实例号 → 口/状态）；
              只有一台设备时整块隐藏 —— 单设备的界面与以前逐像素相同。 -->
-        <div class="observe-instances" id="observeInstances" hidden></div>
+        <div class="observe-instances" id="observeInstances" role="tablist"
+             aria-label="正在同时观察的设备（方向键切换看哪一路）" aria-orientation="horizontal" hidden></div>
         <div class="actions">
           <!-- ⚠️ 用户口径（2026-10-12）：**这一项不再显示**（HTML 里就 `hidden`，JS 也只会按住它）。
                口由设备卡片定，观察哪一份固件由卡片推（设备登记 / 字典 / 解码能力都随它）；

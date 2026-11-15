@@ -742,7 +742,9 @@ def check_multi_device_instances() -> None:
         )
         check(
             "状态区里有清单容器，默认 hidden（单设备高度不变）",
-            'class="observe-instances" id="observeInstances" hidden' in html_text,
+            'id="observeInstances"' in html_text
+            and 'id="observeInstances" role="tablist"' in html_text
+            and "hidden></div>" in html_text,
             "",
         )
         check(
@@ -759,10 +761,18 @@ def check_multi_device_instances() -> None:
             str(app_text.count("instanceList")),
         )
         check(
-            "清单行是按钮、当前那一路带 aria-current（点一行＝切看那一路）",
+            "清单行是 tab（aria-selected + roving tabindex），✕ 不属于 tab",
             'document.createElement("button")' in screen_text
-            and 'setAttribute("aria-current"' in screen_text
+            and 'setAttribute("aria-selected"' in screen_text
+            and 'setAttribute("role", "tab")' in screen_text
+            and "line.tabIndex = current ? 0 : -1;" in screen_text
             and "wireInstanceList(host);" in screen_text,
+            "",
+        )
+        check(
+            "方向键 / Home / End 能切看那一路（键盘不用鼠标）",
+            '"ArrowLeft", "ArrowRight", "Home", "End"' in screen_text
+            and "host.addEventListener(\"keydown\"" in screen_text,
             "",
         )
         check(
