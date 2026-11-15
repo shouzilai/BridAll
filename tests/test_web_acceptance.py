@@ -2095,7 +2095,8 @@ def check_raw_terminal_view() -> None:
         "页面有终端视图容器与开关，默认仍按行显示",
         'id="termLines"' in index_html
         and 'id="terminal-raw"' in index_html
-        and '#pane-raw[data-terminal="1"] > .log-lines { display: none; }' in style_css,
+        and '.log-pane[data-source="raw"][data-terminal="1"] > .log-lines { display: none; }'
+        in style_css,
         "",
     )
     check(
@@ -2185,7 +2186,7 @@ def check_raw_terminal_view() -> None:
         # 三处分别住在三个域里：重画由 DOM 层触发、行视图那条在搜索域、计数归工作台控件域。
         'if (id === "raw" && terminalOn()) renderTerminalNow();' in store_dom_js
         and 'if (source.el.id === "lines-raw" && terminalOn()) renderTerminalNow();' in search_filter_js
-        and 'const terminalOwns = Boolean(source.el && source.el.id === "lines-raw" && terminalOn());'
+        and 'const terminalOwns = Boolean(id === "raw" && terminalOn());'
         in pane_controls_js,
         "",
     )
@@ -2402,9 +2403,13 @@ def check_frontend_models_live_outside_the_page() -> None:
         "",
     )
     check(
-        "第二份工作区保留已接的行流控件（暂停/跳尾/未读药丸），未接的工具栏控件不克隆",
+        "第二份工作区保留已接的行流控件（终端/暂停/跳尾/下载/统计），未接的工具栏控件不克隆",
         ".pending-pill" not in device_ws
-        and '.pane-tools > :not([id^="pause-"]):not([id^="tail-"])' in device_ws,
+        and ':not([id^="terminal-"])' in device_ws
+        and ':not([id^="pause-"])' in device_ws
+        and ':not([id^="tail-"])' in device_ws
+        and ':not([id^="download-"])' in device_ws
+        and ':not([id^="stat-"])' in device_ws,
         "",
     )
     # 搜索/筛选/折叠筛选行：**复用两个真身功能域**（同一工厂），不另写投影或搜索实现。
@@ -2435,6 +2440,22 @@ def check_frontend_models_live_outside_the_page() -> None:
         and "evidenceSession: () => entry.evidence" in device_ws
         and "function setEvidence(" in device_ws
         and "evidenceRouteWorkspace: (...args) => deviceWorkspace.setEvidence(...args)" in app_js,
+        "",
+    )
+    # 终端视图同样按实例（行来源由这一份自己的 store 给），样式不按主工作区 id 写死。
+    style_css = (static_dir / "style.css").read_text(encoding="utf-8")
+    check(
+        "第二份工作区的终端视图复用终端域真身（行来源按实例）",
+        "createTerminalViewFeature({" in device_ws
+        and "rawSource: () => entry.store.sources.raw" in device_ws
+        and "createTerminalViewFeature: globalThis.PWFeatureTerminalView"
+        in app_js,
+        "",
+    )
+    check(
+        "终端视图的显隐按 data-source 匹配（克隆工作区同样生效）",
+        '#pane-raw[data-terminal="1"]' not in style_css
+        and '.log-pane[data-source="raw"][data-terminal="1"] .term-view' in style_css,
         "",
     )
     # 每设备一套窗口的前提是 **id 不重名**（基线里 `observeLineEnding` 曾经有两份）。

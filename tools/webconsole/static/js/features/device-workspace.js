@@ -25,7 +25,8 @@
     const { createLogStore, setPaused } = models.store;
     const { createStoreDomFeature } = models.dom;
     /* 已接的功能域：**用真身**（同一个工厂），不另写一份投影/搜索实现。 */
-    const { createPaneControlsFeature, createSearchFilterFeature } = models.features;
+    const { createPaneControlsFeature, createSearchFilterFeature, createTerminalViewFeature } =
+      models.features;
     const statParts = (deps.hooks && deps.hooks.statParts) || (() => ({ short: "", long: "" }));
 
     /** key → { root, store, dom, domFeature } */
@@ -61,10 +62,11 @@
       )) {
         part.remove();
       }
-      /* 工具栏里只留**已接的域**：暂停/跳尾/下载/统计（由 `wireControls()` 一个窗一个窗接）。
-         终端视图、向前加载还没接 —— 不摆点了没反应的控件。 */
+      /* 工具栏里只留**已接的域**：终端视图、暂停/跳尾、下载、统计。
+         向前加载还没接 —— 不摆点了没反应的控件。 */
       for (const part of Array.from(root.querySelectorAll(
-        '.pane-tools > :not([id^="pause-"]):not([id^="tail-"]):not([id^="download-"]):not([id^="stat-"])',
+        '.pane-tools > :not([id^="terminal-"]):not([id^="pause-"]):not([id^="tail-"])'
+        + ':not([id^="download-"]):not([id^="stat-"])',
       ))) {
         part.remove();
       }
@@ -142,6 +144,8 @@
         /* 下载与统计（需求 §4：下载指向**所属设备**的证据，统计是这一路自己的行数）。 */
         source.link = dom(`download-${id}`);
         source.stat = dom(`stat-${id}`);
+        /* 终端视图（需求 §4：每个设备容器功能完整——终端也是这一路自己的）。 */
+        source.terminalBtn = dom(`terminal-${id}`);
       }
       const entry = { key: name, root, store, dom, pushed: {}, evidence: null };
       entry.domFeature = createStoreDomFeature({
@@ -172,7 +176,7 @@
           renderBundleEntry: () => {},
           stageIndicators: () => {},
           statParts,
-          terminalOn: () => false,
+          terminalOn: () => Boolean(entry.terminal && entry.terminal.terminalOn()),
           /* 页面根上那个“收起多少筛选行就还多少高度”的变量属于主工作区：这里不写。 */
           foldGain: () => {},
         },
@@ -190,6 +194,18 @@
           stageVisibleItems: () => [],
           terminalOn: () => false,
           updateLogIndicators: () => refreshControls(entry),
+        },
+      });
+      /* 终端视图：同一个域工厂，这一份用自己的 store 作为行来源（`rawSource`）。 */
+      entry.terminal = createTerminalViewFeature({
+        dom,
+        state: entry.state,
+        models: models.terminal,
+        hooks: {
+          rawSource: () => entry.store.sources.raw,
+          /* 结果层与偏好不在这一份里：没克隆结果层，也不写主偏好。 */
+          renderRawResults: () => {},
+          savePrefs: () => {},
         },
       });
       wireControls(root, entry);
@@ -239,6 +255,12 @@
         }
         if (source.tailBtn) source.tailBtn.addEventListener("click", () => jumpLatest(entry, id));
         if (source.pill) source.pill.addEventListener("click", () => jumpLatest(entry, id));
+        /* —— 终端视图：只换这一路 raw 窗的画法（行模型、筛选、下载都不受影响）。 */
+        if (source.terminalBtn) {
+          source.terminalBtn.addEventListener("click", () => {
+            entry.terminal.setTerminalView(!entry.terminal.terminalOn(), { remember: false });
+          });
+        }
         /* —— 搜索 / 筛选 / 折叠筛选行：处理函数来自搜索域的真身，只认这一份 store 与 DOM。 */
         if (source.foldBtn) {
           source.foldBtn.addEventListener("click", () => {
@@ -381,6 +403,11 @@
         if (Array.isArray(source.seqs)) source.seqs.push(null);
       }
       const added = source.paused ? 0 : entry.domFeature.renderPending(entry.store, sourceId);
+      /* 终端开着时，新到的行也要按终端语义接着回放（它只吃字节流，不吃行节点）。 */
+      if (sourceId === "raw" && entry.terminal && entry.terminal.terminalOn()) {
+        entry.terminal.termApplyBytes(new TextEncoder().encode(`${lines.join("\n")}\n`));
+        entry.terminal.renderTerminalNow();
+      }
       refreshControls(entry);
       return added;
     }

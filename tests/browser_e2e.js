@@ -1551,7 +1551,7 @@ async function runDesktop(browser) {
     const allowed = [
       'full-', 'pause-', 'tail-', 'pending-', 'search-', 'regex-', 'prev-', 'next-',
       'exclude-', 'excludeInput-', 'excludeRegex-', 'errorsonly-', 'menu-', 'module-',
-      'copy-', 'selectall-', 'clear-', 'download-',
+      'copy-', 'selectall-', 'clear-', 'download-', 'terminal-',
     ];
     const buttons = Array.from(scope.querySelectorAll('button, a, input, select'))
       /* 「选项」面板里的开关由搜索域现建（已接，按这一份的 store 生效）—— 不在这条白名单里算。 */
@@ -1765,6 +1765,46 @@ async function runDesktop(browser) {
     '[M3b] 克隆里的下载指向这一路自己的会话，统计也是这一路的行数',
     cloneDownload.ok === true,
     JSON.stringify(cloneDownload),
+  );
+
+  /* 已接的域：终端视图。每个设备容器都要能切自己的终端（需求 §4：功能完整且对等）。 */
+  const cloneTerminal = await page.evaluate(async () => {
+    const stages = Array.from(document.querySelectorAll('.device-stage'));
+    const other = stages.find((stage) => stage.dataset.focused !== '1');
+    const clone = other ? other.querySelector('.log-grid[data-stage="preview"]') : null;
+    if (!clone) return { ok: false, reason: '没有克隆出来的工作区' };
+    const pane = clone.querySelector('.log-pane[data-source="raw"]');
+    const mainPane = document.getElementById('pane-raw');
+    const button = clone.querySelector('[id^="terminal-"]');
+    const term = clone.querySelector('[id^="term-raw"]');
+    const lines = clone.querySelector('[id^="lines-raw"]');
+    if (!pane || !button || !term || !lines) {
+      return { ok: false, reason: '克隆里没有终端按钮/终端容器/行容器' };
+    }
+    const shown = (node) => Boolean(node) && getComputedStyle(node).display !== 'none';
+    const mainBefore = String((mainPane || {}).dataset ? mainPane.dataset.terminal || '' : '');
+    button.click();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const on = {
+      term: shown(term),
+      lines: shown(lines),
+      pressed: String(button.getAttribute('aria-pressed') || ''),
+      rows: clone.querySelectorAll('.term-row').length,
+      main: String((mainPane || {}).dataset ? mainPane.dataset.terminal || '' : ''),
+    };
+    button.click();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const back = { term: shown(term), lines: shown(lines) };
+    return {
+      ok: on.term === true && on.lines === false && on.pressed === 'true'
+        && on.rows > 0 && on.main === mainBefore && back.term === false && back.lines === true,
+      on, back, mainBefore,
+    };
+  });
+  check(
+    '[M3b] 克隆里的终端视图只切这一路（主工作区终端状态不变）',
+    cloneTerminal.ok === true,
+    JSON.stringify(cloneTerminal),
   );
 
   // ---- 逐路切看（M4）：点清单里另一路 ⇒ 页面默认跟到那一路（服务端只换指向，不碰串口）

@@ -1800,8 +1800,10 @@ button.danger:hover:not(:disabled) { border-color: #a34b4b; color: #ffd0d0; }
    关掉时（默认）这一窗与从前完全一样。 */
 .term-view { display: none; flex-direction: column; flex: 1 1 0px; min-width: 0;
   min-height: var(--pane-body-min); max-height: var(--pane-body-max); }
-#pane-raw[data-terminal="1"] .term-view { display: flex; }
-#pane-raw[data-terminal="1"] > .log-lines { display: none; }
+/* ⚠️ 按 `data-source` 匹配，不按 id：多设备并排时每份工作区都有一份自己的 raw 窗
+   （id 带命名空间后缀），同一套 CSS 对它们一视同仁。 */
+.log-pane[data-source="raw"][data-terminal="1"] .term-view { display: flex; }
+.log-pane[data-source="raw"][data-terminal="1"] > .log-lines { display: none; }
 .term-lines {
   flex: 1 1 0px;
   min-height: 0;
@@ -2266,7 +2268,7 @@ label { user-select: none; }
   overflow: hidden;
   border-bottom: 1px solid var(--log-row-hover);
 }
-#pane-raw[data-terminal="1"] .result-layer:not([hidden]) {
+.log-pane[data-source="raw"][data-terminal="1"] .result-layer:not([hidden]) {
   display: flex;
   max-height: min(45%, 260px);
 }

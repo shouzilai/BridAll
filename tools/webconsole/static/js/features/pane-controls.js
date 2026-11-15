@@ -242,7 +242,8 @@ function updateLogIndicators(store) {
     if (source.hitsLabel && !cardsPane) {
       // 原始串口开着终端视图时，这一格由终端自己写：终端把 `\r` 覆盖与折叠也算进正文，
       // 行视图那份计数与屏幕上看到的不是一回事（两边都写就成了“闪一下又变回去”）。
-      const terminalOwns = Boolean(source.el && source.el.id === "lines-raw" && terminalOn());
+      // ⚠️ 不按 id 判断：多设备并排时每份工作区的 raw 窗 id 带命名空间后缀。
+      const terminalOwns = Boolean(id === "raw" && terminalOn());
       if (!terminalOwns) {
         // 计数栏宽度固定（5ch），否则“0/0”与“0/62”会把工具条折在不同的地方，
         // 四个窗口的日志区就不在同一条水平线上了。错误用 “!” 表示，详情写在 title 里。

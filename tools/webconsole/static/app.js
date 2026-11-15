@@ -843,6 +843,7 @@ const deviceWorkspace = createDeviceWorkspaceFeature({
     features: {
       createPaneControlsFeature: globalThis.PWFeaturePaneControls.createPaneControlsFeature,
       createSearchFilterFeature: globalThis.PWFeatureSearchFilter.createSearchFilterFeature,
+      createTerminalViewFeature: globalThis.PWFeatureTerminalView.createTerminalViewFeature,
     },
     /* 这两个域要的模型与主工作区**同一批名字**（组合根里的别名就是同一个实现）。 */
     paneControls: {
@@ -852,6 +853,11 @@ const deviceWorkspace = createDeviceWorkspaceFeature({
     searchFilter: {
       SOURCE_BY_ID, SOURCE_IDS, compileQuery, excludedCount, locateHit, parseLine, terminalCopyText,
       totalHits, viewItems, viewText,
+    },
+    /* 终端视图域要的模型：与主工作区同一批名字（同一个实现）。 */
+    terminal: {
+      beijingClock, compileQuery, createTermState, hiddenReason, matchRanges,
+      termApplyBytes: termApplyBytesInto, termHexBytes, termSnapshotRows, terminalRowPlan,
     },
   },
   hooks: { statParts: (...args) => lineBase.statParts(...args) },
