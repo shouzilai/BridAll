@@ -831,23 +831,6 @@ const deviceWorkspace = createDeviceWorkspaceFeature({
   },
 });
 
-/* ------------------------------ 诊断窗开关（需求 §4：工具输出与结构化事件移出主工作区）
- * 默认 `data-diag="0"`：主工作区只看三子窗；需要时点一下把两诊断窗放回来。
- * 它们仍然照旧采集、落盘与搜索，只是默认不占主界面的宽度。 */
-(function wireDiagToggle() {
-  const button = document.getElementById("diagToggle");
-  const grid = document.getElementById("logGrid");
-  if (!button || !grid) return;
-  const sync = () => button.setAttribute("aria-pressed", grid.dataset.diag === "1" ? "true" : "false");
-  button.addEventListener("click", () => {
-    grid.dataset.diag = grid.dataset.diag === "1" ? "0" : "1";
-    sync();
-    /* ⚠️ 这里**不能**直接 `applyRowLayout()`：它要一份 store，而这段接线在装配中段，
-       那一刻 `app.log` 还不一定就位（实测 pageerror: reading 'sources'）。宽度由 CSS
-       的 `flex: 1 1 0` 当场生效，不需要重排。 */
-  });
-  sync();
-})();
 
 /* 用户口径（2026-10-10）：顶栏那排“板 A / 板 B / STM32F103C8 …”设备芯片**整块删掉、不再使用**
  *（`renderDevices` / `DEVICE_LABEL` / `.chip` 一起走）。理由是它们与设备嗅探卡片说的是同一件事，

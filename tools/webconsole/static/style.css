@@ -2330,7 +2330,6 @@ label { user-select: none; }
 .log-grid[data-diag="0"] > .log-pane[data-source="tool"],
 .log-grid[data-diag="0"] > .log-pane[data-source="events"] { display: none; }
 .log-grid[data-diag="0"] > .log-pane { flex: 1 1 0; width: auto !important; min-width: 0; }
-.diag-line { display: flex; gap: 8px; align-items: center; }
 
 /* 克隆工作区的“全屏”（已接的那个域）：只在这一份里生效，其他面板让位。 */
 .device-stage-body .log-grid[data-fullscreen="stage"] > .log-pane:not([data-source="stage"]),

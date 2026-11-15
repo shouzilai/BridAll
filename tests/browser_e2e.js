@@ -177,27 +177,6 @@ async function runReaderControls(page) {
       && diagDefault.raw === true,
     JSON.stringify(diagDefault),
   );
-  const diagOn = await page.evaluate(async () => {
-    const button = document.getElementById('diagToggle');
-    if (!button) return { ok: false, reason: '没有诊断窗开关' };
-    button.click();
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    const shown = (id) => {
-      const node = document.getElementById(id);
-      return Boolean(node) && getComputedStyle(node).display !== 'none';
-    };
-    const on = { tool: shown('pane-tool'), events: shown('pane-events'), pressed: button.getAttribute('aria-pressed') };
-    button.click();
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    const off = { tool: shown('pane-tool'), pressed: button.getAttribute('aria-pressed') };
-    return { ok: on.tool === true && on.events === true && on.pressed === 'true' && off.tool === false, on, off };
-  });
-  check(
-    '[ctrl] 诊断窗开关能把两个诊断窗放回来、再收回去',
-    diagOn.ok === true,
-    JSON.stringify(diagOn),
-  );
-
   const prefixOf = () => page.evaluate(
     () => String((document.getElementById('lines-raw') || {}).dataset
       ? document.getElementById('lines-raw').dataset.prefix : ''),
