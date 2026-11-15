@@ -2104,6 +2104,86 @@ async function runDesktop(browser) {
     JSON.stringify(focusRoundTrip),
   );
 
+  /* ---- 多列（需求 §4）：再接一到两台替身设备，确认“三至六台继续按容器排列、容器内部顺序一致”。 */
+  const moreDevices = await page.evaluate(async () => {
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const seen = [];
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const state = await (await fetch('/api/state')).json();
+      const used = ((state.observe || {}).instances || [])
+        .filter((row) => row.holding)
+        .map((row) => String(row.port || '').toUpperCase());
+      const cards = Array.from(document.querySelectorAll('#sniffCards .sniff-card[data-key]'))
+        .map((card) => ({
+          num: Number(String((card.querySelector('.sniff-num') || {}).textContent || '').replace('#', '')) || 0,
+          port: String((card.querySelector('.sniff-port') || {}).textContent || '').trim(),
+        }))
+        .filter((card) => card.port && !used.includes(card.port.toUpperCase()));
+      if (!cards.length) break;
+      const response = await fetch('/api/observe/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ device: { scan_seq: cards[0].num, port: cards[0].port } }),
+      });
+      seen.push({ port: cards[0].port, status: response.status });
+      await sleep(900);
+    }
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      const stages = document.querySelectorAll('.device-stage').length;
+      if (stages >= 3) break;
+      await sleep(250);
+    }
+    const stages = Array.from(document.querySelectorAll('.device-stage'));
+    const ordered = stages.map((stage) => {
+      const panes = Array.from(stage.querySelectorAll('.log-pane[data-source]'))
+        .map((pane) => String(pane.dataset.source || ''));
+      return { id: String(stage.dataset.instanceId || ''), panes, own: Boolean(stage.querySelector('[id^="lines-raw--"]')) };
+    });
+    return {
+      tried: seen,
+      stages: stages.length,
+      overflow: document.documentElement.scrollWidth - window.innerWidth,
+      everyOwnWindow: ordered.every((row) => row.own === true),
+      /* 每个容器的三子窗顺序一致：raw 在 stage 之后、decoded 在 raw 之后。 */
+      orderOk: ordered.every((row) => {
+        const iStage = row.panes.indexOf('stage');
+        const iRaw = row.panes.indexOf('raw');
+        const iDecoded = row.panes.indexOf('decoded');
+        return iStage >= 0 && iRaw > iStage && iDecoded > iRaw;
+      }),
+      ordered,
+    };
+  });
+  if (moreDevices.stages >= 3) {
+    check(
+      '[M3b] 三台以上按容器排列（每台一块、容器内三子窗顺序一致、不撑宽）',
+      moreDevices.everyOwnWindow === true && moreDevices.orderOk === true
+        && moreDevices.overflow <= 2,
+      JSON.stringify({ tried: moreDevices.tried, stages: moreDevices.stages, overflow: moreDevices.overflow, orderOk: moreDevices.orderOk, everyOwnWindow: moreDevices.everyOwnWindow }),
+    );
+    await shot(page, 'desktop-10-three-devices.png');
+  } else {
+    /* 本机替身只暴露两个口：三台以上**明确记为未验证**（不拿跳过冒充通过）。 */
+    console.log('      NOTE：本机替身只暴露 ' + moreDevices.stages + ' 个口 ⇒ 「三台以上按容器排列」未在此处验证'
+      + '（需求 §4 的六路容量由 D3 六路替身负载覆盖）');
+  }
+  /* 收尾：把刚多加的那几路停掉，后面的判据仍按两路来。 */
+  await page.evaluate(async () => {
+    const state = await (await fetch('/api/state')).json();
+    const rows = ((state.observe || {}).instances || []).filter((row) => row.holding);
+    const keep = rows.slice(0, 2).map((row) => String(row.instance_id || ''));
+    for (const row of rows) {
+      const id = String(row.instance_id || '');
+      if (!id || keep.includes(id)) continue;
+      await fetch('/api/observe/disconnect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ instance_id: id }),
+      });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+  });
+
   // ---- 逐路切看（M4）：点清单里另一路 ⇒ 页面默认跟到那一路（服务端只换指向，不碰串口）
   /* ⚠️ 清单每 2 s 重画一次（`replaceChildren`）：量之前先等它**真的有两行**，
      否则会撞在重画的空档上，看起来像“没有第二条可切的”。 */
