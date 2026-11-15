@@ -635,6 +635,39 @@ def check_multi_device_instances() -> None:
             "POST", "/api/observe/send", {"mode": "text", "text": "x", "instance_id": "inst-404"}
         )
         check("未知实例号 = 400", status == 400, f"{status} {payload}")
+
+        # ---- 页面按实例号寻址（MULTIOBS-001 / M3）：会动硬件的观察动作都要指名哪一路
+        static_root = CONSOLE_DIR / "static"
+        page_text = "\n".join(
+            (static_root / name).read_text(encoding="utf-8")
+            for name in (
+                "app.js",
+                "js/features/command-input.js",
+                "js/features/live-test-panel.js",
+            )
+        )
+        model_text = (static_root / "js/model/observe.js").read_text(encoding="utf-8")
+        check(
+            "实例号只有一个读法（模型里的纯函数）",
+            "function instanceId(observe)" in model_text and "instanceId," in model_text,
+            "",
+        )
+        addressed = page_text.count("instance_id: instanceId(app.observe)")
+        check(
+            "断开 / 重连 / 发送 / 按键 / 受控测试共 7 处都带实例号",
+            addressed == 7,
+            str(addressed),
+        )
+        posts = re.findall(
+            r'postJson\(\s*"(/api/observe/(?:send|keys|tests/start|tests/cancel))"([\s\S]{0,400})',
+            page_text,
+        )
+        missing = [url for url, tail in posts if "instance_id" not in tail]
+        check(
+            "没有漏掉实例号的发送 / 受控请求",
+            bool(posts) and not missing,
+            f"{len(posts)} 处，缺：{missing}",
+        )
     finally:
         running.close()
 

@@ -238,7 +238,7 @@ const {
   SESSION_FILE_BY_SOURCE, sniffSkippedLine, observeStats, observeCounters, observeCombination,
   sessionEvidenceLink, OBSERVE_TROUBLE_STATES, observeNotice, observeSelectionNote,
   sniffCardKey, selectedSniffCard, sniffCardFirmwares, sniffCardFirmwareWhy,
-  runDeviceSelection, SNIFF_PROGRESS_STATES, sniffProgressModel
+  runDeviceSelection, SNIFF_PROGRESS_STATES, sniffProgressModel, instanceId
 } = globalThis.PWModelObserve;
 
 const $ = (id) => document.getElementById(id);
@@ -944,7 +944,7 @@ const liveTestPanel = createLiveTestPanelFeature({
   state: app,
   models: {
     identityDetailSay, identityHoverTitle, identitySummary, liveTestCaseMeta, liveTestStatusSay,
-    observeCounters, observeSelectionNote, observeStats, say, sayTitle,
+    observeCounters, observeSelectionNote, observeStats, say, sayTitle, instanceId,
   },
   hooks: {
     refreshState: (...args) => serverState.refreshState(...args), updateButtons: (...args) => serverState.updateButtons(...args), updateLogIndicators: (...args) => paneControls.updateLogIndicators(...args),
@@ -1022,7 +1022,7 @@ const commandInput = createCommandInputFeature({
   models: {
     CAPTURE_PANES, captureClickDecision, captureStateText, capturingId, cmdHint, cmdRequest,
     enqueueTerminalKey, historyStep, keyDescriptor, parseHexText, shouldFlushTerminal,
-    takeTerminalBatch,
+    takeTerminalBatch, instanceId,
   },
   hooks: {
     showMessage: (...args) => toast.showMessage(...args), updateButtons: (...args) => serverState.updateButtons(...args),
@@ -2154,12 +2154,19 @@ function boot() {
   }
   if ($("observeDisconnect")) {
     $("observeDisconnect").addEventListener("click", () => observeAction(
-      "/api/observe/disconnect", { reason: `用户在页面上断开（${CLIENT.label}）` },
+      "/api/observe/disconnect", {
+        reason: `用户在页面上断开（${CLIENT.label}）`,
+        // MULTIOBS-001 / M3：动作要指名**哪一路**（服务端没给号时就是空串 ⇒ 不带）。
+        instance_id: instanceId(app.observe),
+      },
     ));
   }
   if ($("observeReconnect")) {
     $("observeReconnect").addEventListener("click", () => observeAction(
-      "/api/observe/reconnect", { serial: serialRequest() },
+      "/api/observe/reconnect", {
+        serial: serialRequest(),
+        instance_id: instanceId(app.observe),
+      },
     ));
   }
   //  / L4b：受控测试**只在人点了按钮时**才发请求（需求 §8：启动必须显式＋

@@ -147,6 +147,21 @@ async function runDesktop(browser) {
   page.on('console', (message) => {
     if (message.type() === 'error') problems.push('console: ' + message.text());
   });
+  /* MULTIOBS-001 / M3：页面发的**观察动作**要带 `instance_id`（多路时服务端不替你挑）。
+   * 这里只采集请求体，断言放在“发字节”那一步之后 —— 那时实例号一定已经有了。 */
+  page.__observePosts = [];
+  page.on('request', (request) => {
+    if (request.method() !== 'POST') return;
+    const requestUrl = request.url();
+    if (!requestUrl.includes('/api/observe/')) return;
+    let body = {};
+    try {
+      body = JSON.parse(request.postData() || '{}') || {};
+    } catch (error) {
+      body = {};
+    }
+    page.__observePosts.push({ url: requestUrl, body });
+  });
 
   await page.goto(url, { waitUntil: 'load' });
   check('页面标题是工作台', String(await page.title()).includes('工作台'), await page.title());
@@ -515,6 +530,14 @@ async function runDesktop(browser) {
     echoed = false;
   }
   check('终端发出去的字节在页面上看到回显（' + (inputPath || '没有输入路径') + '）', echoed, token);
+  const observePosts = page.__observePosts || [];
+  const sentPosts = observePosts.filter((row) => /\/api\/observe\/(send|keys)$/.test(row.url));
+  check(
+    '发字节的请求带实例号 instance_id（多设备寻址）',
+    sentPosts.length > 0
+      && sentPosts.every((row) => typeof row.body.instance_id === 'string' && row.body.instance_id.length > 0),
+    JSON.stringify(sentPosts.slice(-2)),
+  );
   await shot(page, 'desktop-04-terminal.png');
 
   // ---- 断开 / 重连

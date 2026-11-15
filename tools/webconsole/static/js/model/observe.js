@@ -349,7 +349,17 @@
 
   /* 下拉框只在“这一路能连哪一份”真的变了时重建（每 2 s 轮询都会走到这里）。 */
 
+  /* 这一屏的观察动作要作用在**哪一路实例**上（MULTIOBS-001 / M3）。
+   *
+   * 只转述**服务端告诉我们的**那一号：没连过、旧服务不带这个键时给空串，
+   * 调用方据此**不带**这个字段 —— 旧行为（"就是唯一那一路"）原样成立。
+   * ⚠️ 页面**不自己编**实例号：那会让动作落在一路不存在的会话上。 */
+  function instanceId(observe) {
+    return String((observe && observe.instance_id) || "");
+  }
+
   global.PWModelObserve = Object.freeze({
+    instanceId,
     SESSION_FILE_BY_SOURCE, sniffSkippedLine, observeStats, observeCounters,
     observeCombination, sessionEvidenceLink, OBSERVE_TROUBLE_STATES, observeNotice,
     observeSelectionNote,

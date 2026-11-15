@@ -20,7 +20,7 @@
     const app = state;
     const {
       identityDetailSay, identityHoverTitle, identitySummary, liveTestCaseMeta, liveTestStatusSay,
-      observeCounters, observeSelectionNote, observeStats, say, sayTitle,
+      observeCounters, observeSelectionNote, observeStats, say, sayTitle, instanceId,
     } = models;
     const {
       applyStagePaneDefault, flushHeldReplayLines, refreshSessions, refreshState, renderStepCards,
@@ -142,7 +142,8 @@ async function startLiveTests() {
   }
   if ($("startLiveTests")) $("startLiveTests").disabled = true;
   try {
-    await postJson("/api/observe/tests/start", { cases });
+    // MULTIOBS-001 / M3：受控用例也要指名**哪一路**（两台同型号时各跑各的批次）。
+    await postJson("/api/observe/tests/start", { cases, instance_id: instanceId(app.observe) });
   } catch (error) {
     showMessage(`受控测试没能启动：${error.message}`, "error");
   }
@@ -152,7 +153,10 @@ async function startLiveTests() {
 async function cancelLiveTests() {
   if ($("cancelLiveTests")) $("cancelLiveTests").disabled = true;
   try {
-    await postJson("/api/observe/tests/cancel", { reason: `使用者在页面上取消了这一批（${CLIENT.label}）` });
+    await postJson("/api/observe/tests/cancel", {
+      reason: `使用者在页面上取消了这一批（${CLIENT.label}）`,
+      instance_id: instanceId(app.observe),
+    });
   } catch (error) {
     showMessage(`取消失败：${error.message}`, "error");
   }
