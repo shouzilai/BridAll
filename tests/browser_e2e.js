@@ -1631,8 +1631,7 @@ async function runDesktop(browser) {
   }
   check('[M5-joint] 离线诊断里出现联合观察清单（两路同时看过的那一次）', joint.options >= 1, JSON.stringify(joint));
 
-  await page.click('#jointLoad');
-  let jointDetail = { members: 0, head: '', kind: '' };
+  await page.click('#jointLoad');  let jointDetail = { members: 0, head: '', kind: '' };
   try {
     await page.waitForFunction(
       () => document.querySelectorAll('#jointDetail .joint-member').length >= 2,
@@ -1644,15 +1643,31 @@ async function runDesktop(browser) {
         members: document.querySelectorAll('#jointDetail .joint-member').length,
         head: String((head || {}).textContent || ''),
         kind: String(((head || {}).dataset || {}).kind || ''),
+        downloads: Array.from(document.querySelectorAll('#jointDetail .joint-member-download'))
+          .map((link) => String(link.getAttribute('href') || '')),
+        times: document.querySelectorAll('#jointDetail .joint-time').length,
+        timeText: String(((document.querySelector('#jointDetail .joint-time') || {}).textContent) || ''),
       };
     });
   } catch (error) {
-    jointDetail = { members: 0, head: '', kind: '' };
+    jointDetail = { members: 0, head: '', kind: '', downloads: [], times: 0, timeText: '' };
   }
   check(
     '[M5-joint] 联合详情列出每一路，并说出这次该怎么解释（四种结论之一）',
     jointDetail.members >= 2 && Boolean(jointDetail.kind),
     JSON.stringify(jointDetail),
+  );
+  check(
+    '[M5-joint] 每一路都能单独导出（链接带自己的会话号与 raw.bin，不合并成一个文件）',
+    (jointDetail.downloads || []).length >= 2
+      && jointDetail.downloads.every((href) => href.includes('/evidence/raw.bin?download=1'))
+      && new Set(jointDetail.downloads).size === jointDetail.downloads.length,
+    JSON.stringify(jointDetail.downloads),
+  );
+  check(
+    '[M5-joint] 时间对照列出每一路（从最早那一路起算）',
+    jointDetail.times >= 2 && /\+\d+s/.test(String(jointDetail.timeText)),
+    JSON.stringify({ times: jointDetail.times, text: jointDetail.timeText }),
   );
   await shot(page, 'desktop-06-joint-review.png');
   await page.click('.mode-btn[data-mode="live"]');

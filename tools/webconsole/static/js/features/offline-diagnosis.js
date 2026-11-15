@@ -289,6 +289,19 @@ function renderJointDetail() {
       `RX ${Number(member.rx_bytes || 0)} B / TX ${Number(member.tx_bytes || 0)} B`,
     ].filter((part) => String(part || "").trim()).join(" · ");
     list.appendChild(item);
+    /* 单路导出（需求 §5）：联合会话里**每一路**各给一个自己的下载口，
+       指向那一路的会话证据（`raw.bin`），归属靠会话号写死在链接里 —— 不合并成一个文件。 */
+    if (member.session_id) {
+      const link = document.createElement("a");
+      link.className = "joint-member-download";
+      link.href = `/api/observe/sessions/${encodeURIComponent(String(member.session_id))}`
+        + "/evidence/raw.bin?download=1";
+      link.setAttribute("download", "");
+      link.dataset.sessionId = String(member.session_id);
+      link.textContent = "下载这一路的原始字节";
+      item.appendChild(document.createTextNode(" · "));
+      item.appendChild(link);
+    }
   }
   /* 时间对照（需求 §5）：各路起点都换算到**最早那一路的起点**，未收口的如实写。 */
   const axis = jointTimeAxis(detail);
