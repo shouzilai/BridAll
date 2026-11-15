@@ -49,6 +49,12 @@
       };
       fix(root);
       root.setAttribute(WORKSPACE_ATTR, key);
+      /* ⚠️ 还没接的功能域**不显示按钮**：一排点了没反应的控件比没有更糟。
+         按域接入一个就把它放出来（`data-stage` 由调用方决定是 preview 还是 live）。 */
+      root.dataset.stage = "preview";
+      for (const part of root.querySelectorAll(".pane-tools, .pane-find")) {
+        part.setAttribute("hidden", "");
+      }
       return root;
     }
 
