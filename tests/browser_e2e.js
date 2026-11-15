@@ -1454,7 +1454,7 @@ async function runDesktop(browser) {
     JSON.stringify({ sentToSecond, countsPrimed, countsAfter, secondId: second.instanceId }),
   );
 
-  // ---- 每设备一个容器（M3b）：聚焦那一路里装的是**同一套窗口节点**，其余路是卡片
+  // ---- 每设备一个容器（M3b-14，新 §4 契约）：每台一份常驻工作区，主工作区不再搬家
   const stagesBefore = await page.evaluate(() => {
     const host = document.getElementById('deviceStages');
     const grid = document.getElementById('logGrid');
@@ -1463,18 +1463,23 @@ async function runDesktop(browser) {
       visible: Boolean(host) && !host.hidden,
       stages: stages.length,
       focused: stages.filter((row) => row.dataset.focused === '1').map((row) => row.dataset.instanceId),
+      /* 主工作区**不在任何容器里**（不搬家），多设备时收起来。 */
       gridOwner: grid && grid.closest('.device-stage')
         ? String(grid.closest('.device-stage').dataset.instanceId || '') : '',
+      gridHidden: Boolean(grid) && grid.hidden === true,
       gridParents: document.querySelectorAll('#logGrid').length,
+      ownWindows: stages.filter((row) => row.querySelector('[id^="lines-raw--"]')).length,
     };
   });
   check(
-    '[M3b] 两路时每设备一个容器，窗口只出现在聚焦那一路里',
+    '[M3b] 两路时每设备一个容器，且每台都有自己那份常驻窗口（主工作区不搬家）',
     stagesBefore.visible
       && stagesBefore.stages >= 2
       && stagesBefore.focused.length === 1
-      && stagesBefore.gridOwner === stagesBefore.focused[0]
-      && stagesBefore.gridParents === 1,
+      && stagesBefore.gridOwner === ''
+      && stagesBefore.gridHidden === true
+      && stagesBefore.gridParents === 1
+      && stagesBefore.ownWindows === stagesBefore.stages,
     JSON.stringify(stagesBefore),
   );
 
@@ -1483,24 +1488,42 @@ async function runDesktop(browser) {
       '#observeInstances .observe-instance[data-instance-id="' + wanted + '"]',
     );
     if (!tab) return { ok: false, reason: '没有这一路的标签' };
+    /* 先记住“改聚焦前”每个容器里那份窗口的 id 与父节点，改完再比 —— 新 §4 要求
+       聚焦只改布局/可见范围，容器里的窗口**一个也不能搬**。 */
+    const before = Array.from(document.querySelectorAll('.device-stage')).map((stage) => ({
+      id: String(stage.dataset.instanceId || ''),
+      body: stage.querySelector('.device-stage-body'),
+      win: (stage.querySelector('.device-stage-body [id^="lines-raw"]') || {}).id || '',
+    }));
     tab.click();
     for (let attempt = 0; attempt < 40; attempt += 1) {
-      const grid = document.getElementById('logGrid');
-      const owner = grid && grid.closest('.device-stage')
-        ? String(grid.closest('.device-stage').dataset.instanceId || '') : '';
+      const focused = document.querySelector('.device-stage[data-focused="1"]');
+      const owner = focused ? String(focused.dataset.instanceId || '') : '';
       if (owner === wanted) {
-        // 聚焦那一路的标题条**看不见**（CSS 隐藏，节点还在）：单设备与多设备都长这样。
-        const head = document.querySelector('.device-stage[data-focused="1"] .device-stage-head');
-        const hidden = head ? getComputedStyle(head).display === 'none' : true;
-        return { ok: true, owner, focusedHeadHidden: hidden };
+        const after = Array.from(document.querySelectorAll('.device-stage')).map((stage) => ({
+          id: String(stage.dataset.instanceId || ''),
+          body: stage.querySelector('.device-stage-body'),
+          win: (stage.querySelector('.device-stage-body [id^="lines-raw"]') || {}).id || '',
+        }));
+        const same = before.length === after.length && before.every((row, index) => (
+          row.id === after[index].id
+          && row.body === after[index].body
+          && row.win === after[index].win
+          && row.win !== ''
+        ));
+        const grid = document.getElementById('logGrid');
+        return {
+          ok: same && Boolean(grid) && grid.hidden === true && !grid.closest('.device-stage'),
+          owner, sameWindows: same,
+        };
       }
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
-    return { ok: false, reason: '窗口没搬到这一路' };
+    return { ok: false, reason: '聚焦标记没跟过去' };
   }, otherId);
   check(
-    '[M3b] 点另一路的标签，窗口就搬到那一路的容器里（同一套窗口，不是第二份）',
-    movedTo.ok === true && movedTo.focusedHeadHidden === true,
+    '[M3b] 点另一路的标签：只换聚焦标记，每路的窗口都不搬家',
+    movedTo.ok === true && movedTo.sameWindows === true,
     JSON.stringify(movedTo),
   );
 
@@ -1534,8 +1557,8 @@ async function runDesktop(browser) {
     };
   });
   check(
-    '[M3b] 非聚焦那一路有自己的窗口，并且画的是它自己的行（并排）',
-    parallel.ok === true && parallel.mainInsideFocused === true,
+    '[M3b] 非聚焦那一路也有自己的窗口，并且画的是它自己的行（并排）',
+    parallel.ok === true,
     JSON.stringify(parallel),
   );
 
@@ -2185,14 +2208,19 @@ async function runNarrow(browser) {
       stages: stages.length,
       overflow: document.documentElement.scrollWidth - window.innerWidth,
       gridInsideStage: Boolean(grid && grid.closest('.device-stage')),
+      gridHidden: Boolean(grid) && grid.hidden === true,
+      eachHasWindow: stages.every((row) => Boolean(row.querySelector('[id^="lines-raw--"]'))),
       cardsInside: stages.every((row) => row.getBoundingClientRect().right
         <= document.documentElement.clientWidth + 1),
     };
   });
   check(
-    '[M3b] 窄屏下设备容器仍可操作（不撑宽页面、窗口仍在聚焦格）',
+    '[M3b] 窄屏下设备容器仍可操作（不撑宽页面，且每路都有自己的窗口）',
     narrowStages.overflow <= 2 && narrowStages.cardsInside === true
-      && (narrowStages.visible ? narrowStages.gridInsideStage === true : true),
+      && (narrowStages.visible
+        ? (narrowStages.gridInsideStage === false && narrowStages.gridHidden === true
+          && narrowStages.eachHasWindow === true)
+        : true),
     JSON.stringify(narrowStages),
   );
   await shot(page, 'narrow-05-stages.png');

@@ -911,8 +911,8 @@ body.dock-resizing * { cursor: row-resize !important; }
   border-radius: 6px;
   padding: 6px 8px;
 }
-.device-stage[data-focused="1"] { flex: 1 1 100%; border: 0; padding: 0; }
-.device-stage[data-focused="1"] .device-stage-head { display: none; }
+/* 并排（需求 §4）：每台设备一个常驻容器，列数随可用宽度增减；聚焦只做标记不抢宽度。 */
+.device-stage[data-focused="1"] { border-color: var(--accent-line); box-shadow: inset 0 0 0 1px var(--accent-line); }
 .device-stage-head { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-bottom: 4px; }
 .device-stage-body { min-width: 0; }
 .device-stage-hint { font-size: 11px; color: var(--muted); }
@@ -2325,6 +2325,8 @@ label { user-select: none; }
 
 /* 并排：克隆出来的工作区在窄屏里不许把页面撑宽（宽度由容器决定，超出就在格子里滚）。 */
 .device-stage, .device-stage-body { min-width: 0; }
+/* 多设备时主工作区只是收起来（`hidden`）——它自己带 `display:flex`，得显式让 `[hidden]` 生效。 */
+.log-grid[hidden] { display: none; }
 .device-stage-body > .log-grid { min-width: 0; max-width: 100%; overflow-x: auto; }
 
 /* 诊断窗（需求 §4）：工具输出与结构化事件默认**不在**主工作区里。

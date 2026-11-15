@@ -526,11 +526,12 @@ function renderInstanceList(observe) {
   renderDeviceStages(rows, focused);
 }
 
-/* 每设备一个容器（MULTIOBS-001 / M3b）。
+/* 每设备一个容器（MULTIOBS-001 / M3b-14，新 §4 契约）。
  *
- * **不另写窗口**：聚焦那一路的容器里装的就是现有那一整套窗口（同一个 `#logGrid` 节点搬过去，
- * 引用与状态都跟着走）；不在聚焦的那几路摆一张小卡片（它是哪一台、收了多少行、点一下切过去）。
- * 只有一路时把窗口放回原位、整层隐藏 —— 单设备布局与以前一致。 */
+ * **每台设备一份常驻工作区**：不管聚焦哪一台，容器与它里面的窗口都不搬家
+ *（需求 §4：聚焦只改变布局与可见范围，不能搬运唯一一套全局窗口来冒充各设备工作区）。
+ * 单设备时用页面原本那一份工作区（`#logGrid`，与基线一致）；两路以上时把它**收起来但不搬动**，
+ * 每一路都用**同一套代码**建起自己那份（另一份 DOM + 另一个 store）。 */
 function renderDeviceStages(rows, focused) {
   const host = $("deviceStages");
   const grid = $("logGrid");
@@ -539,10 +540,13 @@ function renderDeviceStages(rows, focused) {
     host.hidden = true;
     host.replaceChildren();
     host.removeAttribute("data-signature");
+    grid.hidden = false;
     if (grid.parentElement !== host.parentElement) host.insertAdjacentElement("afterend", grid);
     return;
   }
   host.hidden = false;
+  /* ⚠️ 多设备时主工作区只是**收起来**：DOM 父子关系保持不变（判据就盯这一条）。 */
+  grid.hidden = true;
   const signature = rows.map((row) => `${row.id}:${row.label}:${row.state}`).join("|");
   if (host.dataset.signature !== signature) {
     host.textContent = "";
@@ -564,13 +568,11 @@ function renderDeviceStages(rows, focused) {
   for (const stage of host.querySelectorAll(".device-stage")) {
     const mine = Boolean(focused) && stage.dataset.instanceId === focused;
     stage.dataset.focused = mine ? "1" : "0";
-    stage.setAttribute("aria-hidden", mine ? "false" : "true");
+    /* 并排时其他设备也看得见（需求 §4：双设备并排时两套三子窗同时可见）——
+       聚焦只做标记，不再把其他容器 `aria-hidden` 掉。 */
+    stage.setAttribute("aria-hidden", "false");
     const body = stage.querySelector(".device-stage-body");
     if (!body) continue;
-    if (mine) {
-      if (grid.parentElement !== body) body.appendChild(grid);
-      continue;
-    }
     body.replaceChildren();
     /* 并排（需求 §4）：非聚焦的那一路也**看得见它自己的行**——把同一套窗口克隆进它自己的
        容器（另一份 DOM + 另一份 store，行仍走同一个渲染器）。表单类控件在克隆时已经被剥掉，
