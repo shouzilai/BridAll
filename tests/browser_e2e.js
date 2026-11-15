@@ -233,6 +233,45 @@ async function runReaderControls(page) {
   await page.click('#regex-raw');
   await page.fill('#search-raw', '');
 
+  // ---- 上下命中：↓ 把“当前命中”往前推一格、↑ 退回来；被标中的行带 data-current
+  /* 计数是“当前/总数”，刚搜完是 `0/N`（还没走到第一个命中）⇒ 判据看**当前**这一位有没有动，
+     以及页面上真的有一行被标成 current（不是只改了个数字）。 */
+  await page.fill('#search-raw', 'e');
+  const hitCursor = async () => {
+    const text = String(await page.textContent('#hits-raw') || '').trim();
+    const parts = text.split('/');
+    const current = await page.evaluate(
+      () => document.querySelectorAll('#lines-raw .log-line[data-current="1"]').length,
+    );
+    return { text, first: Number(parts[0] || 0), total: Number(parts[1] || 0), marked: current };
+  };
+  let cursorStart = { text: '', first: 0, total: 0, marked: 0 };
+  try {
+    await page.waitForFunction(
+      () => Number(String((document.getElementById('hits-raw') || {}).textContent || '')
+        .split('/')[1] || 0) > 1,
+      null, { timeout: 15000 },
+    );
+    cursorStart = await hitCursor();
+  } catch (error) {
+    cursorStart = await hitCursor();
+  }
+  await page.click('#next-raw');
+  const cursorNext = await hitCursor();
+  await page.click('#prev-raw');
+  const cursorBack = await hitCursor();
+  check(
+    '[ctrl] 上下命中：↓ 推进当前命中，那一行真的被标成 current',
+    cursorStart.total > 1 && cursorNext.first === cursorStart.first + 1 && cursorNext.marked >= 1,
+    JSON.stringify({ cursorStart, cursorNext }),
+  );
+  check(
+    '[ctrl] 上下命中：↑ 从第一条回绕到最后一条（不会停在原地）',
+    cursorNext.first === 1 && cursorBack.first === cursorNext.total && cursorBack.marked >= 1,
+    JSON.stringify({ cursorStart, cursorNext, cursorBack }),
+  );
+  await page.fill('#search-raw', '');
+
   // ---- 排除：先填条件（等计数出来确认条件已生效），再点“排除”启用 ⇒ **可见行**真的变少
   // 排除是“隐显示”：行还在 DOM 里，只是看不见 —— 所以判据数**看得见的行**，不是子节点数。
   const visibleRows = () => page.evaluate(
