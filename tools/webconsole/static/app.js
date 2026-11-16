@@ -696,14 +696,20 @@ const {
  * 实现住在 `static/js/features/layout-forms.js`：三种形态、宽度拖拽、折叠成标签、吸顶。
  * 这里只把依赖接上，再把名字交给调用点（别名 = 同一个实现）。
  */
+/* 布局的纯模型清单：页面工作区与每个设备容器**共用同一批**（同一个实现）。
+ * `layoutTouched` 例外：它是“用户动过哪几窗”的集合，每个工作区各要一份。 */
+const LAYOUT_MODELS = {
+  RAIL_CLICK_MS, SOURCE_IDS, SOURCE_LABEL, SPLIT_MIN_N, SPLIT_STEP, dragPaneWidths, equalWidths,
+  equalizedWidths, isRowLayout, layoutIsSane, nextExpandedForRail, nextFocus,
+  normalizeCollapsed, normalizeSplit, normalizeWidths, paneDragPlan, paneView, sanitizeHeadHeight,
+  setFollowState,
+};
 const layoutForms = createLayoutFormsFeature({
   dom: (id) => document.getElementById(id),
   state: app,
   models: {
-    RAIL_CLICK_MS, SOURCE_IDS, SOURCE_LABEL, SPLIT_MIN_N, SPLIT_STEP, dragPaneWidths, equalWidths,
-    equalizedWidths, isRowLayout, layoutIsSane, layoutTouched, nextExpandedForRail, nextFocus,
-    normalizeCollapsed, normalizeSplit, normalizeWidths, paneDragPlan, paneView, sanitizeHeadHeight,
-    setFollowState,
+    ...LAYOUT_MODELS,
+    layoutTouched,
     /* 中间那几行的 DOM 清单住在阅读偏好域里（装配在后）⇒ 延迟取。 */
     paneGapNodes: () => readingPrefs.paneGapNodes(),
   },
@@ -846,7 +852,11 @@ const deviceWorkspace = createDeviceWorkspaceFeature({
       createTerminalViewFeature: globalThis.PWFeatureTerminalView.createTerminalViewFeature,
       createCommandInputFeature: globalThis.PWFeatureCommandInput.createCommandInputFeature,
       createCommandDockFeature: globalThis.PWFeatureCommandDock.createCommandDockFeature,
+      /* 布局（分栏拖拽/折叠/宽度）：每份工作区各一份实例，用同一个引擎。 */
+      createLayoutFormsFeature: globalThis.PWFeatureLayoutForms.createLayoutFormsFeature,
     },
+    /* 布局纯模型：与主工作区同一批名字（同一个实现）。 */
+    layout: LAYOUT_MODELS,
     /* 这两个域要的模型与主工作区**同一批名字**（组合根里的别名就是同一个实现）。 */
     paneControls: {
       SOURCE_BY_ID, SOURCE_IDS, SOURCE_LABEL, SPLIT_MAX, SPLIT_MIN, byteText, compileExclude,

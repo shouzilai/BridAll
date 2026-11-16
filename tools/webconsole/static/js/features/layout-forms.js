@@ -31,6 +31,12 @@
       clearReadingHeight, edgeWheelTarget, reapplyReadingPosition, savePrefs, stageBag, storeFor,
       syncPaneFootHeight, syncPaneViewportBudget, updateLogIndicators,
     } = hooks;
+    /* 「布局改了，把结果落进 DOM」这一步：页面工作区走完整的 `applyLayout`（几何变量、阅读位、
+       吸顶…），额外工作区只需要重排**这一份**的行内布局 ⇒ 用 hook 注入。
+       ⚠️ 用 hook 而不是另写一份折叠/展开：规则只有一套，两份实现迟早走作。 */
+    const commitLayout = (store) => (typeof hooks.commitLayout === "function"
+      ? hooks.commitLayout(store)
+      : applyLayout(store));
     /* 夹在中间那几行的 DOM 清单住在“滚轮边界与选区”那一段（**后面**才声明的 const）
      * ⇒ 组合根把它包成取值函数递进来，这里现取现用。 */
     const paneGapNodes = models.paneGapNodes;
@@ -361,7 +367,9 @@ function applyRowLayout(store) {
       pane.style.flexGrow = "";
     }
   }
-  const bars = Array.from(document.querySelectorAll(".split-bar"));
+  /* ⚠️ 分隔条按**这一份工作区的根**查，不按 `document` 查：页面工作区里 grid 就是 `#logGrid`，
+     查出来的与 `document` 逐项相同；额外工作区里就只拿自己那 4 根，不碰别人的。 */
+  const bars = Array.from(grid.querySelectorAll(".split-bar"));
   for (const bar of bars) {
     const index = Number(bar.dataset.pair) || 0;
     const usable = rowMode && app.layout.mode !== "focus" && view.expanded.length > index + 1;
@@ -398,7 +406,10 @@ function saveWorkspacePrefs() {
  * ⚠️ 必须先超过 DRAG_SLOP 才算拖动：否则单击一下就会把窗口挪半个条的宽度
  * （而且双击的第一下先挪动，第二下就可能落到别的元素上，双击很难触发）。 */
 function wireSplitBar(store) {
-  for (const bar of Array.from(document.querySelectorAll(".split-bar"))) {
+  /* 同上：只绑**这一份**的分隔条（页面的 grid 就是 `#logGrid`）。 */
+  const grid = $("logGrid");
+  if (!grid) return;
+  for (const bar of Array.from(grid.querySelectorAll(".split-bar"))) {
     const pair = Number(bar.dataset.pair) || 0;
     const pairIds = () => {
       const view = paneView(app.layout, isRowLayout());
@@ -571,7 +582,9 @@ function wirePaneRails(store) {
     if (event.target.closest("button, a, input, select, label")) return;
     const pane = row.closest(".log-pane");
     if (!pane || pane.dataset.collapsed === "1") return;     // 标签有自己的处理
-    const id = pane.id.replace(/^pane-/, "");
+    /* ⚠️ 窗口名读 `data-source`：额外工作区的 pane id 带命名空间（`pane-raw--inst-2`），
+       从 id 反推会得到 `raw--inst-2` —— 那不是 SOURCE_IDS 里的名字，折叠会静默失效。 */
+    const id = String(pane.dataset.source || "");
     if (!SOURCE_IDS.includes(id)) return;
     event.preventDefault();
     markLayoutTouched(id);                   // 用户自己收的：默认值不再插手
@@ -595,7 +608,7 @@ function collapsePane(store, id) {
     collapsed[id] = true;
     app.layout.collapsed = collapsed;
   }
-  applyLayout(store);
+  commitLayout(store);
   saveWorkspacePrefs();
   updateLogIndicators(store);
 }
@@ -612,7 +625,7 @@ function expandPane(store, id) {
     collapsed[id] = false;
     app.layout.collapsed = collapsed;
   }
-  applyLayout(store);
+  commitLayout(store);
   saveWorkspacePrefs();
   updateLogIndicators(store);
 }
@@ -631,7 +644,14 @@ function equalizePanes(store) {
 function expandAllPanes(store) {
   app.layout.collapsed = normalizeCollapsed(null);
   app.layout.widths = equalWidths();
-  setSplit(store, { on: false });
+  if (typeof hooks.commitLayout === "function") {
+    /* 额外工作区没有 split 形态：直接回 grid 再重排这一份（不碰页面的形态与偏好）。 */
+    app.layout.split = normalizeSplit({ ...normalizeSplit(app.layout.split), on: false });
+    app.layout.mode = "grid";
+    commitLayout(store);
+  } else {
+    setSplit(store, { on: false });
+  }
   saveWorkspacePrefs();
 }
 

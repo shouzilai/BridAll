@@ -1483,6 +1483,33 @@ async function runDesktop(browser) {
     JSON.stringify(stagesBefore),
   );
 
+  /* 容器里的工作区必须**真的可见**：“节点存在”不等于“人看得见”。
+     主工作区在多设备时是 `hidden` 的，而克隆的模板正是它 ⇒ `hidden` 会被一起克隆过来，
+     于是容器里什么都没有（行/控件全在、尺寸全 0）。这条判据就盯这一件事。 */
+  const stageSizes = await page.evaluate(() => Array.from(document.querySelectorAll('.device-stage'))
+    .map((stage) => {
+      const root = stage.querySelector('.log-grid[data-stage="preview"]');
+      const raw = stage.querySelector('[id^="lines-raw"]');
+      const rect = root ? root.getBoundingClientRect() : { width: 0, height: 0 };
+      const rawRect = raw ? raw.getBoundingClientRect() : { width: 0, height: 0 };
+      return {
+        id: String(stage.dataset.instanceId || ''),
+        hidden: Boolean(root && root.hidden),
+        display: root ? getComputedStyle(root).display : 'none',
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+        rawWidth: Math.round(rawRect.width),
+        rawHeight: Math.round(rawRect.height),
+      };
+    }));
+  check(
+    '[M3b] 每个容器里那份工作区真的可见（不是继承了主工作区的 hidden 后一片空白）',
+    stageSizes.length >= 2
+      && stageSizes.every((row) => row.hidden === false && row.display !== 'none'
+        && row.width > 0 && row.height > 0 && row.rawWidth > 0),
+    JSON.stringify(stageSizes),
+  );
+
   const movedTo = await page.evaluate(async (wanted) => {
     const tab = document.querySelector(
       '#observeInstances .observe-instance[data-instance-id="' + wanted + '"]',
@@ -2000,7 +2027,12 @@ async function runDesktop(browser) {
       return match ? Number(match[1]) : 0;
     })();
     pane.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    /* 标签单击有 RAIL_CLICK_MS（260 ms）的“先分清单击/双击”延迟 ⇒ 等到它**真的**展开，
+       不拿固定 250 ms 猜时序（那正好差 10 ms，实测会红）。 */
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      if (pane.dataset.collapsed !== '1') break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
     const unfolded = { collapsed: String(pane.dataset.collapsed || ''), lines: shown(lines) };
     return {
       ok: before.collapsed !== '1' && before.lines === true
@@ -2014,6 +2046,87 @@ async function runDesktop(browser) {
     '[M3b] 克隆里的子窗能收起再展开（收起期间采集照旧）',
     cloneFold.ok === true,
     JSON.stringify(cloneFold),
+  );
+
+  /* 分栏拖拽（需求 §4「原窗口完整能力」）：克隆容器里也要能拖分隔条改两窗宽度。
+     这里验三件事：①这一份真的**有可拖的分隔条**（引擎按实例摆了，不是 hidden 的空壳）；
+     ②拖完这一份相邻两窗的宽度权重变了；③**主工作区与另一份工作区的宽度一点没动**。
+     ⚠️ 拖动用**真鼠标**（`page.mouse`）而不是合成 PointerEvent：分隔条靠指针捕获与位移阈值，
+     合成事件不经过浏览器的捕获流程，测不出“真的能拖”。 */
+  const cloneSplitProbe = await page.evaluate(() => {
+    const stages = Array.from(document.querySelectorAll('.device-stage'));
+    const other = stages.find((stage) => stage.dataset.focused !== '1');
+    const clone = other ? other.querySelector('.log-grid[data-stage="preview"]') : null;
+    if (!clone) return { ok: false, reason: '没有克隆出来的工作区' };
+    const bars = Array.from(clone.querySelectorAll('.split-bar')).filter((bar) => !bar.hidden);
+    if (!bars.length) return { ok: false, reason: '这一份没有可拖的分隔条' };
+    const bar = bars[0];
+    bar.scrollIntoView({ block: 'center' });
+    const rect = bar.getBoundingClientRect();
+    const growOf = (scope) => Array.from(scope.querySelectorAll('.log-pane[data-source]'))
+      .map((pane) => `${String(pane.dataset.source || '')}:${String(pane.style.flexGrow || '')}`);
+    return {
+      ok: true,
+      x: Math.round(rect.left + Math.max(2, rect.width / 2)),
+      y: Math.round(Math.max(6, Math.min(rect.top + Math.max(2, rect.height / 2), window.innerHeight - 6))),
+      barWidth: Math.round(rect.width),
+      cloneWidth: Math.round(clone.getBoundingClientRect().width),
+      before: growOf(clone),
+      pageBefore: Array.from(document.querySelectorAll('#logGrid > .log-pane[data-source]'))
+        .map((pane) => `${String(pane.dataset.source || '')}:${String(pane.style.flexGrow || '')}`),
+      othersBefore: stages.filter((stage) => stage !== other).map((stage) => {
+        const root = stage.querySelector('.log-grid[data-stage="preview"]');
+        return root ? growOf(root) : [];
+      }),
+    };
+  });
+  if (cloneSplitProbe.ok === true) {
+    await page.mouse.move(cloneSplitProbe.x, cloneSplitProbe.y);
+    await page.mouse.down();
+    await page.mouse.move(cloneSplitProbe.x + 90, cloneSplitProbe.y, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(1300);   // 行内排布每 2 s 也会重算：等一拍确认宽度是“留下来的”
+  }
+  const cloneSplitAfter = await page.evaluate(() => {
+    const stages = Array.from(document.querySelectorAll('.device-stage'));
+    const other = stages.find((stage) => stage.dataset.focused !== '1');
+    const clone = other ? other.querySelector('.log-grid[data-stage="preview"]') : null;
+    if (!clone) return {};
+    const growOf = (scope) => Array.from(scope.querySelectorAll('.log-pane[data-source]'))
+      .map((pane) => `${String(pane.dataset.source || '')}:${String(pane.style.flexGrow || '')}`);
+    return {
+      after: growOf(clone),
+      pageAfter: Array.from(document.querySelectorAll('#logGrid > .log-pane[data-source]'))
+        .map((pane) => `${String(pane.dataset.source || '')}:${String(pane.style.flexGrow || '')}`),
+      othersAfter: stages.filter((stage) => stage !== other).map((stage) => {
+        const root = stage.querySelector('.log-grid[data-stage="preview"]');
+        return root ? growOf(root) : [];
+      }),
+    };
+  });
+  const cloneSplit = {
+    ok: cloneSplitProbe.ok === true
+      && Array.isArray(cloneSplitAfter.after)
+      && (cloneSplitProbe.before.filter((row, index) => row !== cloneSplitAfter.after[index]).length >= 2
+        /* 容器只有 ~600 px：右拖 90 px 会把左边那一窗拖到小于最小可用宽度 ⇒ 产品把
+           它收成标签（`flexGrow` 归 0）。这也是“拖动真的生效”的合法结果，不能只认
+           改宽度的那一种。 */
+        || cloneSplitProbe.before.some((row, index) => !row.endsWith(':0')
+          && String(cloneSplitAfter.after[index] || '').endsWith(':0')))
+      && JSON.stringify(cloneSplitProbe.pageBefore) === JSON.stringify(cloneSplitAfter.pageAfter)
+      && JSON.stringify(cloneSplitProbe.othersBefore) === JSON.stringify(cloneSplitAfter.othersAfter),
+    reason: cloneSplitProbe.reason || '',
+    barWidth: cloneSplitProbe.barWidth,
+    cloneWidth: cloneSplitProbe.cloneWidth,
+    before: cloneSplitProbe.before,
+    after: cloneSplitAfter.after,
+    pageBefore: cloneSplitProbe.pageBefore,
+    pageAfter: cloneSplitAfter.pageAfter,
+  };
+  check(
+    '[M3b] 克隆容器里的分隔条真的能拖（只改这一份的宽度，主工作区与另一路不动）',
+    cloneSplit.ok === true,
+    JSON.stringify(cloneSplit),
   );
 
   /* 半行与 CR/LF（需求 §4）：设备分两次吐出同一行（先 `QZ`、后 `\r\n`）⇒ 补齐后只成**一行**，
@@ -2197,10 +2310,21 @@ async function runDesktop(browser) {
       const search = raw ? raw.querySelector('[id^="search-raw"]') : null;
       if (search) {
         /* ⚠️ 先 focus 再赋值：与真实输入一致。不聚焦时，每 2 s 的指示器刷新会把
-           输入框回写成模型里的旧值（产品本身对“正在输入”有保护，测试也要模拟真输入）。 */
-        search.focus();
-        search.value = 'keep-me';
-        search.dispatchEvent(new Event('input', { bubbles: true }));
+           输入框回写成模型里的旧值（产品本身对“正在输入”有保护，测试也要模拟真输入）。
+         ⚠️ 而且**要等这一路的条件真落地**再改下一路：搜索是 120 ms 防抖，若在
+           防抖窗口里被回写抹掉，模型就停在空串上，后面整段判据都会白跑。 */
+        let landed = false;
+        for (let attempt = 0; attempt < 12 && !landed; attempt += 1) {
+          search.focus();
+          search.value = 'keep-me';
+          search.dispatchEvent(new Event('input', { bubbles: true }));
+          for (let wait = 0; wait < 8; wait += 1) {
+            await sleep(120);
+            const hits = clone.querySelector('[id^="hits-raw"]');
+            const match = /^(\d+)\/(\d+)$/.exec(String((hits || {}).textContent || '').trim());
+            if (match && Number(match[2]) > 0) { landed = true; break; }
+          }
+        }
       }
       const decoded = clone.querySelector('.log-pane[data-source="decoded"]');
       if (decoded && decoded.dataset.collapsed !== '1') {

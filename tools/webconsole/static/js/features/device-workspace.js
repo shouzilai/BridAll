@@ -25,8 +25,10 @@
     const { createLogStore, setPaused } = models.store;
     const { createStoreDomFeature } = models.dom;
     /* 已接的功能域：**用真身**（同一个工厂），不另写一份投影/搜索实现。 */
-    const { createPaneControlsFeature, createSearchFilterFeature, createTerminalViewFeature } =
-      models.features;
+    const {
+      createLayoutFormsFeature, createPaneControlsFeature, createSearchFilterFeature,
+      createTerminalViewFeature,
+    } = models.features;
     const { createCommandInputFeature } = models.features;
     const { createCommandDockFeature } = models.features;
     const statParts = (deps.hooks && deps.hooks.statParts) || (() => ({ short: "", long: "" }));
@@ -112,6 +114,10 @@
       }
       if (!template) throw new Error("没有可克隆的工作区模板");
       const root = scopedClone(template, name);
+      /* ⚠️ 模板可能就是**收起状态**的主工作区（多设备时 `#logGrid.hidden === true`），
+         `hidden` 会被一起克隆过来 ⇒ 容器里那份工作区永远不显示（看起来就是空容器：
+         节点、行、控件全在，但尺寸是 0）。这一份必须自己露出来。 */
+      root.hidden = false;
       if (container) container.appendChild(root);
       const store = createLogStore();
       const dom = domFor(name);
@@ -164,6 +170,41 @@
       });
       /* 这一份的“状态片”：日志 store 与最近操作的窗口是自己的，其余照旧读主状态。 */
       entry.state = childState(store);
+      /* 布局（形态 / 宽度 / 折叠）：**同一个引擎的又一份实例** —— 这一份工作区只认自己的
+         `layout` 与自己的“用户动过哪几窗”，分隔条也只绑自己的那几根。
+         ⚠️ `layout` 必须是自己的对象：主状态上那个是页面工作区的。 */
+      entry.layoutState = { mode: "grid", focus: null, split: {}, widths: {}, collapsed: {} };
+      entry.layoutTouched = new Set();
+      Object.defineProperty(entry.state, "layout", {
+        value: entry.layoutState, writable: true, configurable: true, enumerable: true,
+      });
+      entry.layoutApi = createLayoutFormsFeature({
+        dom,
+        state: entry.state,
+        models: {
+          ...(models.layout || {}),
+          /* 这两个必须按实例：一个是“用户动过哪几窗”，一个是中间那几行的 DOM 清单。 */
+          layoutTouched: entry.layoutTouched,
+          paneGapNodes: () => [],
+        },
+        hooks: {
+          /* 这一份没有页面的几何变量 / 阅读位 / 吸顶：改完只重排这一份的行内布局。 */
+          commitLayout: (target) => entry.layoutApi.applyRowLayout(target),
+          edgeWheelTarget: () => ({}),
+          clearReadingHeight: () => {},
+          reapplyReadingPosition: () => {},
+          savePrefs: () => {},
+          stageBag: () => null,
+          storeFor: () => entry.store,
+          syncPaneFootHeight: () => {},
+          syncPaneViewportBudget: () => {},
+          updateLogIndicators: () => refreshControls(entry),
+        },
+      });
+      entry.layoutApi.wireSplitBar(store);
+      /* 标签（收起的子窗）单击展开、双击全部展开、双击工具条那一行收起 —— 与主工作区
+         **同一套手势**（以前这里自己写过一份，现在改走引擎）。 */
+      entry.layoutApi.wirePaneRails(store);
       entry.controls = createPaneControlsFeature({
         dom,
         state: entry.state,
@@ -298,27 +339,9 @@
         }
         if (source.tailBtn) source.tailBtn.addEventListener("click", () => jumpLatest(entry, id));
         if (source.pill) source.pill.addEventListener("click", () => jumpLatest(entry, id));
-        /* —— 子窗折叠（需求 §4：折叠后保留可操作标题，展开恢复这一窗）：与主工作区同一套
-           `data-collapsed` 约定，但只作用于**这一份**（不碰主工作区的布局状态）。 */
-        {
-          const row = pane.querySelector(".pane-row");
-          const insideControl = (node) => Boolean(node && node.closest
-            && node.closest("button, a, input, select, label"));
-          if (row) {
-            row.addEventListener("dblclick", (event) => {
-              if (insideControl(event.target)) return;     // 双击工具栏按钮不该收窗
-              if (pane.dataset.collapsed === "1") return;  // 收成标签之后由单击展开
-              pane.dataset.collapsed = "1";
-              refreshControls(entry);
-            });
-          }
-          pane.addEventListener("click", (event) => {
-            if (pane.dataset.collapsed !== "1") return;
-            if (insideControl(event.target)) return;
-            delete pane.dataset.collapsed;
-            refreshControls(entry);
-          });
-        }
+        /* —— 子窗折叠（需求 §4：折叠后保留可操作标题，展开恢复这一窗）：
+           走**布局引擎的手势**（`wirePaneRails`：双击工具条行收起、点标签展开、双击标签全展开），
+           不再在这里另写一份 `data-collapsed` 的直接读写 —— 那会和引擎每轮的排布抢写。 */
         /* —— 终端视图：只换这一路 raw 窗的画法（行模型、筛选、下载都不受影响）。 */
         if (source.terminalBtn) {
           source.terminalBtn.addEventListener("click", () => {
@@ -461,6 +484,9 @@
       }
       /* 底栏（常驻说明 + 命令输入行）的高低会随内容变：每一轮重量一次，写自己这一窗的变量。 */
       if (entry.dock) entry.dock.apply();
+      /* 行内排布（宽度权重 / 标签顺序 / 分隔条显隐）也由这一份的布局引擎算：
+         容器重画、窄屏切换、折叠变化都靠这一拍跟上去。 */
+      if (entry.layoutApi) entry.layoutApi.applyRowLayout(entry.store);
       entry.controls.updateLogIndicators(entry.store);
     }
 
