@@ -1760,6 +1760,63 @@ async function runDesktop(browser) {
     JSON.stringify(cloneSearch),
   );
 
+  /* 定位高亮（需求 §4）：在克隆里点「下一处命中」⇒ **这一窗**里真的有一行被标成 `data-current`
+     且当前序号前进；别的工作区（含主工作区）里的定位标记不动。 */
+  const cloneLocate = await page.evaluate(async () => {
+    const stages = Array.from(document.querySelectorAll('.device-stage'));
+    const other = stages.find((stage) => stage.dataset.focused !== '1');
+    const clone = other ? other.querySelector('.log-grid[data-stage="preview"]') : null;
+    if (!clone) return { ok: false, reason: '没有克隆出来的工作区' };
+    const search = clone.querySelector('[id^="search-raw"]');
+    const hits = clone.querySelector('[id^="hits-raw"]');
+    const next = clone.querySelector('[id^="next-raw"]');
+    const lines = clone.querySelector('[id^="lines-raw"]');
+    if (!search || !hits || !next || !lines) {
+      return { ok: false, reason: '克隆里没有搜索框/上下命中/行容器' };
+    }
+    const currentOf = (node) => (node
+      ? node.querySelectorAll('.log-line[data-current="1"]').length : 0);
+    const siblings = stages.filter((stage) => stage !== other);
+    const mainBefore = currentOf(document.getElementById('lines-raw'));
+    const othersBefore = siblings.map((stage) => currentOf(stage.querySelector('[id^="lines-raw"]')));
+    const counter = () => {
+      const match = /^(\d+)\/(\d+)$/.exec(String(hits.textContent || '').trim());
+      return { first: match ? Number(match[1]) : 0, total: match ? Number(match[2]) : 0 };
+    };
+    /* 搜索是 120 ms 防抖、页面每 2 s 又会回写没有焦点的框 ⇒ 先聚焦、再按需重打。 */
+    let total = 0;
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      if (attempt % 8 === 0) {
+        search.focus();
+        search.value = 'e';
+        search.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      const now = counter();
+      if (now.total > 1) { total = now.total; break; }
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    const before = counter().first;
+    next.click();
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    const after = counter().first;
+    const marked = currentOf(lines);
+    const mainAfter = currentOf(document.getElementById('lines-raw'));
+    const othersAfter = siblings.map((stage) => currentOf(stage.querySelector('[id^="lines-raw"]')));
+    search.value = '';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    return {
+      ok: total > 1 && after === before + 1 && marked >= 1
+        && mainAfter === mainBefore
+        && JSON.stringify(othersBefore) === JSON.stringify(othersAfter),
+      total, before, after, marked, mainBefore, mainAfter, othersBefore, othersAfter,
+    };
+  });
+  check(
+    '[M3b] 克隆里的「下一处命中」把这一窗的行标成 current，别的工作区标记不动',
+    cloneLocate.ok === true,
+    JSON.stringify(cloneLocate),
+  );
+
   /* 已接的域：下载与统计指向**这一路自己**的证据（需求 §4：下载/搜索始终属于所属设备）。 */
   const cloneDownload = await page.evaluate(async () => {
     const stages = Array.from(document.querySelectorAll('.device-stage'));
@@ -1971,20 +2028,30 @@ async function runDesktop(browser) {
     const lines = clone.querySelector('[id^="lines-raw"]');
     if (!lines) return { ok: false, reason: '克隆里没有行容器' };
     const send = async (hex) => {
-      await fetch('/api/observe/send', {
+      const response = await fetch('/api/observe/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           mode: 'text', text: '@@RAW ' + hex, line_ending: 'crlf', instance_id: routeId,
         }),
       });
-      await new Promise((resolve) => setTimeout(resolve, 520));
+      return response.status;
     };
     const texts = () => Array.from(lines.querySelectorAll('.log-line'))
       .map((row) => String(row.textContent || ''));
-    await send('515a');                 // QZ —— 半行，不换行
-    await send('0d0a');                  // 补 \r\n（这一行到此收尾）
-    await send('594b0d0a');              // YK\r\n
+    /* 等这一行真的画出来（最多 ~3 s）：设备回吐与 SSE 到达都不是同一拍。 */
+    const waitFor = async (token) => {
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        if (texts().some((text) => text.includes(token))) return true;
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+      return false;
+    };
+    const halfStatus = await send('515a');          // QZ —— 半行，不换行
+    const closeStatus = await send('0d0a');         // 补 \r\n（这一行到此收尾）
+    await waitFor('QZ');
+    const nextStatus = await send('594b0d0a');      // YK\r\n
+    await waitFor('YK');
     const later = texts();
     const qzIndex = later.findIndex((text) => text.includes('QZ'));
     const ykIndex = later.findIndex((text) => text.includes('YK'));
@@ -1994,6 +2061,7 @@ async function runDesktop(browser) {
       ok: qzIndex >= 0 && qzLines.length === 1 && qzLines[0].trim() === 'QZ'
         && ykIndex === qzIndex + 1 && blankAfter === 0,
       qzIndex, ykIndex, qzLines, blankAfter,
+      status: { half: halfStatus, close: closeStatus, next: nextStatus },
       tail: later.slice(-4).map((text) => text.slice(0, 40)),
     };
   });
