@@ -705,10 +705,15 @@ def check_sniff_progress_and_the_concurrency_gate() -> None:
           re.search(r"#sniffHint\s*\{[^}]*white-space:\s*nowrap", style_css) is not None
           and re.search(r"#sniffHint\s*\{[^}]*text-overflow:\s*ellipsis", style_css) is not None
           and re.search(r"#sniffHint\s*\{[^}]*overflow:\s*hidden", style_css) is not None
-          and '"sniffProgress"' not in re.search(r"const PANE_GAP_NODES = \[([^\]]*)\]", app_js).group(1),
+          # 这张“夹在中间的行”的清单已随阅读偏好搬进功能域 ⇒ 在拥有它的文件里查。
+          and '"sniffProgress"' not in re.search(
+              r"const PANE_GAP_NODES = \[([^\]]*)\]",
+              (CONSOLE_DIR / "static" / "js" / "features" / "reading-prefs.js").read_text(
+                  encoding="utf-8")).group(1),
           "")
+    devices_js = (CONSOLE_DIR / "static" / "js" / "features" / "devices.js").read_text(encoding="utf-8")
     check("还没轮到的口有占位卡（看得见这一轮还剩几个、卡在谁身上）",
-          'sniff-card pending' in app_js
+          'sniff-card pending' in devices_js
           and re.search(r"\.sniff-card\.pending\s*\{", style_css) is not None,
           "")
 
@@ -859,10 +864,24 @@ def check_case_surface_and_run_state_follow_the_truth() -> None:
     from webconsole.project_package import ProjectPackage
 
     app_js = (CONSOLE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    runs_js = (CONSOLE_DIR / "static" / "js" / "features" / "runs.js").read_text(encoding="utf-8")
+    layout_js = (CONSOLE_DIR / "static" / "js" / "features" / "layout-forms.js").read_text(
+        encoding="utf-8")
+    reading_js = (CONSOLE_DIR / "static" / "js" / "features" / "reading-prefs.js").read_text(
+        encoding="utf-8")
+    stream_js = (CONSOLE_DIR / "static" / "js" / "features" / "live-stream.js").read_text(
+        encoding="utf-8")
+    # 布局、阅读偏好、实时流都已搬进功能域：「不许再出现」的口径继续查组合根，
+    # 而「手势与几何还在」要查**拥有它的那个文件**。
+    # 服务端状态回读（游标复位、重连、进度行）搬进 `server-state.js` ⇒ 也算“页面”的一部分。
+    server_state_js = (CONSOLE_DIR / "static" / "js" / "features" / "server-state.js").read_text(
+        encoding="utf-8")
+    page_js = app_js + layout_js + reading_js + stream_js + server_state_js
 
     check("页面不列只能在实时观察跑的用例，且与服务端同一条判据",
-          "function autotestCaseRunsHere(testCase)" in app_js
-          and ".filter((row) => autotestCaseRunsHere(row))" in app_js
+          "function autotestCaseRunsHere(testCase)" in runs_js
+          and ".filter((row) => autotestCaseRunsHere(row))" in runs_js
+          and "autotestCaseRunsHere" not in app_js
           and "def autotest_can_run_here(case: Any) -> bool:" in
           (CONSOLE_DIR / "web_catalog.py").read_text(encoding="utf-8"),
           "")
@@ -963,13 +982,13 @@ def check_case_surface_and_run_state_follow_the_truth() -> None:
           f"{empty_choice}/{finished_choice}/{running_choice}")
 
     check("服务重启后页面自己复位事件游标并重连",
-          "function rebaseEventCursor()" in app_js
+          "function rebaseEventCursor()" in stream_js
           and 'if (buildMovedReason === "restart" || requestedSeq > watermarkSeq) rebaseEventCursor();'
-          in app_js
-          and "const liveRun = state.active_run || state.last_run || null;" in app_js,
+          in page_js
+          and "const liveRun = state.active_run || state.last_run || null;" in page_js,
           "")
 
-    refresh = app_js.split("async function refreshState() {", 1)[1].split("\nasync function ", 1)[0]
+    refresh = server_state_js.split("async function refreshState() {", 1)[1].split("\nasync function ", 1)[0]
     check("HTTP状态在途时SSE前进不会误判总线回退",
           refresh.index("const requestedSeq = app.lastSeq;") < refresh.index('await getJson("/api/state")')
           and "requestedSeq > watermarkSeq" in refresh
@@ -979,15 +998,15 @@ def check_case_surface_and_run_state_follow_the_truth() -> None:
     # ⚠️ 用户实测（2026-10-17）：1～5 窗在窄一点的窗口上会**换行**（≤1044 px 的 2×2+1、
     #    ≤640 px 的单列），而「阅读位」只按一个窗格算高度 ⇒ 整块工作区变成 2～3 屏、
     #    第一行以外全被挤到屏幕外，提示却写"已对齐"；单行时底边还会掉出视口 17 px。
-    align = app_js.split("function alignReadingPosition()", 1)[1].split("\nfunction alignHint", 1)[0]
+    align = reading_js.split("function alignReadingPosition()", 1)[1].split("\nfunction alignHint", 1)[0]
     check("阅读位按行数决定要不要伸高度，并按网格底边校正",
-          "function paneRowCount()" in app_js
-          and "const rows = paneRowCount();" in app_js
+          "function paneRowCount()" in page_js
+          and "const rows = paneRowCount();" in page_js
           and "rows," in align
           and "grid.getBoundingClientRect().bottom" in align
-          and "for (let pass = 0; pass < 3; pass += 1) {" in app_js
-          and "窗口排成 ${plan.rows} 行，一屏装不下" in app_js
-          and app_js.count("setProperty(READING_HEIGHT_VAR") == 1,
+          and "for (let pass = 0; pass < 3; pass += 1) {" in page_js
+          and "窗口排成 ${plan.rows} 行，一屏装不下" in page_js
+          and page_js.count("setProperty(READING_HEIGHT_VAR") == 1,
           "多行：只对齐顶部（正文高度不动）；单行：写一次高度再按网格底边校正；高度只有一个写入口")
 
     # ⚠️ 用户口径（2026-10-17）：「阅读位」旁边的「分栏」按钮、它的弹出菜单、栏数徽标全部删掉 ——
@@ -997,35 +1016,36 @@ def check_case_surface_and_run_state_follow_the_truth() -> None:
     check("「分栏」按钮与它的菜单已删掉，收/展只剩手势",
           "splitToggle" not in index_html and "splitPop" not in index_html
           and "split-count" not in index_html and 'class="split-col' not in index_html
-          and "splitToggle" not in app_js and "splitCount" not in app_js
-          and "function wireSplitMenu(" not in app_js
-          and "function setSplitColumns(" not in app_js
+          and "splitToggle" not in page_js and "splitCount" not in page_js
+          and "function wireSplitMenu(" not in page_js
+          and "function setSplitColumns(" not in page_js
           # 手势与几何都还在：4 根分隔条、flex 分宽度
           and index_html.count('class="split-bar"') == 4
           and "function paneView(" in (CONSOLE_DIR / "static" / "js" / "model" / "log-store.js").read_text(encoding="utf-8")
-          and "function applyRowLayout(" in app_js,
+          and "function applyRowLayout(" in layout_js,
           "")
 
     # ⚠️ 用户实测（2026-10-17）：点「阅读位」四个窗口都对上了；接着把某个窗口收成标签，
     #    工作区立刻矮回去，而阅读位**没人再对一次** —— 看上去就是“一折叠，阅读位就失效”。
     check("折叠/展开之后阅读位自动重算（不用点第二遍）",
-          "function reapplyReadingPosition()" in app_js
-          and "if (!app.readingEngaged) return false;" in app_js
-          and "app.readingEngaged = true;" in app_js
-          and "app.readingEngaged = false;" in app_js
-          and "reapplyReadingPosition();" in app_js.split("function applyLayout(store)", 1)[1].split(
+          "function reapplyReadingPosition()" in reading_js
+          and "if (!app.readingEngaged) return false;" in reading_js
+          and "app.readingEngaged = true;" in reading_js
+          and "app.readingEngaged = false;" in reading_js
+          # `applyLayout` 已搬进布局形态域 ⇒ 在**拥有它的文件**里看这两个调用点
+          and "reapplyReadingPosition();" in layout_js.split("function applyLayout(store)", 1)[1].split(
               "\nfunction setFocus", 1)[0]
           # 还开着时不许先清高度：清了再算中间会闪一帧（实测底边 716→700→716）
-          and "if (!(app && app.readingEngaged)) clearReadingHeight();" in app_js,
+          and "if (!(app && app.readingEngaged)) clearReadingHeight();" in layout_js,
           "")
 
     # ⚠️ 用户实测（2026-10-17）：底边对上了，但**每个窗格最底下那一行只剩半行** ——
     #    高度一变 `scrollTop` 不会自己跟到底（实测 maxScroll 567、scrollTop 558）。
-    align_body = app_js.split("function alignReadingPosition()", 1)[1].split("\nfunction alignHint", 1)[0]
+    align_body = reading_js.split("function alignReadingPosition()", 1)[1].split("\nfunction alignHint", 1)[0]
     check("阅读位之后把跟在尾部的窗格重新贴到底（最后一行不许只剩半行）",
-          "function settlePaneTails(" in app_js
-          and "if (!el || !source.followTail) continue;" in app_js
-          and "if (over > 0) el.scrollTop = Math.max(0, el.scrollTop - over);" in app_js
+          "function settlePaneTails(" in page_js
+          and "if (!el || !source.followTail) continue;" in page_js
+          and "if (over > 0) el.scrollTop = Math.max(0, el.scrollTop - over);" in page_js
           and "settlePaneTails();" in align_body
           and "requestAnimationFrame(() => settlePaneTails());" in align_body,
           "")
@@ -1046,6 +1066,12 @@ def check_window_source_isolation_contract() -> None:
     """
     print("\n[9] 五窗来源隔离：事件→窗口的映射与串窗自检")
     app_js = (CONSOLE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    # `applyEvent` 与它的路由已经搬进实时流域（`live-stream.js`）⇒ 涉及实现的那几条查它。
+    stream_js = (CONSOLE_DIR / "static" / "js" / "features" / "live-stream.js").read_text(
+        encoding="utf-8")
+    isolation_js = (CONSOLE_DIR / "static" / "js" / "features" / "source-isolation.js").read_text(
+        encoding="utf-8")
+    page_js = app_js + stream_js + isolation_js
     # 映射表与 eventToSource 住在纯模型里（`static/js/model/event-route.js`），
     # 组合根只解构使用 —— 判据跟着模型走，同时盯住 app.js 不再长出第二份。
     event_route_js = (CONSOLE_DIR / "static" / "js" / "model" / "event-route.js").read_text(encoding="utf-8")
@@ -1053,31 +1079,31 @@ def check_window_source_isolation_contract() -> None:
         "事件→窗口的映射是一张显式表，未分类的不进任何窗",
         "const EVENT_WINDOW_BY_KIND = Object.freeze({" in event_route_js
         and "function eventToSource(event)" in event_route_js
-        and "function eventToSource(event)" not in app_js
-        and "routed.source === null" in app_js
-        and "noteUnclassified(event, routed.reason)" in app_js,
+        and "function eventToSource(event)" not in page_js
+        and "routed.source === null" in page_js
+        and "noteUnclassified(event, routed.reason)" in page_js,
         "",
     )
     check(
         "未分类事件有计数与原因（不是静默丢弃）",
-        "unclassified: { count: 0, reasons: new Map() }" in app_js
-        and "function noteUnclassified(event, reason)" in app_js
-        and "它们不进任何窗口" in app_js,
+        "unclassified: { count: 0, reasons: new Map() }" in page_js
+        and "function noteUnclassified(event, reason)" in page_js
+        and "它们不进任何窗口" in page_js,
         "",
     )
     check(
         "同一事件号进了两个窗口能被抓出来",
-        "function noteRenderedEvent(event, source)" in app_js
-        and "renderLedger: new Map()" in app_js
-        and 'if (routed.source !== "control") noteRenderedEvent(event, routed.source);' in app_js
-        and "function windowSourceViolations(store, ledger = app.renderLedger)" in app_js,
+        "function noteRenderedEvent(event, source)" in page_js
+        and "renderLedger: new Map()" in page_js
+        and 'if (routed.source !== "control") noteRenderedEvent(event, routed.source);' in page_js
+        and "function windowSourceViolations(store, ledger = app.renderLedger)" in page_js,
         "",
     )
     table_match = re.search(
         r"const EVENT_WINDOW_BY_KIND = Object\.freeze\(\{(.*?)\n\s*\}\);", event_route_js, re.S
     )
     mapped = set(re.findall(r'^\s*"?([a-z_.]+)"?:\s*"[a-z]+"', table_match.group(1), re.M)) if table_match else set()
-    body = app_js.split("function applyEvent(event, touched) {", 1)
+    body = page_js.split("function applyEvent(event, touched) {", 1)
     handled = set(re.findall(r'case "([a-z_.]+)":', body[1].split("\n}\n", 1)[0])) if len(body) > 1 else set()
     missing = sorted(handled - mapped)
     check(
@@ -1166,7 +1192,30 @@ def check_warm_log_surfaces_are_light() -> None:
 def check_raw_terminal_view() -> None:
     """原始串口的终端视图（O14B）：按字节重放回车/退格/光标，只换显示不改证据。"""
     print("\n[11] 原始串口终端视图：按字节重放光标、回车与退格")
-    app_js = (CONSOLE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    app_js_raw = (CONSOLE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    terminal_view_js = (CONSOLE_DIR / "static" / "js" / "features" / "terminal-view.js").read_text(
+        encoding="utf-8")
+    live_test_panel_js = (
+        CONSOLE_DIR / "static" / "js" / "features" / "live-test-panel.js").read_text(
+        encoding="utf-8")
+    raw_results_js = (
+        CONSOLE_DIR / "static" / "js" / "features" / "raw-results.js").read_text(
+        encoding="utf-8")
+    search_filter_js = (
+        CONSOLE_DIR / "static" / "js" / "features" / "search-filter.js").read_text(
+        encoding="utf-8")
+    stream_js = (CONSOLE_DIR / "static" / "js" / "features" / "live-stream.js").read_text(
+        encoding="utf-8")
+    store_dom_js = (
+        CONSOLE_DIR / "static" / "js" / "features" / "store-dom.js").read_text(encoding="utf-8")
+    pane_controls_js = (
+        CONSOLE_DIR / "static" / "js" / "features" / "pane-controls.js").read_text(encoding="utf-8")
+    # 终端视图已搬进功能域：这一组的静态判据在**九个文件**里找实现（谁拥有就查谁）
+    # 本机偏好域（键别名 / 读写封装 / 开箱那一份）也在这条链上。
+    prefs_js = (CONSOLE_DIR / "static" / "js" / "features" / "prefs.js").read_text(
+        encoding="utf-8")
+    app_js = (app_js_raw + terminal_view_js + live_test_panel_js + raw_results_js + search_filter_js
+              + stream_js + store_dom_js + pane_controls_js + prefs_js)
     terminal_js = (CONSOLE_DIR / "static" / "js" / "model" / "terminal.js").read_text(encoding="utf-8")
     index_html = (CONSOLE_DIR / "static" / "index.html").read_text(encoding="utf-8")
     observe_py = (CONSOLE_DIR / "observe.py").read_text(encoding="utf-8")
@@ -1271,9 +1320,11 @@ def check_raw_terminal_view() -> None:
     )
     check(
         "条件变更与当前命中都会重画终端，且计数归终端自己写",
-        'if (id === "raw" && terminalOn()) renderTerminalNow();' in app_js
-        and 'if (source.el.id === "lines-raw" && terminalOn()) renderTerminalNow();' in app_js
-        and 'const terminalOwns = Boolean(source.el && source.el.id === "lines-raw" && terminalOn());' in app_js,
+        # 三处分别住在三个域里：重画由 DOM 层触发、行视图那条在搜索域、计数归工作台控件域。
+        'if (id === "raw" && terminalOn()) renderTerminalNow();' in store_dom_js
+        and 'if (source.el.id === "lines-raw" && terminalOn()) renderTerminalNow();' in search_filter_js
+        and 'const terminalOwns = Boolean(source.el && source.el.id === "lines-raw" && terminalOn());'
+        in pane_controls_js,
         "",
     )
 
@@ -1308,6 +1359,147 @@ def check_raw_terminal_view() -> None:
         and "TOOL_KEY_MERGE_MS" not in app_js
         and "tx_source" not in observe_py
         and 'add("tool", feed(store, "tool", event.line, event.ts, { defer, event_seq: event.event_seq }));' in app_js,
+        "",
+    )
+
+
+    moved = [
+        "termState", "termReset", "terminalOn", "setTerminalView", "backfillTerminalRows",
+        "applyTerminalProjection", "termApplyBytes", "termFeedEvent", "termFeedLineLegacy",
+        "termRawView", "updateTerminalHits", "renderTerminalNow",
+    ]
+    left = [name for name in moved if re.search(r"^function %s\(" % name, app_js_raw, re.M)]
+    check("终端视图的实现只在功能域里（组合根不留第二份）", not left, "；".join(left))
+
+    moved_results = [
+        "rawResultSource", "renderRawResults", "termRowForLine", "highlightTerminalRow",
+        "jumpToRawResult", "wireResultLayer",
+    ]
+    left_results = [
+        name for name in moved_results if re.search(r"^function %s\(" % name, app_js_raw, re.M)
+    ]
+    check("结果层的实现只在功能域里（组合根不留第二份）", not left_results, "；".join(left_results))
+
+    moved_layout = [
+        "applyLayout", "applyRowLayout", "applyStagePaneDefault", "collapsePane", "equalizePanes",
+        "expandAllPanes", "expandPane", "paneCollapsed", "setFocus", "setSplit",
+        "syncGeometryVariables", "viewportIsLaidOut", "wireFloatingControls", "wirePaneRails",
+        "wireSplitBar",
+    ]
+    left_layout = [
+        name for name in moved_layout if re.search(r"^function %s\(" % name, app_js_raw, re.M)
+    ]
+    check("布局形态的实现只在功能域里（组合根不留第二份）", not left_layout, "；".join(left_layout))
+
+    moved_reading = [
+        "savePrefs", "applyPrefs", "bumpFont", "jumpToLatest", "togglePause", "clearReadingHeight",
+        "applyReadingHeight", "readingPane", "paneChromeHeight", "paneGapParts",
+        "syncPaneViewportBudget", "syncPaneFootHeight", "paneRowCount", "settlePaneTails",
+        "alignReadingPosition", "reapplyReadingPosition", "alignHint", "setAllFindsFolded",
+    ]
+    left_reading = [
+        name for name in moved_reading if re.search(r"^function %s\(" % name, app_js_raw, re.M)
+    ]
+    check("阅读偏好的实现只在功能域里（组合根不留第二份）", not left_reading, "；".join(left_reading))
+
+    moved_search = [
+        "moduleOptions", "refreshModuleOptions", "hasSelectionIn", "toggleExclude", "paneNotice",
+        "refreshView", "paintCurrentHit", "gotoHit", "copyText", "terminalVisibleText",
+        "copyView", "selectAllInPane", "clearCriteria", "altClickExpand", "focusPaneSearch",
+        "setFindFolded", "closeMenus", "setLastPane", "menuLabel", "menuButton", "buildMenu",
+    ]
+    left_search = [
+        name for name in moved_search if re.search(r"^function %s\(" % name, app_js_raw, re.M)
+    ]
+    check("搜索/过滤/复制的实现只在功能域里（组合根不留第二份）", not left_search,
+          "；".join(left_search))
+
+    moved_stage = [
+        "renderSteps", "resetTestSteps", "applyTestStep", "applyTestRefs", "restoreSessionStages",
+        "useLiveStageBatch", "syncLiveStageConclusion", "restoreLiveStagesFromState",
+        "stageListHost", "wireStagePane", "toggleStagePause", "stageJumpToLatest",
+        "stageVisibleItems", "applyStageFilter", "stageMarkHit", "stageGotoHit", "stageIndicators",
+        "renderStepCards", "scheduleStepTicker",
+    ]
+    left_stage = [
+        name for name in moved_stage if re.search(r"^function %s\(" % name, app_js_raw, re.M)
+    ]
+    check("阶段卡与阶段窗的实现只在功能域里（组合根不留第二份）", not left_stage,
+          "；".join(left_stage))
+
+    moved_range = [
+        "cancelWindow", "windowRangesAfter", "shiftTimes", "planHeadPartial", "loadWindowRange",
+        "loadWindowTail", "loadOlderWindow", "applyHistoricalSources",
+    ]
+    left_range = [
+        name for name in moved_range if re.search(r"^function %s\(" % name, app_js_raw, re.M)
+    ]
+    check("区间窗口运行时的实现只在功能域里（组合根不留第二份）", not left_range,
+          "；".join(left_range))
+
+    moved_full_search = [
+        "searchEvidenceMap", "searchEntity", "cancelSearchPoll", "renderFullSearchStatus",
+        "startFullSearch", "wireFullSearch", "preferredSearchEvidence", "renderFullSearchChoices",
+        "renderFullSearchResults", "markChosenHit", "pollFullSearch", "cancelFullSearch",
+        "focusPaneOnQuery", "gotoSearchHit",
+    ]
+    left_full_search = [
+        name for name in moved_full_search if re.search(r"^function %s\(" % name, app_js_raw, re.M)
+    ]
+    check("全文件搜索运行时的实现只在功能域里（组合根不留第二份）", not left_full_search,
+          "；".join(left_full_search))
+
+    moved_stream = [
+        "handleEvent", "scheduleFlush", "flushRealtime", "nowMs", "updateShedIndicator",
+        "applyEvent", "updateStepFromEvent", "rebaseEventCursor", "connectStream",
+    ]
+    left_stream = [
+        name for name in moved_stream if re.search(r"^function %s\(" % name, app_js_raw, re.M)
+    ]
+    check("实时流（SSE）的实现只在功能域里（组合根不留第二份）", not left_stream,
+          "；".join(left_stream))
+
+    moved_locate = [
+        "locateStage", "locatePaneLines", "locateContextLines", "markEventSeqRow",
+        "markLineRange", "centerLineInPane", "scrollLineIntoView",
+    ]
+    left_locate = [
+        name for name in moved_locate if re.search(r"^function %s\(" % name, app_js_raw, re.M)
+    ]
+    check("定位与滚动的实现只在功能域里（组合根不留第二份）", not left_locate,
+          "；".join(left_locate))
+    # 证据引用 → 窗口 id 的对照表随实现一起搬走：组合根不再持有第二份。
+    check(
+        "定位与滚动：来源→窗口的对照表随实现搬进功能域",
+        "PANE_FOR_EVIDENCE_REF = {" not in app_js_raw
+        and 'PANE_FOR_EVIDENCE_REF = { tool: "tool"' in (
+            CONSOLE_DIR / "static" / "js" / "features" / "locate-scroll.js"
+        ).read_text(encoding="utf-8"),
+        "",
+    )
+
+    moved_views = [
+        "createLogView", "createLogViews", "viewFor", "stageBag", "attachedViewOf",
+        "attachedView", "storeFor", "receivingView", "receivingStore",
+    ]
+    left_views = [
+        name for name in moved_views if re.search(r"^function %s\(" % name, app_js_raw, re.M)
+    ]
+    check("三个模式各一份四窗内容的实现只在功能域里（组合根不留第二份）", not left_views,
+          "；".join(left_views))
+    # 四窗的 store 本身仍留在组合根（接线启动时就捕获它），且全页只有这一份字面量。
+    check(
+        "四窗的 store 只有一份，且仍在组合根",
+        app_js_raw.count("const attachedLog = { sources: viewFor(app.mode).sources };") == 1,
+        "",
+    )
+    # 串口半行续写与别的行事件同住一个域：组合根不再留第二份。
+    check(
+        "行号基准：串口半行续写只在功能域里",
+        not re.search(r"^function continueLine\(", app_js_raw, re.M)
+        and "function continueLine(" in (
+            CONSOLE_DIR / "static" / "js" / "features" / "line-base.js"
+        ).read_text(encoding="utf-8"),
         "",
     )
 
@@ -1347,15 +1539,21 @@ def check_frontend_models_live_outside_the_page() -> None:
         "",
     )
     log_source_js = (model_dir / "log-source.js").read_text(encoding="utf-8")
+    # 画行正文的两处都在功能域里：命中清单在结果层域，行正文套 DOM 在工作台 DOM 层域。
+    raw_results_js = (
+        static_dir / "js" / "features" / "raw-results.js").read_text(encoding="utf-8")
+    store_dom_js = (static_dir / "js" / "features" / "store-dom.js").read_text(encoding="utf-8")
+    page_js = app_js + raw_results_js + store_dom_js
+    full_search_js = (static_dir / "js" / "features" / "full-search.js").read_text(encoding="utf-8")
     check(
         "行正文按终端语义画（退格真的删字，不把控制字节摆出来）",
         "function visibleLineText(text)" in log_source_js
         and "visibleLineText," in log_source_js
-        and "function appendLineBody(node, text, ranges)" in app_js
-        and "appendLineBody(node, item.text, item.ranges)" in app_js
-        and "appendLineBody(node, item.text, null)" in app_js
-        and "appendLineBody(body, row.text, row.ranges)" in app_js
-        and "node.textContent = visibleControls(item.text)" not in app_js,
+        and "function appendLineBody(node, text, ranges)" in store_dom_js
+        and "appendLineBody(node, item.text, item.ranges)" in store_dom_js
+        and "appendLineBody(node, item.text, null)" in store_dom_js
+        and "appendLineBody(body, row.text, row.ranges)" in page_js
+        and "node.textContent = visibleControls(item.text)" not in page_js,
         "",
     )
     check(
@@ -1378,9 +1576,11 @@ def check_frontend_models_live_outside_the_page() -> None:
     check("app.js 里没有第二份实现", not second, "；".join(second))
     check(
         "搜索结果、证据候选与范围都从模型里取（不是页面自己算）",
-        "searchPaneIn(evidence, searchEvidenceMap())" in app_js
-        and "searchEvidenceChoicesIn(rows, Object.values(searchEvidenceMap()))" in app_js
-        and "largestSearchEvidenceIn(rows, Object.values(searchEvidenceMap()))" in app_js,
+        # 三个薄包装搬进全文件搜索域（`full-search.js`）⇒ 在那里查，组合根不许留第二份。
+        "searchPaneIn(evidence, searchEvidenceMap())" in full_search_js
+        and "searchEvidenceChoicesIn(rows, Object.values(searchEvidenceMap()))" in full_search_js
+        and "largestSearchEvidenceIn(rows, Object.values(searchEvidenceMap()))" in full_search_js
+        and "searchPaneIn(" not in app_js,
         "",
     )
     check(
@@ -1399,11 +1599,13 @@ def check_frontend_models_live_outside_the_page() -> None:
                       + (model_dir / "raw-results.js").read_text(encoding="utf-8")),
         "",
     )
+    terminal_view_js = (static_dir / "js" / "features" / "terminal-view.js").read_text(encoding="utf-8")
     check(
         "终端状态机只有一份：页面只把字节转发进模型",
-        "function termApplyBytes(bytes) {\n  termApplyBytesInto(termState(), bytes);\n  return termState();\n}" in app_js
-        and "termApplyBytesInto(state, termHexBytes(event.bytes_hex))" in app_js
-        and "termApplyBytesInto(state, new TextEncoder()" in app_js,
+        "function termApplyBytes(bytes) {\n  termApplyBytesInto(termState(), bytes);\n  return termState();\n}"
+        in terminal_view_js
+        and "termApplyBytesInto(state, termHexBytes(event.bytes_hex))" in terminal_view_js
+        and "termApplyBytesInto(state, new TextEncoder()" in terminal_view_js,
         "",
     )
     body = "const value = 1;\n".encode("utf-8") * 200
@@ -1446,6 +1648,7 @@ def check_transport_is_the_only_way_out() -> None:
     static_dir = CONSOLE_DIR / "static"
     app_js = (static_dir / "app.js").read_text(encoding="utf-8")
     client_js = (static_dir / "js" / "transport" / "client.js").read_text(encoding="utf-8")
+    range_window_js = (static_dir / "js" / "features" / "range-window.js").read_text(encoding="utf-8")
     index_html = (static_dir / "index.html").read_text(encoding="utf-8")
     check("页面里没有直接的 fetch(", "fetch(" not in app_js, "")
     check("页面里没有直接的 EventSource", "new EventSource" not in app_js, "")
@@ -1475,9 +1678,10 @@ def check_transport_is_the_only_way_out() -> None:
     )
     check(
         "区间装载仍读得到 Content-Range 与行号基准",
+        # 区间装载已搬进功能域（`range-window.js`）⇒ 这两个响应头在拥有它的文件里读。
         "header: (name) => response.headers.get(name)" in client_js
-        and 'response.header("Content-Range")' in app_js
-        and 'response.header("X-Line-Base")' in app_js,
+        and 'response.header("Content-Range")' in range_window_js
+        and 'response.header("X-Line-Base")' in range_window_js,
         "",
     )
 
@@ -1487,17 +1691,20 @@ def check_preferences_keep_the_old_key_working() -> None:
     print("\n[14] 偏好键兼容：`ba.*` 是新的，`pw.*` 仍读写")
     static_dir = CONSOLE_DIR / "static"
     app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    # 偏好的键别名与读写封装已搬进本机偏好域（`prefs.js`）⇒ 这一组查它，同时盯住组合根不长第二份。
+    prefs_js = (static_dir / "js" / "features" / "prefs.js").read_text(encoding="utf-8")
     index_html = (static_dir / "index.html").read_text(encoding="utf-8")
     doctor_html = (static_dir / "doctor.html").read_text(encoding="utf-8")
     doctor_js = (static_dir / "doctor.js").read_text(encoding="utf-8")
     check(
         "页面有键别名与读写封装",
-        "function prefAliasKey(key)" in app_js
-        and 'replace(/^pw\\./, "ba.")' in app_js
-        and "function readPref(key)" in app_js and "function writePref(key, value)" in app_js,
+        "function prefAliasKey(key)" in prefs_js
+        and 'replace(/^pw\\./, "ba.")' in prefs_js
+        and "function readPref(key)" in prefs_js and "function writePref(key, value)" in prefs_js
+        and "function readPref(" not in app_js and "function writePref(" not in app_js,
         "",
     )
-    direct = [line.strip() for line in app_js.splitlines()
+    direct = [line.strip() for line in prefs_js.splitlines()
               if "localStorage.getItem(" in line or "localStorage.setItem(" in line]
     check(
         "页面其余地方只经封装读写（不许绕过双写）",
@@ -1525,6 +1732,10 @@ def check_run_preview_summarizes_before_start() -> None:
     print("\n[15] 本次将执行：页面内摘要（与选择同源）")
     static_dir = CONSOLE_DIR / "static"
     app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    # “本次将执行”那一行由服务端状态域在每轮回读后重算 ⇒ 它的调用点查那个文件；
+    # 摘要本身与覆盖确认住在受控动作域（`run-actions.js`）。
+    for _extra in ("server-state.js", "run-actions.js"):
+        app_js += (static_dir / "js" / "features" / _extra).read_text(encoding="utf-8")
     index_html = (static_dir / "index.html").read_text(encoding="utf-8")
     style_css = (static_dir / "style.css").read_text(encoding="utf-8")
     runs_js = (static_dir / "js" / "model" / "runs.js").read_text(encoding="utf-8")
@@ -1560,6 +1771,8 @@ def check_dangerous_actions_confirm_in_page() -> None:
     print("\n[16] 危险动作：页面内确认层（不再用原生 confirm）")
     static_dir = CONSOLE_DIR / "static"
     app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    # 确认层与“只说四类事实”的那几句都搬进受控动作域（`run-actions.js`）。
+    app_js += (static_dir / "js" / "features" / "run-actions.js").read_text(encoding="utf-8")
     index_html = (static_dir / "index.html").read_text(encoding="utf-8")
     style_css = (static_dir / "style.css").read_text(encoding="utf-8")
     check(
@@ -1595,7 +1808,9 @@ def check_dangerous_actions_confirm_in_page() -> None:
 def check_empty_enter_still_sends_a_newline() -> None:
     """命令框按回车且内容为空时：发一个换行（不是静默什么都不做）。"""
     print("\n[17] 命令框：空回车也要真的发出去")
-    app_js = (CONSOLE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    # 命令框已搬进功能域：这一组查的是**实现**，所以直接读拥有它的那个文件。
+    app_js = (CONSOLE_DIR / "static" / "js" / "features" / "command-input.js").read_text(
+        encoding="utf-8")
     body = app_js.split("async function consoleSend() {", 1)[1].split("function wireConsoleInput()", 1)[0]
     check(
         "空内容走按键路径（不是 return）",
@@ -1620,7 +1835,13 @@ def check_backspace_is_selectable() -> None:
     """退格键发哪个字节可选：有的 shell 只认 0x08，有的只认 0x7F。"""
     print("\n[18] 命令框：退格键可选 DEL 或 BS")
     index_html = (CONSOLE_DIR / "static" / "index.html").read_text(encoding="utf-8")
+    prefs_js = (CONSOLE_DIR / "static" / "js" / "features" / "prefs.js").read_text(
+        encoding="utf-8")
     app_js = (CONSOLE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    # 发送路径已搬进命令输入域，偏好的读取搬进本机偏好域（`prefs.js`）⇒ 三处一起查。
+    page_js = (app_js + prefs_js
+               + (CONSOLE_DIR / "static" / "js" / "features" / "command-input.js").read_text(
+                   encoding="utf-8"))
     observe_py = (CONSOLE_DIR / "observe.py").read_text(encoding="utf-8")
     center_py = (CONSOLE_DIR / "observe_center.py").read_text(encoding="utf-8")
     server_py = (CONSOLE_DIR / "server.py").read_text(encoding="utf-8")
@@ -1631,8 +1852,8 @@ def check_backspace_is_selectable() -> None:
         and 'value="bs"' in index_html,
         "",
     )
-    keys_posts = app_js.count('postJson("/api/observe/keys"')
-    with_bs = app_js.count("backspace: currentBackspace()")
+    keys_posts = page_js.count('postJson("/api/observe/keys"')
+    with_bs = page_js.count("backspace: currentBackspace()")
     check(
         "两条发键路径都带上退格键选择",
         keys_posts >= 2 and with_bs >= 2,
@@ -1640,8 +1861,8 @@ def check_backspace_is_selectable() -> None:
     )
     check(
         "选择记进偏好（刷新后还在）",
-        'saved.backspace === "bs" ? "bs" : "del"' in app_js
-        and "app.prefs.backspace = currentBackspace()" in app_js,
+        'saved.backspace === "bs" ? "bs" : "del"' in page_js
+        and "app.prefs.backspace = currentBackspace()" in page_js,
         "",
     )
     check(
@@ -1703,13 +1924,16 @@ def check_report_download_link() -> None:
     print("\n[19] 断言区：report.json 直达下载")
     index_html = (CONSOLE_DIR / "static" / "index.html").read_text(encoding="utf-8")
     app_js = (CONSOLE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    # 断言渲染已搬进运行面板域（`run-panels.js`）⇒ 这一组查那个文件。
+    panels_js = (CONSOLE_DIR / "static" / "js" / "features" / "run-panels.js").read_text(
+        encoding="utf-8")
     check(
         "断言区有证据链接容器，且排在结论之前",
         'id="assertLinks"' in index_html
         and index_html.index('id="assertLinks"') < index_html.index('id="paneAssert"'),
         "",
     )
-    body = app_js.split("function renderAssertions(assertions) {", 1)[1].split("\n}", 1)[0]
+    body = panels_js.split("function renderAssertions(assertions) {", 1)[1].split("\n}", 1)[0]
     check(
         "链接由结论渲染这一条路生成（不是写死的静态 <a>）",
         "/api/runs/${encodeURIComponent(app.viewing)}/evidence/report.json?download=1" in body
@@ -1812,6 +2036,274 @@ def check_selection_boundary_is_static() -> None:
     )
 
 
+#: `app.js` 里允许与模型导出同名的函数：**薄转口**（转调模型，不做第二份计算）。
+#: 迁移期允许新增，但必须登记在这里并写明理由 —— 未登记的同类函数会让判据变红。
+THIN_WRAPPERS = {
+    # 目前为空：原先唯一的转口（终端字节重放）已随终端视图域搬出组合根。
+    # 新增转口时写在这里，并写明“它只是转调模型”。
+}
+
+#: `index.html` 里允许**重复出现**的 DOM id。当前这一项是**既有缺陷**（两个下拉框同 id），
+#: 判据只锁住“不许变多”。修掉重复后必须把这一项删掉（判据要求登记与实测一致）。
+KNOWN_DUPLICATE_IDS = {"observeLineEnding": 2}
+
+
+def strip_js_comments(source: str) -> str:
+    """去掉 `//` 与 `/* */` 注释。
+
+    判据只看**代码**：注释里写着“本模块不碰 localStorage”不该被算成碰了。
+    """
+    without_block = re.sub(r"/\*.*?\*/", "", source, flags=re.S)
+    return re.sub(r"(?m)(^|[^:\\])//[^\n]*", r"\1", without_block)
+
+
+def _object_bodies(source: str, key: str) -> list[str]:
+    """取 `key: { … }` 花括号内部的那段文本（按花括号配对，能跨行）。"""
+    bodies = []
+    for match in re.finditer(r"\b%s: \{" % re.escape(key), source):
+        depth = 0
+        at = match.end() - 1
+        start = at + 1
+        while at < len(source):
+            char = source[at]
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    bodies.append(source[start:at])
+                    break
+            at += 1
+    return bodies
+
+
+def check_structure_gates() -> None:
+    """组合根收缩的前置判据：依赖方向、无第二份实现、单一 owner、兼容面不漂。
+
+    这一组**不证明功能正确**，它保证的是“改完之后结构还成立”：模型不回调页面、页面不留第二份
+    实现、SSE 只有一个建连口、存储只走两个函数、DOM id 不会偷偷变多、装载顺序与目录一致。
+    每条都按“声明 == 实测”写：往 app.js 里塞一份重复实现、第二个 `createStream(`、一处新的
+    `localStorage`，或再写一个重复 id，都会当场变红。
+    """
+    print("\n[21] 结构契约：依赖方向、无第二份实现、单一 owner、兼容面锁定")
+    static_dir = CONSOLE_DIR / "static"
+    app_source = (static_dir / "app.js").read_text(encoding="utf-8")
+    app_code = strip_js_comments(app_source)
+    # **整页的代码**（组合根 + 功能域，去掉注释）：有些“只许一处”的东西（存储读写、
+    # SSE 建连口）已经跟着实现搬进功能域了，按整页统计才算是真的“只有一处”。
+    feature_code = "".join(
+        strip_js_comments(path.read_text(encoding="utf-8"))
+        for path in sorted((CONSOLE_DIR / "static" / "js" / "features").glob("*.js")))
+    page_code = app_code + feature_code
+    index_html = (static_dir / "index.html").read_text(encoding="utf-8")
+    model_dir = static_dir / "js" / "model"
+    model_paths = sorted(model_dir.glob("*.js"))
+
+    forbidden = re.compile(r"\b(document|fetch|EventSource|localStorage|sessionStorage|setTimeout|setInterval)\b")
+    offenders = []
+    for path in model_paths:
+        code = strip_js_comments(path.read_text(encoding="utf-8"))
+        hits = sorted({match.group(1) for match in forbidden.finditer(code)})
+        if hits:
+            offenders.append("%s：%s" % (path.name, "、".join(hits)))
+    check("模型不碰 DOM / 网络 / 存储 / 定时器（注释不算）", not offenders, "；".join(offenders))
+
+    exports = {}
+    for path in model_paths:
+        block = re.search(
+            r"global\.(PWModel\w+) = Object\.freeze\(\{(.*?)\n  \}\);",
+            path.read_text(encoding="utf-8"),
+            re.S,
+        )
+        if block:
+            exports[block.group(1)] = sorted(set(re.findall(r"[A-Za-z0-9_]+", block.group(2))))
+    check(
+        "每个模型都以 PWModel 命名空间导出",
+        len(exports) == len(model_paths),
+        "导出 %d 个 / 文件 %d 个" % (len(exports), len(model_paths)),
+    )
+    names = sorted({name for exported in exports.values() for name in exported})
+    second = [
+        name for name in names
+        if name not in THIN_WRAPPERS and re.search(r"^function %s\(" % re.escape(name), app_code, re.M)
+    ]
+    check("模型导出的名字在页面里没有第二份实现（薄转口须登记）", not second, "；".join(second))
+    stale = [name for name in THIN_WRAPPERS if not re.search(r"^function %s\(" % re.escape(name), app_code, re.M)]
+    check("薄转口登记表没有失效项", not stale, "；".join(stale))
+
+    check(
+        "SSE 只有一处建连（createStream 恰好一次）",
+        len(re.findall(r"\bcreateStream\(", page_code)) == 1,
+        "createStream %d 处" % len(re.findall(r"\bcreateStream\(", page_code)),
+    )
+    check("connectStream 只有一处定义",
+          len(re.findall(r"(?m)^function connectStream\(", page_code)) == 1, "")
+
+    # 转口现在分散在组合根与功能域里（`app.log` 那个随契约层搬走了）⇒ 按整页统计。
+    properties = re.findall(r'Object\.defineProperty\(app, "([A-Za-z]+)"', page_code)
+    check(
+        "三屏隔离的转口恰好五个、键集合不变",
+        sorted(properties) == ["artifactsMeta", "log", "review", "viewing", "windowContract"],
+        str(properties),
+    )
+
+    # 存储读写只经 `readPref` / `writePref`：计数按**整页的代码**算 ——
+    # `savePrefs()` 已搬进阅读偏好域，它里面那处 `globalThis.localStorage` 变成模块里的了。
+    storage_code = page_code
+    check(
+        "存储读写只经 readPref / writePref（localStorage 六处、sessionStorage 两处）",
+        storage_code.count("localStorage") == 6 and storage_code.count("sessionStorage") == 2,
+        "localStorage %d、sessionStorage %d" % (
+            storage_code.count("localStorage"), storage_code.count("sessionStorage")),
+    )
+
+    counts = {}
+    for identifier in re.findall(r'\bid="([^"]+)"', index_html):
+        counts[identifier] = counts.get(identifier, 0) + 1
+    duplicates = {name: count for name, count in counts.items() if count > 1}
+    check("重复 DOM id 只有已登记的那一项（修好后要删登记）", duplicates == KNOWN_DUPLICATE_IDS, str(duplicates))
+
+    scripts = re.findall(r"<script[^>]*src=\"([^\"]+)\"", index_html)
+    page_models = [src.rsplit("/", 1)[-1] for src in scripts if src.startswith("/static/js/model/")]
+    on_disk = sorted(path.name for path in model_paths)
+    check(
+        "页面装载的模型集合与 static/js/model 目录一致",
+        sorted(page_models) == on_disk,
+        "页面 %s；目录 %s" % (sorted(page_models), on_disk),
+    )
+    app_at = index_html.index("/static/app.js")
+    check(
+        "每个模型都在 app.js 之前装载",
+        all(index_html.index("/static/js/model/" + name) < app_at for name in page_models),
+        "",
+    )
+
+    feature_dir = static_dir / "js" / "features"
+    feature_paths = sorted(feature_dir.glob("*.js")) if feature_dir.is_dir() else []
+    page_features = [src.rsplit("/", 1)[-1] for src in scripts if src.startswith("/static/js/features/")]
+    check(
+        "页面装载的功能域集合与 static/js/features 目录一致",
+        sorted(page_features) == sorted(path.name for path in feature_paths),
+        "页面 %s；目录 %s" % (sorted(page_features), sorted(path.name for path in feature_paths)),
+    )
+    check(
+        "每个功能域都在 app.js 之前装载",
+        all(index_html.index("/static/js/features/" + name) < app_at for name in page_features),
+        "",
+    )
+    devices_module = feature_dir / "devices.js"
+    devices_code = strip_js_comments(devices_module.read_text(encoding="utf-8")) if devices_module.exists() else ""
+
+    # 每个功能域自己拥有的状态字段：组合根里不许再赋值，域内必须真的在写（两头都查，
+    # 否则“搬走了”和“根本没人写”看起来一样）。
+    owned_by_feature = {
+        "devices.js": ["sniff", "sniffBusy", "selectedCard", "sniffedHere", "sniffDoneTimer"],
+        "runs.js": ["webCatalog"],
+        "metrics.js": [
+            "metricPanes", "metricWindows", "metricScales", "metrics", "metricsViews", "metricsSession",
+        ],
+        "terminal-view.js": ["cmdTerminalDevice"],
+        "command-input.js": [
+            "cmdHistory", "cmdCursor", "cmdEndingDevice", "cmdBackspaceDevice", "capture", "terminal",
+        ],
+        "observe-screen.js": [
+            "observeCombo", "decodeRailFor", "observe", "observeSeen", "sayLevel",
+        ],
+        "live-test-panel.js": [
+            "identDetailFor", "identDetailOpen", "identDetailSay", "liveTestPicked",
+        ],
+        "offline-diagnosis.js": [
+            "sessions", "sessionsState", "sessionsError", "review", "importTask", "importRequest",
+            "importsDir", "sessionsDir", "sessionDir", "artifactsMeta", "viewing",
+        ],
+        "layout-forms.js": ["draggingSplit"],
+        "reading-prefs.js": ["readingEngaged", "alignHintTimer", "foldStep"],
+        "search-filter.js": ["lastPane"],
+        "stage-pane.js": ["testStepTimer"],
+        "source-isolation.js": ["replayHold"],
+        "full-search.js": ["fullSearch", "fullSearchMisses", "fullSearchTimer"],
+        "live-stream.js": [
+            "lastSeq", "replayTruncated", "source", "queue", "shed", "flushTimer",
+        ],
+    }
+    for name, fields in owned_by_feature.items():
+        path = feature_dir / name
+        code = strip_js_comments(path.read_text(encoding="utf-8")) if path.exists() else ""
+        leaked = [
+            field for field in fields
+            if re.search(r"(?m)^\s*app\.%s(?:\[[^\]]*\]|\.[A-Za-z_]\w*)? = " % field, app_code)
+        ]
+        missing = [
+            field for field in fields
+            if not re.search(r"\bapp\.%s(?:\[[^\]]*\]|\.[A-Za-z_]\w*)? = " % field, code)
+        ]
+        check(
+            "%s 的状态只由 features/%s 写（组合根无赋值、域内确有赋值）" % (name, name),
+            not leaked and not missing,
+            "组合根泄漏 %s；域内缺失 %s" % (leaked, missing),
+        )
+    check(
+        "设备域的请求口只有一处（POST /api/sniff）",
+        devices_code.count('"/api/sniff"') == 1 and app_code.count('"/api/sniff"') == 0,
+        "模块 %d、组合根 %d" % (devices_code.count('"/api/sniff"'), app_code.count('"/api/sniff"')),
+    )
+    cross = {}
+    for path in feature_paths:
+        code = strip_js_comments(path.read_text(encoding="utf-8"))
+        # 自己那个命名空间从**导出那一行**取（不从文件名猜：`command-dock.js` 的名字对不上驼峰）。
+        own = set(re.findall(r"global\.(PWFeature\w+) = Object\.freeze", code))
+        others = sorted(set(re.findall(r"PWFeature\w+", code)) - own)
+        if others:
+            cross[path.name] = others
+    check("功能域之间不互相引用（依赖只经 app 的接线）", not cross, str(cross))
+
+    # 接线里 `hooks: {…}` 的**简写项**必须指向组合根里的 `function` 声明：
+    # 指向一个 `const`（比如后装配的另一个域的别名）会在模块求值时撞 TDZ，
+    # 页面直接 ReferenceError、三个入口全切不动 —— 静态判据以前抓不到，只有 E2E 会红。
+    shorthand = []
+    for body in _object_bodies(app_code, "hooks"):
+        for part in body.split(","):
+            name = part.strip()
+            if re.fullmatch(r"[A-Za-z_]\w*", name) and not re.search(
+                r"^(?:async )?function %s\(" % name, app_code, re.M
+            ):
+                shorthand.append(name)
+    check("功能域 hooks 只引用函数声明（跨域依赖必须延迟取）", not shorthand, "；".join(sorted(set(shorthand))))
+
+    # 延迟取的箭头必须点在**那个域真正导出的名字**上：导出表是 `Object.freeze({…})` 里那一串，
+    # 组合根常把它解构成别的名字（`render: renderMetrics`、`selectedFacts: selectedRunFacts`）。
+    # 照抄组合根的别名写成 `域.renderMetrics(...)` 只在真浏览器里炸（boot 中途断掉），
+    # 静态判据以前抓不到 —— 这条把它钉住。
+    missing_exports = []
+    feature_sources = {path.stem: strip_js_comments(path.read_text(encoding="utf-8"))
+                       for path in feature_paths}
+    # 变量名 → 模块文件名（`liveTestPanel` → `live-test-panel`）
+    owner_of = {}
+    for match in re.finditer(r"const (\w+) = create\w+Feature\(", app_code):
+        var = match.group(1)
+        slug = re.sub(r"(?<!^)(?=[A-Z])", "-", var).lower()
+        if slug in feature_sources:
+            owner_of[var] = slug
+    for match in re.finditer(
+        r"([A-Za-z_$][\w$]*)\s*:\s*\(\.\.\.args\)\s*=>\s*([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)\(\.\.\.args\)",
+        app_code,
+    ):
+        key, var, method = match.group(1), match.group(2), match.group(3)
+        slug = owner_of.get(var)
+        if not slug:
+            continue
+        frozen = re.search(r"return Object\.freeze\(\{(.*?)\}\)", feature_sources[slug], re.S)
+        # 只看**导出的键**：模块里常写成 `selectedFacts: selectedRunFacts`（键才是导出名）。
+        exported = set()
+        for entry in (frozen.group(1) if frozen else "").split(","):
+            entry = entry.strip()
+            if entry:
+                exported.add(entry.split(":")[0].strip())
+        if method not in exported:
+            missing_exports.append(f"{key} → {var}.{method}（{slug}.js 没有导出它）")
+    check("跨域依赖点的都是那个域导出的名字", not missing_exports, "；".join(missing_exports))
+
+
 def main() -> int:
     print("Web 验收（无硬件、无 pyserial）")
     check_demo_pages()
@@ -1834,13 +2326,14 @@ def main() -> int:
     check_backspace_is_selectable()
     check_report_download_link()
     check_selection_boundary_is_static()
+    check_structure_gates()
     print()
     if FAILURES:
         print(f"RESULT: {len(FAILURES)} 条失败 —— " + "；".join(FAILURES))
         return 1
     print(
         "RESULT: 全部通过（页面 / 三模式 / 历史回放 / 枚举与配置合并 / 嗅探 / 嗅探进度与并发闸门 / 前端纯模型 / 传输层唯一出口 / 偏好键兼容 / 运行前摘要 / 危险动作确认 / 空回车 / "
-        "连接生命周期 / 收发 / 串口参数 / 公共传输实现与失败面）"
+        "连接生命周期 / 收发 / 串口参数 / 公共传输实现与失败面 / 结构契约（依赖方向、单一 owner、兼容面锁定））"
     )
     return 0
 
