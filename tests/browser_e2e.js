@@ -47,7 +47,7 @@ try {
 const failures = [];
 
 function check(name, ok, detail) {
-  const suffix = !ok && detail ? '：' + String(detail).slice(0, 200) : '';
+  const suffix = !ok && detail ? '：' + String(detail).slice(0, 900) : '';
   console.log((ok ? 'PASS ' : 'FAIL ') + name + suffix);
   if (!ok) failures.push(name);
 }
@@ -1959,6 +1959,50 @@ async function runDesktop(browser) {
     JSON.stringify(cloneFold),
   );
 
+  /* 半行与 CR/LF（需求 §4）：设备分两次吐出同一行（先 `QZ`、后 `\r\n`）⇒ 补齐后只成**一行**，
+     既不丢字也不多出空行；随后的设备行紧接在它后面（顺序不乱）。都发生在**这一路自己的窗口**里。
+     ⚠️ 行视图是**行缓冲**的：半行在补齐之前不单独占一行（基线行为，这里不另立新规）。 */
+  const cloneHalf = await page.evaluate(async () => {
+    const stages = Array.from(document.querySelectorAll('.device-stage'));
+    const other = stages.find((stage) => stage.dataset.focused !== '1');
+    const clone = other ? other.querySelector('.log-grid[data-stage="preview"]') : null;
+    if (!clone) return { ok: false, reason: '没有克隆出来的工作区' };
+    const routeId = String(other.dataset.instanceId || '');
+    const lines = clone.querySelector('[id^="lines-raw"]');
+    if (!lines) return { ok: false, reason: '克隆里没有行容器' };
+    const send = async (hex) => {
+      await fetch('/api/observe/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'text', text: '@@RAW ' + hex, line_ending: 'crlf', instance_id: routeId,
+        }),
+      });
+      await new Promise((resolve) => setTimeout(resolve, 520));
+    };
+    const texts = () => Array.from(lines.querySelectorAll('.log-line'))
+      .map((row) => String(row.textContent || ''));
+    await send('515a');                 // QZ —— 半行，不换行
+    await send('0d0a');                  // 补 \r\n（这一行到此收尾）
+    await send('594b0d0a');              // YK\r\n
+    const later = texts();
+    const qzIndex = later.findIndex((text) => text.includes('QZ'));
+    const ykIndex = later.findIndex((text) => text.includes('YK'));
+    const qzLines = later.filter((text) => text.includes('QZ'));
+    const blankAfter = later.slice(Math.max(0, qzIndex)).filter((text) => text.trim() === '').length;
+    return {
+      ok: qzIndex >= 0 && qzLines.length === 1 && qzLines[0].trim() === 'QZ'
+        && ykIndex === qzIndex + 1 && blankAfter === 0,
+      qzIndex, ykIndex, qzLines, blankAfter,
+      tail: later.slice(-4).map((text) => text.slice(0, 40)),
+    };
+  });
+  check(
+    '[M3b] 半行与 CR/LF：分两次到达的一行只成一行（不丢字、不多出空行），后一行紧接其后',
+    cloneHalf.ok === true,
+    JSON.stringify(cloneHalf),
+  );
+
   /* ---- 新 §7.4 验收矩阵：**逐台设备容器内**直接测搜索 / 选项 / 终端 / 发送。
      不能只对“唯一主工作区”测一次；未连接设备的空页面截图也不算证明。 */
   const parity = await page.evaluate(async () => {
@@ -1985,11 +2029,27 @@ async function runDesktop(browser) {
         continue;
       }
       const shown = (node) => Boolean(node) && getComputedStyle(node).display !== 'none';
-      /* ① 搜索：命中计数 >0，且行里出现 mark.hit */
-      search.value = 'e';
-      search.dispatchEvent(new Event('input', { bubbles: true }));
+      /* ① 先等这一路**真的画上了行**，再谈命中：容器刚克隆出来、SSE 快照还没到时行数是 0，
+         此时去搜必然「0/0」。等不到就说清楚是等超时，而不是悄悄判成“搜不到”。 */
+      let painted = 0;
+      for (let attempt = 0; attempt < 30; attempt += 1) {
+        painted = lines.querySelectorAll('.log-line').length;
+        if (painted > 0) break;
+        await sleep(200);
+      }
+      if (painted === 0) { rows.push({ id, ok: false, why: '这一路窗口里一行都没画出来' }); continue; }
+      /* ② 搜索：命中计数 >0，且行里出现 mark.hit
+         ⚠️ 两条都要照顾：①先 `focus()` 再赋值（与真实输入一致）；②搜索是 120 ms 防抖，
+         而页面每 2 s 的指示器刷新会把**没有焦点**的框回写成模型旧值 —— 合成事件偶尔正好
+         压上那一拍，条件就被抹掉（实测间歇性判红）。所以每 ~1.6 s 重打一次，直到生效。
+         用户真打字时不会遇到：有焦点时产品有保护。 */
       let total = 0;
-      for (let attempt = 0; attempt < 24; attempt += 1) {
+      for (let attempt = 0; attempt < 30; attempt += 1) {
+        if (attempt % 8 === 0) {
+          search.focus();
+          search.value = 'e';
+          search.dispatchEvent(new Event('input', { bubbles: true }));
+        }
         const match = /^(\d+)\/(\d+)$/.exec(String(hits.textContent || '').trim());
         if (match && Number(match[2]) > 0) { total = Number(match[2]); break; }
         await sleep(200);
@@ -2082,9 +2142,16 @@ async function runDesktop(browser) {
     }
     await sleep(400);
     const before = snapshot();
-    const tabs = Array.from(document.querySelectorAll('#observeInstances .observe-instance'));
+    /* 清单每 2 s 重画一次：先等它把**两路都画出来**再找“另一条”，
+       不要拿“此刻恰好只有一条”当成“没有另一条可切”。 */
+    let tabs = [];
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      tabs = Array.from(document.querySelectorAll('#observeInstances .observe-instance'));
+      if (tabs.length >= 2) break;
+      await sleep(200);
+    }
     const other = tabs.find((tab) => tab.dataset.focused !== '1');
-    if (!other) return { ok: false, reason: '没有另一条可切的' };
+    if (!other) return { ok: false, reason: '没有另一条可切的', tabs: tabs.length };
     const originalFocused = tabs.find((tab) => tab.dataset.focused === '1');
     other.click();
     await sleep(1200);

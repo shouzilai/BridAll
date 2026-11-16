@@ -70,6 +70,12 @@ class EchoPort(FakePort):
     def write(self, data) -> int:
         count = super().write(data)
         payload = bytes(data)
+        # 测试专用控制行：`@@RAW <hex>` 让假设备**原样吐一串字节**（可以是半行、也可以带 \r\n）。
+        # 这是夹具的能力，产品侧不认识它。
+        raw = re.search(rb"@@RAW ([0-9a-fA-F ]+)", payload)
+        if raw:
+            self.feed(bytes.fromhex(raw.group(1).decode("ascii")))
+            return count
         self._buffer.extend(payload)
         if b"@PWINFO" in payload and self._identity:
             self.feed(self._identity)
