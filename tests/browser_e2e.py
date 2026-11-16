@@ -172,7 +172,11 @@ def main() -> int:
         ),
         encoding="utf-8",
     )
-    bench_setup.install_from(cli_path=str(bench_file))
+    bench_setup.install_from(cli_path=str(bench_file), environ={})
+    # ⚠️ `environ={}`：台架取值梯子的第二级是**环境变量**，它不受台架文件影响 ——
+    #    不固定成空的话，开发机上的 `PW_*`（例如 telink 那几格端口/工具）会漏进这份
+    #    合成台架，于是 E2E 会去嗅探一块真实板子（多出来的卡片/长时间等待都是它）。
+    #    `test_web_acceptance.py` 那几处早就这样做了，这里补上同一条。
     fake = EchoTransport(
         {PORT: fixtures.IDENTITY_LINE, PORT_DECLARED: fixtures.IDENTITY_LINE},
         enumerated=(PORT,),
