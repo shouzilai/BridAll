@@ -3181,6 +3181,43 @@ def check_joint_bundle_roundtrip() -> None:
             bad = str(error)
         check("不是 zip 就明确报错", "不是 zip 包" in bad, bad)
 
+        # ---- 旧包/旧会话兼容：联合包与既有单路证据并存，不覆盖、不打断旧读取路径
+        import session_review
+
+        old_id = "20250101-000000-live-old"
+        old_dir = target / old_id
+        old_dir.mkdir()
+        (old_dir / "manifest.json").write_text(
+            json.dumps({"schema": 1, "session_id": old_id, "closed_utc": "2025-01-01T00:00:10Z"}),
+            encoding="utf-8",
+        )
+        (old_dir / "raw.bin").write_bytes(b"OLD")
+        try:
+            joint_bundle.import_bundle(
+                joint_bundle.build_bundle(target, {
+                    "joint_id": "20260101-000300-joint",
+                    "members": [{"instance_id": "inst-1", "session_id": old_id}],
+                }),
+                target,
+            )
+            raised = False
+        except joint_bundle.BundleError:
+            raised = True
+        check(
+            "包里与既有会话同号时不覆盖权威证据（字节保持原样）",
+            raised is False and (old_dir / "raw.bin").read_bytes() == b"OLD",
+            (old_dir / "raw.bin").read_bytes()[:10].decode("utf-8", "replace"),
+        )
+        imports = target / "imports"
+        imports.mkdir(exist_ok=True)
+        listed = session_review.list_all_sessions(target, imports)
+        check(
+            "导入联合包之后，旧的会话清单仍能正常列出（旧读取路径不被打断）",
+            any(str(row.get("session_id") or "") == old_id for row in listed)
+            and isinstance(listed, list),
+            json.dumps([row.get("session_id") for row in listed], ensure_ascii=False),
+        )
+
 
 def check_structure_gates() -> None:
     """组合根收缩的前置判据：依赖方向、无第二份实现、单一 owner、兼容面不漂。
