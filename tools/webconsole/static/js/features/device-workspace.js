@@ -57,6 +57,12 @@
       };
       fix(root);
       root.setAttribute(WORKSPACE_ATTR, key);
+      /* ⚠️ 模板是 `#logGrid` 那个**活的**工作区：它里面已经有行（聚焦那一路的日志）。
+         克隆必须把行**清空**再交出去 —— 否则这一台设备的窗口里会静态地长着
+         **另一台设备的 2618 行**（真机实测：COM13 / COM10 的容器显示的是 ESP32 的
+         `[DHT] Temp…`），而且那些节点不受模型管：不清空就永远停在那儿，
+         看着就是“一直在看最陈旧的数据”。行只能由模型（`lines-*` 数组 → renderPending）画。 */
+      for (const host of root.querySelectorAll(".log-lines")) host.textContent = "";
       /* ⚠️ 还没接的功能域**连节点都不要克隆**：结果层点一次就会改状态，克隆一份等于
          第二套没人接的节点。搜索/筛选行、「选项」面板、键盘接管圆点（`pane-capture`）
          与窗口底部命令输入行（`.pane-foot`）**已经接了**。 */
@@ -158,6 +164,16 @@
         source.terminalBtn = dom(`terminal-${id}`);
       }
       const entry = { key: name, root, store, dom, pushed: {}, evidence: null };
+      /* 合并刷新：`settle` 每来一行就会回调 `updateLogIndicators`，而那个函数要**整份重排**
+         （每窗读 computedStyle、底栏高度、控件文案）。每条行都算一次是实打实的卡顿：
+         实测 F5 之后要 **6.2 s** 才出画面（回放 2600+ 行，每行一份重排）。
+         这里只标个脏，一次跳内最多重算一次。 */
+      entry.refreshQueued = false;
+      const scheduleRefresh = () => {
+        if (entry.refreshQueued) return;
+        entry.refreshQueued = true;
+        setTimeout(() => { entry.refreshQueued = false; refreshControls(entry); }, 120);
+      };
       entry.domFeature = createStoreDomFeature({
         dom,
         models: {
@@ -170,7 +186,7 @@
           isAttached: () => true,
           renderTerminalNow: () => {},
           terminalOn: () => false,
-          updateLogIndicators: () => refreshControls(entry),
+          updateLogIndicators: () => scheduleRefresh(),
         },
       });
       /* 这一份的“状态片”：日志 store 与最近操作的窗口是自己的，其余照旧读主状态。 */
@@ -207,7 +223,7 @@
           storeFor: () => entry.store,
           syncPaneFootHeight: () => {},
           syncPaneViewportBudget: () => {},
-          updateLogIndicators: () => refreshControls(entry),
+          updateLogIndicators: () => scheduleRefresh(),
         },
       });
       entry.layoutApi.wireSplitBar(store);
@@ -357,16 +373,23 @@
         }
         if (source.tailBtn) source.tailBtn.addEventListener("click", () => jumpLatest(entry, id));
         if (source.pill) source.pill.addEventListener("click", () => jumpLatest(entry, id));
-        /* —— 贴尾 / 不贴尾：与主工作区**同一条规则**（离底 8 px 之内算“在看尾巴”）。
-           ⚠️ 容器以前没接这个监听：`followTail` 永远是建 store 时的 `true`，
-              于是“用户滚上去读旧行”这件事窗口根本不知道（2026-11-18 用户实测：
-              手动滚到下面，下一批数据一到又回最上面）。 */
+        /* —— 贴尾 / 不贴尾：**只认用户的滚轮**。
+           ⚠️ 不能用 scroll 事件反推：我们自己重画/裁剪也会发 scroll，且那一刻 `scrollTop` 是 0
+              ⇒ 监听会把 `followTail` 判成 false，之后再也不跟尾、屏幕永远停在最上面
+              （用户 2026-11-18 实测的真因）。往上一滚 = 在读旧行 ⇒ 不跟；
+              再滚回底部 = 重新开始跟（判定仍是 `setFollowState` 那一份实现）。 */
         if (source.el) {
-          source.el.addEventListener("scroll", () => {
+          source.el.addEventListener("wheel", (event) => {
+            if (!event.deltaY) return;
             const el = source.el;
-            setFollowState(store, id, el.scrollTop + el.clientHeight >= el.scrollHeight - 8);
-            refreshControls(entry);
-          });
+            if (event.deltaY < 0) setFollowState(store, id, false);
+            requestAnimationFrame(() => {
+              const bottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
+              setFollowState(store, id, bottom);
+              /* 记锚点：读旧行时靠它把位置放回去（见 `refreshControls`）。 */
+              source.topAnchor = bottom ? 0 : el.scrollTop;
+            });
+          }, { passive: true });
         }
         /* —— 子窗折叠（需求 §4：折叠后保留可操作标题，展开恢复这一窗）：
            走**布局引擎的手势**（`wirePaneRails`：双击工具条行收起、点标签展开、双击标签全展开），
@@ -498,6 +521,7 @@
       entry.domFeature.renderPending(entry.store, id);
       source.followTail = true;
       source.pending = 0;
+      source.topAnchor = 0;
       if (source.el) source.el.scrollTop = source.el.scrollHeight;
       refreshControls(entry);
     }
@@ -509,10 +533,26 @@
         const source = entry.store.sources[id];
         if (!source) continue;
         /* 还没画出来的行（批处理路径 / 暂停之后）：这一拍补画。
-           ⚠️ 必须在这里补：事件路径在 `defer` 时只进模型不碰 DOM（与主工作区一致）。 */
+           ⚠️ 必须是 `settle`而不是只 `renderPending`：`settle` 才带**行数上限裁剪**
+              （`MAX_LINES = 5000`）。只补画不裁剪的后果是实打实的：一台设备跑了十几分钟，
+              容器里那份 `原始串口` 长到 **7947 行 / 135105 px**，每 2 s 的补画都变成一次大扫除。 */
         if (!source.paused && source.lines.length > source.rendered) {
-          entry.domFeature.renderPending(entry.store, id);
-          if (source.el && source.followTail) source.el.scrollTop = source.el.scrollHeight;
+          entry.domFeature.settle(entry.store, id, source.lines.length - source.rendered);
+        }
+        /* 跟尾的窗**每一拍都重新贴一次底**：三屏共用一份 DOM，切屏/重画期间这一份会被
+           `display: none` 一段时间，而浏览器会把隐藏元素的 `scrollTop` 归零 ——
+           回到可见之后没人再写过滚动位置，看起来就是“一直停在第 0 行 / 被顶到最上面”。
+           只动**自己声明在跟尾**的那几窗，用户滚上去读旧行的一行都不碰。 */
+        if (source.followTail && !source.paused && source.el) {
+          const el = source.el;
+          if (el.scrollHeight - el.scrollTop - el.clientHeight > 8) el.scrollTop = el.scrollHeight;
+        } else if (source.topAnchor > 8 && source.el
+          && source.el.scrollTop <= 8 && source.el.scrollHeight > source.el.clientHeight + 8) {
+          /* 读旧行的窗：位置被归一后**放回去**。
+             ⚠️ 实测（2026-11-18）：这一份会被**短暂隐藏/重排**（三屏共用 DOM + 每 2 s 重排），
+                浏览器自己会把 `scrollTop` 归零，而且**不经任何 JS 赋值**（写钩子抓不到）。
+                不自己记一个锚点，用户就只能看着“每 2 s 被顶回最上面”。 */
+          source.el.scrollTop = Math.min(source.topAnchor, source.el.scrollHeight);
         }
         /* 落后多少行 = 模型行数 − 已画行数（暂停 / 没看过的那部分）。不另立一份计数。 */
         source.pending = Math.max(0, source.lines.length - source.rendered);
@@ -556,6 +596,10 @@
         if (Array.isArray(source.seqs)) source.seqs.push(null);
       }
       const added = source.paused ? 0 : entry.domFeature.renderPending(entry.store, sourceId);
+      /* 回填（或用户点了跳尾）之后要**真的停在尾巴上**：`renderPending` 只追加节点、
+         不动滚动位置，回填完 `scrollTop` 还是 0 —— 接着来的第一行就“不在底部”，
+         于是从此再也不跟尾（F5 之后一直停在最旧那一行，用户 2026-11-18 实测）。 */
+      if (source.el && source.followTail) source.el.scrollTop = source.el.scrollHeight;
       /* 终端开着时，新到的行也要按终端语义接着回放（它只吃字节流，不吃行节点）。 */
       if (sourceId === "raw" && entry.terminal && entry.terminal.terminalOn()) {
         entry.terminal.termApplyBytes(new TextEncoder().encode(`${lines.join("\n")}\n`));
@@ -577,14 +621,39 @@
       const source = entry.store.sources[sourceId];
       if (!source) return 0;
       const line = String(text == null ? "" : text);
+      /* 跟不跟尾**只认用户自己表达过的意思**（`source.followTail`）：
+         · 滚轮往上 ⇒ 用户在读旧行，不跟（见 `wireControls` 里那个 wheel 监听）；
+         · 滚到底 / 点「跳尾」 ⇒ 重新跟；
+         · 什么都不说 ⇒ 继续跟。
+         ⚠️ 绝不能在追加前用“现在在不在底部”另算一次：重画/裁剪本身会把 `scrollTop`
+            打回 0，于是每一次都判成“用户滚上去了” ⇒ 一路停在最上面（用户 2026-11-18 实测）。 */
+      const follow = source.followTail !== false;
       /* 续行（一条长行被拆成两次读）：接在**最后一行**上，不另起一行。
-         重画走 `renderView`（与主工作区 `continueLine` 同一套：先存滚动位置，不贴尾就还回去）。 */
+         ⚠️ 这里**只改那一行**，不再 `renderView()` 整体重画。以前每来一条续行就把整窗
+            清空重画（5000 行级别），屏幕上就是“一有数据就顶一下”，而且清空那一刻
+            `scrollTop` 归零、`followTail` 跟着被判成 false ⇒ 从此再也不跟尾
+            （用户 2026-11-18 实测：滚到底也被顶回最上面）。
+         重画用的还是同一个行渲染原语（`appendLineBody`，与 `buildLineNode` 同一份）。
+         有筛选条件时那一行可能根本不在 DOM 里，这时退回整体重画（条件变了本来就该重算）。 */
       if (continuation && source.lines.length) {
-        source.lines[source.lines.length - 1] += line;
+        const index = source.lines.length - 1;
+        source.lines[index] += line;
         if (!source.paused) {
-          const keep = source.el ? source.el.scrollTop : 0;
-          entry.domFeature.renderView(entry.store, sourceId);
-          if (source.el && !source.followTail) source.el.scrollTop = keep;
+          setFollowState(entry.store, sourceId, follow);
+          const el = source.el;
+          const lastNode = el ? el.lastElementChild : null;
+          const plainView = !source.view.query && !source.view.exclude && !source.view.errorsOnly
+            && source.view.level === "all" && source.view.module === "all";
+          const nodeIsThisLine = Boolean(lastNode)
+            && String(lastNode.dataset.src) === String(source.baseIndex + index);
+          if (plainView && nodeIsThisLine) {
+            entry.domFeature.appendLineBody(lastNode, source.lines[index], null);
+          } else if (!plainView) {
+            const keep = el ? el.scrollTop : 0;
+            entry.domFeature.renderView(entry.store, sourceId);
+            if (el) el.scrollTop = follow ? el.scrollHeight : keep;
+          }
+          if (el && follow) el.scrollTop = el.scrollHeight;
         }
         refreshControls(entry);
         return 0;
@@ -593,6 +662,7 @@
       if (Array.isArray(source.seqs)) source.seqs.push(null);
       /* `defer` = 这一批里还有别的行，等下再画（与主工作区分批路径同一口径）。 */
       if (defer) return 0;
+      setFollowState(entry.store, sourceId, follow);
       return entry.domFeature.settle(entry.store, sourceId, 1);
     }
 
