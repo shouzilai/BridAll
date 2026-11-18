@@ -526,6 +526,19 @@ function renderInstanceList(observe) {
   renderDeviceStages(rows, focused);
 }
 
+/* 设备容器的列数：每台至少 `STAGE_MIN_W` 宽才放得下一个能读的三窗容器。
+ * ⚠️ 先定“最多能塞几列”，再从**行数**反推列数 —— 4 台在 866 px 下能塞 3 列，
+ *    但 3+1 会让第 4 台孤零零占一整行（同一页里宽度差三倍）；反推成 2×2 才是稳的。 */
+const STAGE_MIN_W = 320;
+const STAGE_GAP = 8;
+function stageColumnCount(host, count) {
+  const width = (host && host.clientWidth) || (host && host.parentElement && host.parentElement.clientWidth) || 0;
+  const fit = Math.max(1, Math.floor((width + STAGE_GAP) / (STAGE_MIN_W + STAGE_GAP)));
+  const maxCols = Math.max(1, Math.min(count, fit));
+  const rows = Math.max(1, Math.ceil(count / maxCols));
+  return Math.max(1, Math.ceil(count / rows));
+}
+
 /* 每设备一个容器（MULTIOBS-001 / M3b-14，新 §4 契约）。
  *
  * **每台设备一份常驻工作区**：不管聚焦哪一台，容器与它里面的窗口都不搬家
@@ -545,6 +558,9 @@ function renderDeviceStages(rows, focused) {
     return;
   }
   host.hidden = false;
+  /* 等宽铺网格（用户 2026-11-18：「第 4 台比谁都宽」）：列数由“每台至少能读多窄”算，
+     且**不留横单**—— 4 台排 2×2 而不是 3+1。窗口宽度变了下一轮刷新（2 s）就会跟上。 */
+  host.style.setProperty("--stage-cols", String(stageColumnCount(host, rows.length)));
   /* ⚠️ 多设备时主工作区只是**收起来**：DOM 父子关系保持不变（判据就盯这一条）。 */
   grid.hidden = true;
   const signature = rows.map((row) => `${row.id}:${row.label}:${row.state}`).join("|");

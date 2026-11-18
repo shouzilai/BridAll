@@ -2087,11 +2087,17 @@ async function runDesktop(browser) {
       const cloneWidth = clone.getBoundingClientRect().width;
       const railsHorizontal = boxes.filter((box) => box.collapsed === '1')
         .every((box) => box.h > 18 && box.h < 60 && box.w > cloneWidth * 0.8);
+      /* ⚠️ `flexDirection === 'column'` 一条是**不够**的：窗口窄于 1044 px 时页面工作区那条
+         `@media (max-width: 1044px) .log-grid { display: grid; 2 列 }` 会把容器的 `display`
+         换成 grid，而 `flex-direction` 仍然读作 `column`（在 grid 里它不起作用）——
+         于是四个容器里每窗只剩 116 px，而旧判据照样全绿（真机实测出来的假绿）。 */
+      const layout = getComputedStyle(clone);
       return {
         id: String(stage.dataset.instanceId || ''),
-        flexDirection: getComputedStyle(clone).flexDirection,
+        flexDirection: layout.flexDirection,
+        display: layout.display,
         boxes, sameLeft, increasing, railsHorizontal,
-        ok: getComputedStyle(clone).flexDirection === 'column' && boxes.length === 3
+        ok: layout.display === 'flex' && layout.flexDirection === 'column' && boxes.length === 3
           && sameLeft && increasing && railsHorizontal,
       };
     }));
@@ -2099,6 +2105,25 @@ async function runDesktop(browser) {
     '[M3b] 每台容器的三子窗从上到下堆叠，折叠窗是一条横向标题带（不是 2px 竖条）',
     stageStack.length >= 2 && stageStack.every((row) => row.ok === true),
     JSON.stringify(stageStack),
+  );
+
+  /* 容器等宽（用户 2026-11-18：「第 4 台比谁都宽」）：`flex-wrap` 的 `flex: 1 1 220px`
+     在最后一行会把剩下的几台拉满整行（实测 4 台 = 3 × 273 px + 1 × 836 px）。
+     判据：同一次渲染里，各容器的宽度差 ≤ 2 px。 */
+  const stageWidths = await page.evaluate(() => {
+    const host = document.getElementById('deviceStages');
+    const stages = Array.from(document.querySelectorAll('.device-stage'));
+    const widths = stages.map((stage) => Math.round(stage.getBoundingClientRect().width));
+    return {
+      widths,
+      cols: host ? getComputedStyle(host).gridTemplateColumns : '',
+      spread: widths.length ? Math.max(...widths) - Math.min(...widths) : 0,
+    };
+  });
+  check(
+    '[M3b] 设备容器等宽（不会有一台被拉满整行）',
+    stageWidths.widths.length >= 2 && stageWidths.spread <= 2,
+    JSON.stringify(stageWidths),
   );
 
   /* 设备名只说事实（工程理念：身份未知就写身份未知，不拿适配器型号冒充设备名）。

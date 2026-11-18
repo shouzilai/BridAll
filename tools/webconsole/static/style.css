@@ -914,6 +914,14 @@ body.dock-resizing * { cursor: row-resize !important; }
   padding: 6px 8px;
 }
 /* 并排（需求 §4）：每台设备一个常驻容器，列数随可用宽度增减；聚焦只做标记不抢宽度。 */
+/* ⚠️ 用 **grid** 而不是 `flex-wrap`（用户 2026-11-18：「第 4 台比谁都宽」）：
+   flex 的 `flex: 1 1 220px` 到了最后一行会把剩下的那几台**拉满整行**
+   （实测 4 台 = 3 × 273 px + 1 × 836 px，同一页里差三倍，还看着像坏了）。
+   `--stage-cols` 由 `renderDeviceStages()` 按“每台至少能读多窄”算：4 台排 2×2，不排 3+1。 */
+#deviceStages {
+  display: grid;
+  grid-template-columns: repeat(var(--stage-cols, 1), minmax(0, 1fr));
+}
 /* 离线联合回看与实时观察**同一套设备容器**（需求 §4 / §7.4）。
    成员列表本身是个 `<ul>`：把列表默认样式去掉，只留 `.device-stages` 的排布。 */
 .joint-members.device-stages { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
@@ -2340,7 +2348,14 @@ label { user-select: none; }
    容器本来就窄（两路各 ~600 px），横排会把两窗都压成不可读的窄条；
    折叠窗在容器里变成一条**横向标题带**（原型里的 `▸ 解码日志`），不是竖排窄条 ——
    竖条在容器里只有 26 px 宽，几乎点不到。 */
-.device-stage-body > .log-grid { flex-direction: column; }
+.device-stage-body > .log-grid {
+  /* ⚠️ `display` 必须在这里**也**写一遍：窗口窄于 1044 px 时页面工作区回到
+     “2 列网格”（`@media (max-width: 1044px) .log-grid`），而设备容器是那条规则的
+     后人（同一个类，选择器更具体）—— 不显式写成 flex，容器里的三窗就在窄屏下
+     **塌成两列 116 px 的窄条**（真机实测：4 台设备时布局完全没法读）。 */
+  display: flex;
+  flex-direction: column;
+}
 /* 容器里就是**三子窗**：工具输出与结构化事件窗不进容器（它们属于会话/诊断，见需求 §4）。 */
 .device-stage-body .log-grid > .log-pane[data-source="tool"],
 .device-stage-body .log-grid > .log-pane[data-source="events"] { display: none; }
@@ -2380,8 +2395,11 @@ label { user-select: none; }
 }
 .device-stage-body .log-pane { min-height: 0; overflow: hidden; }
 .device-stage-body .log-pane > .log-lines { min-height: 0; overflow: auto; }
-/* 竖向堆叠时，分隔条是**横着**的（上下拖）。 */
-.device-stage-body .log-grid > .split-bar { cursor: row-resize; }
+/* 竖向堆叠时，分隔条是**横着**的（上下拖）。
+   ⚠️ 同样要盖住窄屏那条 `.log-grid .split-bar { display: none }`：容器里的分隔条
+   是上下拖高度的分隔条，不是页面上“窄屏就不显示”的那几根。 */
+.device-stage-body .log-grid > .split-bar { display: block; cursor: row-resize; }
+.device-stage-body .log-grid > .split-bar[hidden] { display: none; }
 
 /* 诊断窗（需求 §4）：工具输出与结构化事件默认**不在**主工作区里。
    隐藏时剩下三个子窗把整行均分（宽度由布局算的 5 份在这里不适用）。

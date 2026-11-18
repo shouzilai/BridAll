@@ -627,7 +627,12 @@ const lineBase = createLineBaseFeature({
   },
   hooks: {
     updateLogIndicators: (...args) => paneControls.updateLogIndicators(...args),
-    /* DOM 层域装配在后 ⇒ 延迟取。 */
+    /* DOM 层域装配在后 ⇒ 延迟取。
+       ⚠️ `renderView` 是**半行续写**（`continueLine` 把尾巴接在最后一行后）重画那一窗用的：
+       提取成功能域时漏了这个钩子 ⇒ 每来一条续行事件就在域里抛
+       “renderView is not a function”，而这个异常一路冒到 `refreshState` 的 catch，
+       把**整轮状态刷新**（按钮 / 广播水位 / 页脚）一起掐掉 —— 页面上只看到一句红色报错。 */
+    renderView: (...args) => storeDom.renderView(...args),
     rebuildSource: (...args) => storeDom.rebuildSource(...args),
     settle: (...args) => storeDom.settle(...args),
     /* 区间窗口域与派生视图域装配在后 ⇒ 延迟取。 */
