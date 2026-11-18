@@ -82,10 +82,15 @@
       ))) {
         part.remove();
       }
-      /* 已接的域：**全屏**（只作用于这一份工作区自己）。其余 `.fold-ico`（收起筛选行）
-         等未接的一律不克隆 —— 没接的控件不摆。 */
+      /* 已接的域：**全屏**（只作用于这一份工作区自己）与**收起/展开筛选行**。
+         ⚠️ `fold-*` 必须留：搜索框、「选项」面板、排除、只看错误全都在那一行里，
+            而这一行的默认状态是**收起**（`prefs.folded` 默认 true）——
+            按钮一旦被剥掉，那一排阅读能力就彻底没入口（用户 2026-11-18：
+            “这些窗口怎么全部看不见之前『选项』功能了”）。
+         其余 `.fold-ico` 仍未接 ⇒ 不克隆（没接的控件不摆）。 */
       for (const button of Array.from(root.querySelectorAll(".fold-ico"))) {
-        if (!String(button.id || "").startsWith("full-")) button.remove();
+        const id = String(button.id || "");
+        if (!id.startsWith("full-") && !id.startsWith("fold-")) button.remove();
       }
       root.dataset.stage = "preview";
       /* 需求 §4 的三子窗默认：阶段折叠 / 原始展开 / 解码折叠。折叠走的是既有的
@@ -292,6 +297,15 @@
       entry.dock.apply();
       entry.command.wireConsoleInput();
       wireControls(root, entry);
+      /* 容器里的筛选行**默认展开**：「选项」面板、搜索框、排除、只看错误都在那一行里，
+         主工作区收起它是因为用户自己表过态（`prefs.folded`），而容器里从没有过默认值 ——
+         跟着主工作区抄一份“收起”，结果就是整排阅读能力默认不可见。
+         ⚠️ 只是这一份自己的 `view.folded`，不写回主偏好。 */
+      for (const id of ["raw", "decoded"]) {
+        if (entry.store.sources[id]) {
+          entry.search.setFindFolded(entry.store, id, false, { persist: false });
+        }
+      }
       mounted.set(name, entry);
       refreshControls(entry);
       return entry;

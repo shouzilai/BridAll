@@ -1606,8 +1606,10 @@ async function runDesktop(browser) {
     JSON.stringify(parallel),
   );
 
-  /* 克隆出来的那一份里**不许有按钮**：搜索/筛选/暂停/全屏/下载都还没接，
-     摆一排点了没反应的控件比没有更糟（接一个域才放一个）。 */
+  /* 克隆出来的那一份里**不许有点了没反应的按钮**：摆一排拿不动的控件比没有更糟。
+     ⚠️ 白名单 = **已接的域**：搜索/筛选/暂停/全屏/下载/终端/命令输入行，
+        以及 `fold-`（收起/展开筛选行 —— 搜索框与「选项」都在那一行里，
+        它是整排阅读能力的入口；去掉它，「选项」就永远点不到）。 */
   const noDeadButtons = await page.evaluate(() => {
     const stages = Array.from(document.querySelectorAll('.device-stage'));
     const other = stages.find((stage) => stage.dataset.focused !== '1');
@@ -1616,7 +1618,7 @@ async function runDesktop(browser) {
     const scope = clone ? clone.closest('.log-grid') || clone.parentElement : null;
     if (!scope) return { ok: false, reason: '没有克隆出来的工作区' };
     const allowed = [
-      'full-', 'pause-', 'tail-', 'pending-', 'search-', 'regex-', 'prev-', 'next-',
+      'fold-', 'full-', 'pause-', 'tail-', 'pending-', 'search-', 'regex-', 'prev-', 'next-',
       'exclude-', 'excludeInput-', 'excludeRegex-', 'errorsonly-', 'menu-', 'module-',
       'copy-', 'selectall-', 'clear-', 'download-', 'terminal-', 'cap-',
       /* 命令输入行（dock）：每份工作区各一份，处理函数都是按实例接的。 */
@@ -1652,6 +1654,59 @@ async function runDesktop(browser) {
     '[M3b] 克隆里的三子窗默认与主工作区一致（阶段折叠 / 原始展开 / 解码折叠）',
     clonePanes.ok === true,
     JSON.stringify(clonePanes),
+  );
+
+  /* 阅读能力不许“看得见窗口、看不见选项”（用户 2026-11-18：「这些窗口怎么全部看不见
+     之前『选项』功能了」）：克隆里每一条行流窗都要有**能打开**的「选项」面板，
+     而且点其中一项要真的改到这一份的视图（不是摆一个点了没反应的按钮）。
+     ⚠️ 这一条盯的是「折叠筛选行按钮还在 / 那一行默认展开」——两者缺一个，
+        「选项」就永远点不到（`.pane-find` 默认是收起的）。 */
+  const cloneMenu = await page.evaluate(() => {
+    const stages = Array.from(document.querySelectorAll('.device-stage'));
+    const other = stages.find((stage) => stage.dataset.focused !== '1');
+    const clone = other ? other.querySelector('.log-grid[data-stage="preview"]') : null;
+    if (!clone) return { ok: false, reason: '没有克隆出来的工作区' };
+    const rows = [];
+    for (const id of ['raw', 'decoded']) {
+      const pane = clone.querySelector(`.log-pane[data-source="${id}"]`);
+      if (!pane) { rows.push({ id, why: '没有这一窗' }); continue; }
+      const findRow = pane.querySelector('.pane-find');
+      const foldBtn = pane.querySelector('[id^="fold-"]');
+      const menuBtn = pane.querySelector('[id^="menu-"]');
+      const panel = pane.querySelector('.pane-menu');
+      let opened = 0;
+      let toggled = false;
+      if (menuBtn && panel) {
+        menuBtn.click();
+        opened = panel.querySelectorAll('button, select, input').length;
+        const lineno = Array.from(panel.querySelectorAll('button'))
+          .find((one) => one.textContent.trim() === '行号');
+        if (lineno) {
+          const before = String(lineno.getAttribute('aria-pressed'));
+          lineno.click();
+          toggled = String(lineno.getAttribute('aria-pressed')) !== before;
+        }
+        menuBtn.click();
+      }
+      rows.push({
+        id,
+        foldBtn: Boolean(foldBtn),
+        findShown: Boolean(findRow) && findRow.hidden === false,
+        menuBtn: Boolean(menuBtn),
+        items: opened,
+        toggled,
+      });
+    }
+    return {
+      rows,
+      ok: rows.length === 2 && rows.every((row) => row.foldBtn && row.findShown
+        && row.menuBtn && row.items >= 5 && row.toggled === true),
+    };
+  });
+  check(
+    '[M3b] 克隆里的窗口同样能打开「选项」（级别/模块/行号…都在，点了真生效）',
+    cloneMenu.ok === true,
+    JSON.stringify(cloneMenu),
   );
 
   /* 已接的域：全屏。点克隆里那一份的「全屏」⇒ 只有这一窗在，再点回来三窗都在；
