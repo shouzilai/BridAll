@@ -345,8 +345,10 @@ function applyRowLayout(store) {
   for (const id of DEFAULT_COLLAPSED) {
     if (!layoutTouched.has(id)) app.layout.collapsed[id] = true;
   }
-  const view = paneView(app.layout, rowMode);
-  for (const id of SOURCE_IDS) {
+  const view = paneView(app.layout, rowMode);  /* 轴：主工作区是一行（折叠窗排到最右），设备容器里三窗**从上到下** ⇒
+     竖向时按**自然顺序**摆（阶段→原始→解码），不把折叠的标题带排到最后。 */
+  const columnAxis = getComputedStyle(grid).flexDirection === "column";
+  const orderOf = (sourceId) => 2 * Math.max(0, SOURCE_IDS.indexOf(sourceId));  for (const id of SOURCE_IDS) {
     const source = store.sources[id];
     if (!source || !source.pane) continue;
     const pane = source.pane;
@@ -355,7 +357,11 @@ function applyRowLayout(store) {
     pane.dataset.shown = shown ? "1" : "0";
     pane.dataset.collapsed = rail ? "1" : "0";
     if (rowMode && shown) {
-      if (rail) {
+      if (columnAxis) {
+        /* 竖向：所有窗（含折叠成标题带的）都按自然顺序，展开的按权重分高度。 */
+        pane.style.order = String(orderOf(id));
+        pane.style.flexGrow = rail ? "0" : String(widths[id]);
+      } else if (rail) {
         pane.style.order = String(100 + SOURCE_IDS.indexOf(id));
         pane.style.flexGrow = "0";
       } else {
@@ -374,7 +380,10 @@ function applyRowLayout(store) {
     const index = Number(bar.dataset.pair) || 0;
     const usable = rowMode && app.layout.mode !== "focus" && view.expanded.length > index + 1;
     bar.hidden = !usable;
-    bar.style.order = String(2 * index + 1);
+    /* 竖向：分隔条插在**右边那一窗之前**（自然顺序里紧靠它）；否则按行内序号。 */
+    bar.style.order = columnAxis
+      ? String(Math.max(1, orderOf(view.expanded[index + 1]) - 1))
+      : String(2 * index + 1);
     if (usable) {
       const left = view.expanded[index];
       const right = view.expanded[index + 1];
@@ -411,6 +420,11 @@ function wireSplitBar(store) {
   if (!grid) return;
   for (const bar of Array.from(grid.querySelectorAll(".split-bar"))) {
     const pair = Number(bar.dataset.pair) || 0;
+    /* 轴：主工作区是一行（读 clientX / 宽度），设备容器里三窗**从上到下**（读 clientY / 高度）。
+       两边共用同一套“相邻两窗重新分配 + 窄到最小就收成标签”的规则，只换读数轴。 */
+    const vertical = () => getComputedStyle(grid).flexDirection === "column";
+    const axisOf = (rect) => (vertical() ? rect.height : rect.width);
+    const pointerOf = (event) => (vertical() ? event.clientY : event.clientX);
     const pairIds = () => {
       const view = paneView(app.layout, isRowLayout());
       return [view.expanded[pair], view.expanded[pair + 1]];
@@ -444,8 +458,8 @@ function wireSplitBar(store) {
       const left = store.sources[leftId].pane.getBoundingClientRect();
       drag = {
         pointerId: event.pointerId,
-        startX: event.clientX,
-        leftWidth: left.width,
+        startX: pointerOf(event),
+        leftWidth: axisOf(left),
         moved: false,
       };
       app.draggingSplit = true;
@@ -456,7 +470,9 @@ function wireSplitBar(store) {
       if (!app.draggingSplit || !drag) return;
       const [leftId, rightId] = pairIds();
       if (!leftId || !rightId) return;
-      const plan = paneDragPlan({ startX: drag.startX, clientX: event.clientX, startLeftWidth: drag.leftWidth });
+      const plan = paneDragPlan({
+        startX: drag.startX, clientX: pointerOf(event), startLeftWidth: drag.leftWidth,
+      });
       if (!plan.moved) return;             // 还没动够：当它只是想点一下
       drag.moved = true;
       const right = store.sources[rightId].pane.getBoundingClientRect();
@@ -465,7 +481,7 @@ function wireSplitBar(store) {
         leftId,
         rightId,
         leftPx: plan.leftPx,
-        pairPx: drag.leftWidth + right.width + bar.getBoundingClientRect().width,
+        pairPx: drag.leftWidth + axisOf(right) + axisOf(bar.getBoundingClientRect()),
       });
       if (apply(outcome)) stop(event);     // 收起来了：本次拖动到此为止
     });
@@ -477,7 +493,11 @@ function wireSplitBar(store) {
     }
     bar.addEventListener("keydown", (event) => {
       const [leftId, rightId] = pairIds();
-      const delta = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
+      /* 横向用←/→，竖向用↑/↓：两边都是“前一窗变大/变小”。 */
+      const keys = vertical()
+        ? { ArrowUp: -1, ArrowDown: 1 }
+        : { ArrowLeft: -1, ArrowRight: 1 };
+      const delta = keys[event.key] || 0;
       if (!delta || !leftId || !rightId) return;
       event.preventDefault();
       const widths = normalizeWidths(app.layout.widths);

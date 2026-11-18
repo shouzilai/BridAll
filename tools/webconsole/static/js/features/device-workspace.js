@@ -183,6 +183,10 @@
         state: entry.state,
         models: {
           ...(models.layout || {}),
+          /* 容器里三窗是**竖排**、折叠的收成一条横向标题带（需求 §4 / 原型）⇒
+             永远按“能摆得下标签”的那套算：否则窄屏时折叠窗会被判成“不显示”，
+             容器里就没有展开入口了。 */
+          isRowLayout: () => true,
           /* 这两个必须按实例：一个是“用户动过哪几窗”，一个是中间那几行的 DOM 清单。 */
           layoutTouched: entry.layoutTouched,
           paneGapNodes: () => [],

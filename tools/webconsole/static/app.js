@@ -238,7 +238,8 @@ const {
   SESSION_FILE_BY_SOURCE, sniffSkippedLine, observeStats, observeCounters, observeCombination,
   sessionEvidenceLink, OBSERVE_TROUBLE_STATES, observeNotice, observeSelectionNote,
   sniffCardKey, selectedSniffCard, sniffCardFirmwares, sniffCardFirmwareWhy,
-  runDeviceSelection, SNIFF_PROGRESS_STATES, sniffProgressModel, instanceId, instanceList
+  runDeviceSelection, runDeviceSelections, SNIFF_PROGRESS_STATES, sniffProgressModel, instanceId,
+  instanceList
 } = globalThis.PWModelObserve;
 
 const $ = (id) => document.getElementById(id);
@@ -386,6 +387,9 @@ const app = {
    *    （`scan_seq_persistent=false`），服务端每次 run 之前会拿它重新复核一遍。 */
   sniff: null,
   selectedCard: null,
+  /* 多选（用户口径 2026-11-18）：勾选的设备集合；`selectedCard` 只保留“最后选的那一台”
+     给旧路径（重连 / run 目标）用。 */
+  selectedCards: [],
   sniffBusy: false,
   /*  / D8：嗅探按钮那三态（嗅探 / 正在嗅探 / 嗅探完成）里的“完成”要能自己退回去
    * —— 退回去的计时器住在这里（“完成”只是一次提示，不是常驻状态）。 */
@@ -923,6 +927,7 @@ const {
   renderProgress: renderSniffProgress,
   renderPortStatus,
   select: selectSniffCard,
+  toggle: toggleSniffCard,
   sniff: sniffDevices,
   cardStep: sniffCardStep,
   wireWheel: wireSniffCardsWheel,
@@ -2215,7 +2220,7 @@ function boot() {
     wireSniffCardsWheel();
     $("sniffCards").addEventListener("change", (event) => {
       const field = event.target;
-      if (field && field.name === "sniffDevice") selectSniffCard(field.value);
+      if (field && field.name === "sniffDevice") toggleSniffCard(field.value, field.checked);
     });
   }
   // 模式菜单与实时观察的三个显式动作（没有一个是隐式的）。
@@ -2228,18 +2233,38 @@ function boot() {
     });
   }
   if ($("observeConnect")) {
-    $("observeConnect").addEventListener("click", () => observeAction("/api/observe/connect", {
-      // 连哪一台设备**只**由本次嗅探选中的那张卡片决定（`{scan_seq, port}`）——
-      // 由服务端拿那一次嗅探的结果复核，再定用哪一条设备登记（页面说了不算）。
-      // 没有卡片时按钮本来就是禁的（见 `updateButtons`）。
-      // ⚠️  / D9（需求 §9.1）：**不带 `firmware_id`** —— 固件由服务端按这张卡片的
-      // 实测身份唯一匹配（唯一命中自动采用；零/多匹配 409 并说明原因）。页面挑固件这条
-      // 路就是 §9.1 要拆掉的那一条。
-      device: runDeviceSelection(),
-      client: { id: CLIENT.id, label: CLIENT.label },
-      // 需求 §6.10：本次连接的串口参数（不传 = 沿用上一次；非法值服务端当场 400）。
-      serial: serialRequest(),
-    }));
+    $("observeConnect").addEventListener("click", async () => {
+      /* 多选（用户口径 2026-11-18）：把**勾选的那几台一起连上**（逐台串行，
+         失败的那台如实说出来，其他台照旧连）。没勾任何卡时按钮本来就是禁的。
+         ⚠️ 连哪一台**只**由卡片决定（`{scan_seq, port}`）—— 由服务端拿那一次嗅探的结果复核，
+         再定用哪一条设备登记（页面说了不算）；固件也由服务端按实测身份唯一匹配（不带 firmware_id）。 */
+      const targets = runDeviceSelections();
+      if (!targets.length) return;
+      const serial = serialRequest();
+      const done = [];
+      const failed = [];
+      for (const device of targets) {
+        try {
+          const payload = await postJson("/api/observe/connect", {
+            device,
+            client: { id: CLIENT.id, label: CLIENT.label },
+            serial,
+          });
+          if (payload.observe) renderObserve(payload.observe);
+          done.push(String(device.port || ""));
+        } catch (error) {
+          failed.push(`${String(device.port || "")}（${error.message}）`);
+        }
+      }
+      if (done.length) {
+        showMessage(`已连接 ${done.length} 台：${done.join("、")}`
+          + (failed.length ? `；没连上 ${failed.join("、")}` : ""),
+        failed.length ? "warn" : "pass", "observe");
+      } else if (failed.length) {
+        showMessage(`一台都没连上：${failed.join("、")}`, "fail", "observe");
+      }
+      refreshState();
+    });
   }
   if ($("observeDisconnect")) {
     $("observeDisconnect").addEventListener("click", () => observeAction(

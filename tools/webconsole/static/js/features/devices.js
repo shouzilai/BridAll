@@ -92,9 +92,16 @@ function renderSniffCards() {
         "一屏最多完整显示 3 张，更多时把鼠标放在这里滚滚轮（逐卡移动）",
       ].filter(Boolean).join("\n")
       : "");
+  /* 选中集合：多选（用户口径 2026-11-18）。旧路径只看 `app.selectedCard`（最后一个选的）。 */
+  const selectedKeys = new Set(
+    (Array.isArray(app.selectedCards) && app.selectedCards.length
+      ? app.selectedCards
+      : (app.selectedCard ? [app.selectedCard] : []))
+      .map((one) => String((one && one.key) || "")),
+  );
   for (const card of cards) {
     const key = sniffCardKey(card);
-    const selected = Boolean(app.selectedCard && app.selectedCard.key === key);
+    const selected = selectedKeys.has(key);
     const unusable = !card.available;
     const firmwares = sniffCardFirmwares(card);
     const noFirmware = firmwares.length === 0;
@@ -136,9 +143,9 @@ function renderSniffCards() {
       activity,
       why,
     ].filter(Boolean).join("\n");
-    // 原生 radio：高亮 + 勾选 + 方向键 + 读屏器全部用浏览器自带的（不自己发明一套交互）。
+    // 原生 checkbox：单击选中 / 再单击取消（可多选），高亮与读屏器都用浏览器自带的。
     label.innerHTML = `
-      <input type="radio" name="sniffDevice" value="${escapeHtml(key)}"${
+      <input type="checkbox" name="sniffDevice" value="${escapeHtml(key)}"${
         selected ? " checked" : ""}${unusable ? " disabled" : ""}>
       <span class="sniff-head">
         <span class="sniff-num">#${Number(card.num) || 0}</span>
@@ -192,15 +199,53 @@ function renderSniffHint() {
   const cards = (app.sniff && app.sniff.last && Array.isArray(app.sniff.last.cards))
     ? app.sniff.last.cards
     : [];
-  const base = picked
-    ? `已选 ${String(picked.port || "")}`.trim()
-    : (cards.length ? "还没选设备" : "");
+  const chosen = Array.isArray(app.selectedCards) && app.selectedCards.length
+    ? app.selectedCards.map((one) => String(one.port || "")).filter(Boolean)
+    : [];
+  /* 多选（用户口径 2026-11-18）：一句话说清“选了几台、分别是哪几个口”。 */
+  const base = chosen.length > 1
+    ? `已选 ${chosen.length} 台 · ${chosen.join("、")}`.trim()
+    : picked
+      ? `已选 ${String(picked.port || "")}`.trim()
+      : (cards.length ? "还没选设备" : "");
   hint.dataset.kind = "";
   hint.textContent = base;
   hint.hidden = !base;
 }
 
-/* 用户在卡片里点了一个设备：记住它，并让固件列表跟着**服务端的兼容性结论**重算。 */
+/* 用户在卡片里点了一个设备：**切换**它是否被选中（可多选），并让固件列表跟着服务端的结论重算。 */
+function toggleSniffCard(value, checked) {
+  const last = (app.sniff && app.sniff.last) || null;
+  const cards = last && Array.isArray(last.cards) ? last.cards : [];
+  const card = cards.find((row) => sniffCardKey(row) === String(value)) || null;
+  const key = card ? sniffCardKey(card) : "";
+  const entry = card
+    ? {
+        key,
+        num: Number(card.num) || 0,
+        port: String(card.port || ""),
+        scan_seq: Number(card.scan_seq) || 0,
+        state: String(card.identity_state || ""),
+      }
+    : null;
+  const list = Array.isArray(app.selectedCards) ? app.selectedCards.slice() : [];
+  const index = list.findIndex((one) => String((one && one.key) || "") === key);
+  /* 没传 `checked` 时按当前状态取反（真正的“单击切换”）。 */
+  const want = typeof checked === "boolean" ? checked : index < 0;
+  if (entry && want && index < 0) list.push(entry);
+  if (!want && index >= 0) list.splice(index, 1);
+  app.selectedCards = list;
+  /* 旧路径（重连、run 目标）只看一个：取**最后选的**那一台。 */
+  app.selectedCard = list.length ? list[list.length - 1] : null;
+  renderSniffCards();
+  // 目标与固件都跟着这次选择重算（`renderRunFirmwares` 会按卡片重填固件并同步目标）。
+  renderRunCatalog(app.webCatalog || {}, true);
+  // D8：换了设备，这一屏的“端口/身份就绲绪”与按钮状态要立刻跟上；实时观察那一屏还要多一句
+  // “连着的是哪个口”（见 `observeSelectionNote`）。
+  updateButtons();
+  renderObserve(app.observe);
+}
+
 function selectSniffCard(value) {
   const last = (app.sniff && app.sniff.last) || null;
   const cards = last && Array.isArray(last.cards) ? last.cards : [];
@@ -214,6 +259,7 @@ function selectSniffCard(value) {
         state: String(card.identity_state || ""),
       }
     : null;
+  app.selectedCards = app.selectedCard ? [app.selectedCard] : [];
   renderSniffCards();
   // 目标与固件都跟着这次选择重算（`renderRunFirmwares` 会按卡片重填固件并同步目标）。
   renderRunCatalog(app.webCatalog || {}, true);
@@ -454,6 +500,7 @@ function renderPortStatus() {
       renderProgress: renderSniffProgress,
       renderPortStatus,
       select: selectSniffCard,
+      toggle: toggleSniffCard,
       sniff: sniffDevices,
       cardStep: sniffCardStep,
       wireWheel: wireSniffCardsWheel,

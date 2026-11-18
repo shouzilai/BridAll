@@ -71,6 +71,8 @@
   /* 一行布局里的宽度：折叠后的标签条与分隔条。
      ⚠️ 标签条明显窄于“最小可用宽度”（--pane-min-w），不然收起来反而占地。 */
   --rail-w: 26px;
+  /* 容器里折叠窗是**横向标题带**：高度用它（竖排的 --rail-w 只给主工作区用）。 */
+  --rail-h: 26px;
   --bar-w: 6px;
   /* D8：设备卡片之间的间隙（卡片宽度 = 可用宽 − 两个间隙 再除以 3 ⇒
      这个值只有一处，JS 的“逐卡滚动”也用它算一步有多远）。 */
@@ -2334,11 +2336,60 @@ label { user-select: none; }
 .log-grid[hidden] { display: none; }
 .device-stage-body > .log-grid { min-width: 0; max-width: 100%; overflow-x: auto; }
 
+/* 设备容器内部：三子窗**从上到下**堆叠（需求 §4「明确的布局与能力契约」/原型）。
+   容器本来就窄（两路各 ~600 px），横排会把两窗都压成不可读的窄条；
+   折叠窗在容器里变成一条**横向标题带**（原型里的 `▸ 解码日志`），不是竖排窄条 ——
+   竖条在容器里只有 26 px 宽，几乎点不到。 */
+.device-stage-body > .log-grid { flex-direction: column; }
+/* 容器里就是**三子窗**：工具输出与结构化事件窗不进容器（它们属于会话/诊断，见需求 §4）。 */
+.device-stage-body .log-grid > .log-pane[data-source="tool"],
+.device-stage-body .log-grid > .log-pane[data-source="events"] { display: none; }
+.device-stage-body .log-pane[data-collapsed="1"] {
+  flex: 0 0 var(--rail-h);
+  min-width: 0;
+  width: auto;
+}
+.device-stage-body .log-pane[data-collapsed="1"] .pane-row {
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 0 8px;
+}
+.device-stage-body .log-pane[data-collapsed="1"] .pane-title {
+  writing-mode: horizontal-tb;
+  text-orientation: initial;
+  letter-spacing: 0;
+}
+/* 容器里的折叠标题带悬停：**淡底色**即可。
+   ⚠️ 主工作区那条悬停用的是 `--pane-active-head`（深底），在竖排标签上是对的，
+   但放到容器里就成了“鼠标一过就一条黑横条”（用户 2026-11-18 反馈）。 */
+.device-stage-body .log-pane[data-collapsed="1"]:hover .pane-head,
+.device-stage-body .log-pane[data-collapsed="1"]:focus-visible .pane-head {
+  background: rgba(127, 127, 127, 0.16);
+}
+/* 三窗全展开时的高度：**收进一屏**。
+   ⚠️ 用 `height`（不是只给 `max-height`）：只限上限的话，子项的 `flex-basis:0`
+   会把整个工作区算成“内容高度 = 0”，三个窗全塔下来（实测 106 px）。
+   给定高度后，展开的窗按权重平分这 590 px，正文在窗内滚。 */
+.device-stage-body > .log-grid {
+  height: calc(100vh - 210px);
+  max-height: calc(100vh - 210px);
+  min-height: 0;
+}
+.device-stage-body .log-pane { min-height: 0; overflow: hidden; }
+.device-stage-body .log-pane > .log-lines { min-height: 0; overflow: auto; }
+/* 竖向堆叠时，分隔条是**横着**的（上下拖）。 */
+.device-stage-body .log-grid > .split-bar { cursor: row-resize; }
+
 /* 诊断窗（需求 §4）：工具输出与结构化事件默认**不在**主工作区里。
-   隐藏时剩下三个子窗把整行均分（宽度由布局算的 5 份在这里不适用）。 */
-.log-grid[data-diag="0"] > .log-pane[data-source="tool"],
-.log-grid[data-diag="0"] > .log-pane[data-source="events"] { display: none; }
-.log-grid[data-diag="0"] > .log-pane { flex: 1 1 0; width: auto !important; min-width: 0; }
+   隐藏时剩下三个子窗把整行均分（宽度由布局算的 5 份在这里不适用）。
+   ⚠️ 只限**主工作区**（`#logGrid`）：克隆出来的工作区也带 `data-diag="0"`，
+   以前这两条一起把它们也“均分”了 —— 折叠成标签的窗被拉成 `flex:1 1 0`，
+   宽度只剩 2 px（既读不到也点不到）。 */
+#logGrid[data-diag="0"] > .log-pane[data-source="tool"],
+#logGrid[data-diag="0"] > .log-pane[data-source="events"] { display: none; }
+#logGrid[data-diag="0"] > .log-pane { flex: 1 1 0; width: auto !important; min-width: 0; }
 
 /* 克隆工作区的“全屏”（已接的那个域）：只在这一份里生效，其他面板让位。 */
 .device-stage-body .log-grid[data-fullscreen="stage"] > .log-pane:not([data-source="stage"]),

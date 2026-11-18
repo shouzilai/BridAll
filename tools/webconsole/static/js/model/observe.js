@@ -38,6 +38,18 @@
     return cards.find((card) => sniffCardKey(card) === key) || null;
   }
 
+  /* 本次嗅探里选中的**多张**卡片（用户口径 2026-11-18：单击选中、再单击取消，选完一起连接）。
+   * 与 `selectedSniffCard()` 同源：都按 key 去当轮的 `last.cards` 里重找 —— 轮询会整块换掉 `sniff`。 */
+  function selectedSniffCards() {
+    const last = (app.sniff && app.sniff.last) || null;
+    const cards = last && Array.isArray(last.cards) ? last.cards : [];
+    const keys = Array.isArray(app.selectedCards) ? app.selectedCards.map((one) => String(one.key || "")) : [];
+    if (!keys.length) return [];
+    return keys
+      .map((key) => cards.find((card) => sniffCardKey(card) === key))
+      .filter(Boolean);
+  }
+
   /* 服务端为这张卡片算好的**逐固件兼容性结论**（`/api/state.sniff.cards[].firmwares`）。
    * ⚠️ 它是**对象列表**（`{firmware_id, allowed, reason, first_flash, target_id, project}`），
    *    **不是** id 列表：服务端把每一份固件都列出来并给出结论与理由。
@@ -69,6 +81,14 @@
     const card = app.selectedCard;
     if (!card) return null;
     return { scan_seq: Number(card.scan_seq) || 0, port: String(card.port || "") };
+  }
+
+  /* 多选时一次要连的那几台：每台一份 `{scan_seq, port}`（按用户勾选的顺序）。 */
+  function runDeviceSelections() {
+    const rows = Array.isArray(app.selectedCards) ? app.selectedCards : [];
+    return rows
+      .filter((card) => card && card.port)
+      .map((card) => ({ scan_seq: Number(card.scan_seq) || 0, port: String(card.port || "") }));
   }
 
   /* 目标适配 / D10（需求 §12.3）：进度快照 → 页面上那一行。
@@ -441,7 +461,8 @@
     observeCombination, sessionEvidenceLink, OBSERVE_TROUBLE_STATES, observeNotice,
     observeSelectionNote,
     sniffCardKey,
-    selectedSniffCard, sniffCardFirmwares, sniffCardFirmwareWhy, runDeviceSelection,
+    selectedSniffCard, selectedSniffCards, sniffCardFirmwares, sniffCardFirmwareWhy,
+    runDeviceSelection, runDeviceSelections,
     SNIFF_PROGRESS_STATES, sniffProgressModel,
     /* 观察目标下拉的一个选项，以及“要不要重建这个下拉框”的签名。 */
     jointTimeAxis, jointTimeSay,

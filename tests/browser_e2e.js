@@ -78,7 +78,23 @@ async function cardByPort(page, port) {
 }
 
 /** 选中一张卡片，并等到“连接”按钮可用。 */
+/** 把卡片上的勾选全部取消（用户口径 2026-11-18：单击是**切换**，会累积）。 */
+async function clearCardSelection(page) {
+  await page.evaluate(() => {
+    for (const box of Array.from(document.querySelectorAll('#sniffCards .sniff-card input'))) {
+      if (box.checked) box.click();
+    }
+  });
+  await page.waitForFunction(
+    () => Array.from(document.querySelectorAll('#sniffCards .sniff-card input'))
+      .every((box) => !box.checked),
+    null, { timeout: 10000 },
+  );
+}
+
 async function pickCard(page, card, name) {
+  /* ⚠️ 多选之后“点一张卡”是切换它自己的勾选，不再自动取消上一张 ⇒ 先清空，再选这一张。 */
+  await clearCardSelection(page);
   await card.click();
   await page.waitForFunction(
     () => {
@@ -1168,6 +1184,7 @@ async function runDesktop(browser) {
   if (declaredCard) {
     await pickCard(page, declaredCard, '台架点名的口');
   } else if (!genericCard) {
+    await clearCardSelection(page);
     await page.locator('#sniffCards .sniff-card').first().click();
   }
 
@@ -2048,9 +2065,46 @@ async function runDesktop(browser) {
     JSON.stringify(cloneFold),
   );
 
-  /* 分栏拖拽（需求 §4「原窗口完整能力」）：克隆容器里也要能拖分隔条改两窗宽度。
+  /* 布局方向（需求 §4「每个设备容器内部从上到下依次为…」+ 原型）：容器里三子窗**竖排**，
+     折叠的收成一条**横向标题带**（不是主工作区那种竖排窄条，也不是横排两栏）。 */
+  const stageStack = await page.evaluate(() => Array.from(document.querySelectorAll('.device-stage'))
+    .map((stage) => {
+      const clone = stage.querySelector('.log-grid[data-stage="preview"]');
+      if (!clone) return { id: String(stage.dataset.instanceId || ''), ok: false, why: '没有工作区' };
+      const panes = ['stage', 'raw', 'decoded']
+        .map((source) => clone.querySelector(`.log-pane[data-source="${source}"]`))
+        .filter(Boolean);
+      const boxes = panes.map((pane) => {
+        const rect = pane.getBoundingClientRect();
+        return {
+          source: pane.dataset.source, collapsed: pane.dataset.collapsed,
+          x: Math.round(rect.x), y: Math.round(rect.y),
+          w: Math.round(rect.width), h: Math.round(rect.height),
+        };
+      });
+      const sameLeft = new Set(boxes.map((box) => box.x)).size === 1;
+      const increasing = boxes.every((box, index) => index === 0 || box.y > boxes[index - 1].y);
+      const cloneWidth = clone.getBoundingClientRect().width;
+      const railsHorizontal = boxes.filter((box) => box.collapsed === '1')
+        .every((box) => box.h > 18 && box.h < 60 && box.w > cloneWidth * 0.8);
+      return {
+        id: String(stage.dataset.instanceId || ''),
+        flexDirection: getComputedStyle(clone).flexDirection,
+        boxes, sameLeft, increasing, railsHorizontal,
+        ok: getComputedStyle(clone).flexDirection === 'column' && boxes.length === 3
+          && sameLeft && increasing && railsHorizontal,
+      };
+    }));
+  check(
+    '[M3b] 每台容器的三子窗从上到下堆叠，折叠窗是一条横向标题带（不是 2px 竖条）',
+    stageStack.length >= 2 && stageStack.every((row) => row.ok === true),
+    JSON.stringify(stageStack),
+  );
+
+  /* 分栏拖拽（需求 §4「原窗口完整能力」）：克隆容器里也要能拖分隔条改两窗大小。
+     容器里三窗是竖排的 ⇒ 拖的是上下（高度），不是左右。
      这里验三件事：①这一份真的**有可拖的分隔条**（引擎按实例摆了，不是 hidden 的空壳）；
-     ②拖完这一份相邻两窗的宽度权重变了；③**主工作区与另一份工作区的宽度一点没动**。
+     ②拖完这一份相邻两窗的尺寸权重变了；③**主工作区与另一份工作区的尺寸一点没动**。
      ⚠️ 拖动用**真鼠标**（`page.mouse`）而不是合成 PointerEvent：分隔条靠指针捕获与位移阈值，
      合成事件不经过浏览器的捕获流程，测不出“真的能拖”。 */
   const cloneSplitProbe = await page.evaluate(() => {
@@ -2083,7 +2137,8 @@ async function runDesktop(browser) {
   if (cloneSplitProbe.ok === true) {
     await page.mouse.move(cloneSplitProbe.x, cloneSplitProbe.y);
     await page.mouse.down();
-    await page.mouse.move(cloneSplitProbe.x + 90, cloneSplitProbe.y, { steps: 6 });
+    /* 竖向拖动：容器里三窗是上下堆叠的（`flex-direction: column`）。 */
+    await page.mouse.move(cloneSplitProbe.x, cloneSplitProbe.y + 60, { steps: 6 });
     await page.mouse.up();
     await page.waitForTimeout(1300);   // 行内排布每 2 s 也会重算：等一拍确认宽度是“留下来的”
   }
@@ -2712,6 +2767,8 @@ async function runNarrow(browser) {
 
   const narrowCard = (expectedPort ? await cardByPort(page, expectedPort) : null)
     || page.locator('#sniffCards .sniff-card').first();
+  /* ⚠️ 多选之后卡片是切换勾选：先清空上一屏留下的勾选，这一屏只连一台。 */
+  await clearCardSelection(page);
   await narrowCard.click();
   try {
     await page.waitForFunction(
