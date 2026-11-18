@@ -852,6 +852,9 @@ const deviceWorkspace = createDeviceWorkspaceFeature({
     store: {
       createLogStore: globalThis.PWModelLogStore.createLogStore,
       setPaused: globalThis.PWModelLogStore.setPaused,
+      /* 「离底 8 px 之内 = 在看尾巴」这条规则与主工作区**同一份实现**：
+         容器的行容器也接同一个 scroll 监听，自己维护自己那份 store 的 `followTail`。 */
+      setFollowState: globalThis.PWModelLogStore.setFollowState,
     },
     dom: { createStoreDomFeature: globalThis.PWFeatureStoreDom.createStoreDomFeature },
     /* 已接的域：用**真身工厂**（不另写投影/搜索），每个工作区各建一份、各绑自己的 store 与 DOM。 */
@@ -1405,6 +1408,8 @@ const liveStream = createLiveStreamFeature({
     refreshRuns: (...args) => serverState.refreshRuns(...args), refreshState: (...args) => serverState.refreshState(...args), showMessage: (...args) => toast.showMessage(...args), stageBag: (...args) => logViews.stageBag(...args), storeFor: (...args) => logViews.storeFor(...args), updateButtons: (...args) => serverState.updateButtons(...args), viewFor: (...args) => logViews.viewFor(...args),
     /* DOM 层域装配在后 ⇒ 延迟取。 */
     settle: (...args) => storeDom.settle(...args),
+    /* 每设备一份工作区：这一行也推给**它那一台**的容器（容器里走同一套 settle/贴尾）。 */
+    pushInstanceLine: (...args) => deviceWorkspace.pushInstanceLine(...args),
     /* 行号基准域装配在后 ⇒ 延迟取。 */
     appendEvents: (...args) => lineBase.appendEvents(...args),
     feed: (...args) => lineBase.feed(...args),

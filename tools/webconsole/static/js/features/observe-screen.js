@@ -600,8 +600,18 @@ function renderDeviceStages(rows, focused) {
       .map((row) => (typeof row === "string" ? row : row && row.text))
       .filter((one) => one !== null && one !== undefined);
     try {
+      /* ⚠️ 容器每 2 s 重画：**已经把这一份工作区放在里面时不要再 `replaceChildren`** ——
+         把根节点摘下来再挂回去，`.log-lines` 的 `scrollTop` 会归零，
+         于是“用户每滚到下面就被拽回最上面”（2026-11-18 实测：手动滚到 6940，1.2 s 后又是 0）。
+         行由**事件**逐条喂进来（`pushInstanceLine`），不再靠这里的快照重推。 */
+      if (!body.querySelector(`[data-workspace="inst-${routeId}"]`)) body.replaceChildren();
       mountRouteWorkspace(grid, `inst-${routeId}`, body);
-      syncRouteLines(`inst-${routeId}`, "raw", texts);
+      /* 只给**刚立起来**的那一份做一次回填（`app.instanceLines` 只留了最近 400 行）。
+         之后新到的行走 SSE 事件那一路径 —— 与主工作区同一套 `settle`/贴尾规则。 */
+      if (body.dataset.backfilled !== "1") {
+        syncRouteLines(`inst-${routeId}`, "raw", texts);
+        body.dataset.backfilled = "1";
+      }
       /* 证据归属（需求 §4）：这一份工作区的下载链接要指向**这一路自己**的会话；
          同时告诉它这一路的口与连没连上（键盘接管与发送靠这两项）。 */
       evidenceRouteWorkspace(

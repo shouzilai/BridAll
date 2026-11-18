@@ -22,7 +22,7 @@
       acceptItem, beijingClock, isWatched, lineTime, markRendered, resetView, trimSource,
       visibleItem, visibleLineText,
     } = models.log;
-    const { createLogStore, setPaused } = models.store;
+    const { createLogStore, setPaused, setFollowState } = models.store;
     const { createStoreDomFeature } = models.dom;
     /* 已接的功能域：**用真身**（同一个工厂），不另写一份投影/搜索实现。 */
     const {
@@ -357,6 +357,17 @@
         }
         if (source.tailBtn) source.tailBtn.addEventListener("click", () => jumpLatest(entry, id));
         if (source.pill) source.pill.addEventListener("click", () => jumpLatest(entry, id));
+        /* —— 贴尾 / 不贴尾：与主工作区**同一条规则**（离底 8 px 之内算“在看尾巴”）。
+           ⚠️ 容器以前没接这个监听：`followTail` 永远是建 store 时的 `true`，
+              于是“用户滚上去读旧行”这件事窗口根本不知道（2026-11-18 用户实测：
+              手动滚到下面，下一批数据一到又回最上面）。 */
+        if (source.el) {
+          source.el.addEventListener("scroll", () => {
+            const el = source.el;
+            setFollowState(store, id, el.scrollTop + el.clientHeight >= el.scrollHeight - 8);
+            refreshControls(entry);
+          });
+        }
         /* —— 子窗折叠（需求 §4：折叠后保留可操作标题，展开恢复这一窗）：
            走**布局引擎的手势**（`wirePaneRails`：双击工具条行收起、点标签展开、双击标签全展开），
            不再在这里另写一份 `data-collapsed` 的直接读写 —— 那会和引擎每轮的排布抢写。 */
@@ -497,6 +508,12 @@
       for (const id of SOURCE_IDS) {
         const source = entry.store.sources[id];
         if (!source) continue;
+        /* 还没画出来的行（批处理路径 / 暂停之后）：这一拍补画。
+           ⚠️ 必须在这里补：事件路径在 `defer` 时只进模型不碰 DOM（与主工作区一致）。 */
+        if (!source.paused && source.lines.length > source.rendered) {
+          entry.domFeature.renderPending(entry.store, id);
+          if (source.el && source.followTail) source.el.scrollTop = source.el.scrollHeight;
+        }
         /* 落后多少行 = 模型行数 − 已画行数（暂停 / 没看过的那部分）。不另立一份计数。 */
         source.pending = Math.max(0, source.lines.length - source.rendered);
       }
@@ -549,8 +566,43 @@
     }
 
     /**
+     * 一条行事件直接落到**它那一台**的窗口里（与主工作区同一条路径：先改模型、再 `settle`）。
+     * @param {string} instanceId SSE 上的 `instance_id`（不带 `inst-` 前缀）
+     */
+    function pushInstanceLine(instanceId, sourceId, text, { continuation = false, defer = false } = {}) {
+      const id = String(instanceId || "").trim();
+      if (!id) return 0;                       // 没有实例号：不编一个“默认设备”出来
+      const entry = mounted.get(`inst-${id}`);
+      if (!entry) return 0;                    // 这一台没有容器（单设备 / 没在画）
+      const source = entry.store.sources[sourceId];
+      if (!source) return 0;
+      const line = String(text == null ? "" : text);
+      /* 续行（一条长行被拆成两次读）：接在**最后一行**上，不另起一行。
+         重画走 `renderView`（与主工作区 `continueLine` 同一套：先存滚动位置，不贴尾就还回去）。 */
+      if (continuation && source.lines.length) {
+        source.lines[source.lines.length - 1] += line;
+        if (!source.paused) {
+          const keep = source.el ? source.el.scrollTop : 0;
+          entry.domFeature.renderView(entry.store, sourceId);
+          if (source.el && !source.followTail) source.el.scrollTop = keep;
+        }
+        refreshControls(entry);
+        return 0;
+      }
+      source.lines.push(line);
+      if (Array.isArray(source.seqs)) source.seqs.push(null);
+      /* `defer` = 这一批里还有别的行，等下再画（与主工作区分批路径同一口径）。 */
+      if (defer) return 0;
+      return entry.domFeature.settle(entry.store, sourceId, 1);
+    }
+
+    /**
      * 把“这一路最新的行”同步进它的工作区：**按条数增量**（每 2 s 重画一次，整批重推会让
      * 同一行出现 N 次）。
+     * ⚠️ 现在只用在**刚立起一份容器时的一次回填**上：实时行由 `pushInstanceLine()` 按事件推送。
+     *    以前它是每 2 s 的主路径，但 `app.instanceLines` 是个 400 行的有界缓冲、
+     *    `seen` 是水涨船高的条数 —— 到 400 行之后 `all.length <= seen` 永远成立，
+     *    于是屏幕永远停在最陈旧的那 400 行。
      */
     function syncLines(key, sourceId, texts) {
       const name = String(key || "").trim();
@@ -586,7 +638,8 @@
     }
 
     return Object.freeze({
-      domFor, lineCount, keys, mount, pushLines, refreshControls, scopedClone, setEvidence, setRoute,
+      domFor, lineCount, keys, mount, pushInstanceLine, pushLines, refreshControls, scopedClone,
+      setEvidence, setRoute,
       syncLines, unmount,
     });
   }

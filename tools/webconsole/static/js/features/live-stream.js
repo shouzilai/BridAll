@@ -37,6 +37,7 @@
       receivingStore, refreshRuns, refreshState, renderAssertions, renderMetrics, renderObserve,
       renderPanic, renderRunMeta, renderStepCards, renderSteps, renderTestResults, resetSources,
       settle, showMessage, stageBag, storeFor, termFeedEvent, updateButtons, useLiveStageBatch, viewFor,
+      pushInstanceLine,
     } = hooks;
 
 /* --------------------------------------------------------------------- SSE */
@@ -268,6 +269,13 @@ function applyEvent(event, touched) {
         add("raw", feed(store, "raw", event.line, event.ts, { defer, lineNo: event.line_no }));
       }
       noteInstanceLine(event);
+      /* 这一行也是**那一台设备容器**里的行（需求 §4）：按事件到达就把行推过去，
+         容器里走的是同一套 `settle`（贴尾/裁旧/未读药丸）。
+         ⚠️ 以前容器只靠每 2 s 从**有界缓冲**重推一遍（只留 400 行、推进用“看过多少条”记账）
+            —— 到 400 行之后再也不推，屏幕上永远是最陈旧的那 400 行（用户 2026-11-18）。 */
+      if (typeof pushInstanceLine === "function") {
+        pushInstanceLine(event.instance_id, "raw", event.line, { continuation: Boolean(event.continuation), defer });
+      }
       // 终端视图只吃下一行的 `term`（实时字节块）：行事件再喂一次就会双喂（实测字符被打散）。
       break;
     case "term":
@@ -276,6 +284,9 @@ function applyEvent(event, touched) {
       break;
     case "decoded":
       add("decoded", feed(store, "decoded", event.line, event.ts, { defer, lineNo: event.line_no }));
+      if (typeof pushInstanceLine === "function") {
+        pushInstanceLine(event.instance_id, "decoded", event.line, { defer });
+      }
       break;
     case "app_events":
       // 事件只追加未见过的行；视图是否跟着走由暂停/离底状态决定。

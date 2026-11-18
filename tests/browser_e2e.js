@@ -1709,6 +1709,77 @@ async function runDesktop(browser) {
     JSON.stringify(cloneMenu),
   );
 
+  /* 贴尾与“不许被拽走”（用户 2026-11-18：一有数据就顶一下 / 滚到下面又被顶回最上面）：
+     ①容器里的行**按事件到达**接着长（不是每 2 s 从有界缓冲重推一次就停在最旧的 400 行）；
+     ②用户滚上去读旧行时，新数据**不许**把他拽回顶部；
+     ③滚回底部之后又开始跟尾。 */
+  const cloneFollow = await page.evaluate(async (wanted) => {
+    const stages = Array.from(document.querySelectorAll('.device-stage'));
+    const stage = stages.find((row) => row.dataset.instanceId === wanted);
+    const pane = stage ? stage.querySelector('.log-pane[data-source="raw"]') : null;
+    const el = pane ? pane.querySelector('.log-lines') : null;
+    if (!el) return { ok: false, reason: '没有这一路的工作区' };
+    const read = () => ({
+      rows: el.children.length,
+      top: Math.round(el.scrollTop),
+      h: el.scrollHeight,
+      atBottom: el.scrollTop + el.clientHeight >= el.scrollHeight - 8,
+      last: String((el.children[el.children.length - 1] || {}).textContent || ''),
+    });
+    const send = async (tag, count = 3) => {
+      for (let index = 0; index < count; index += 1) {
+        await fetch('/api/observe/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode: 'text', text: `${tag}-${index}`, line_ending: 'crlf', instance_id: wanted,
+          }),
+        });
+      }
+    };
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    /* ⚠️ 先灌够**能溢出**的行数：内容比窗格矮时，“在不在底部”恒为真，
+       下面三条都会变成什么都没证明的假绿（第一版就是这么绿的）。 */
+    await send('flood', 40);
+    await wait(3000);
+    const primed = read();
+    if (primed.h <= primed.h - 1 || el.scrollHeight <= el.clientHeight + 40) {
+      return { ok: false, reason: '内容没有溢出这一窗，跟尾判据无从谈起', primed, client: el.clientHeight };
+    }
+    /* ① 先滚到底（跟尾态），再发一批：行要长，最后一行要是刚发的那批 */
+    el.scrollTop = el.scrollHeight;
+    el.dispatchEvent(new Event('scroll'));
+    const before = read();
+    await send('follow-a');
+    await wait(2500);
+    const grown = read();
+    /* ② 滚到最上面读旧行：再发一批，位置不许被拽走（旧代码每 2 s 重挂根节点 ⇒ 归零，
+       这条“通过”是假的；所以这里同时要求**高度确实长了**才认）。 */
+    el.scrollTop = 0;
+    el.dispatchEvent(new Event('scroll'));
+    const parked = read();
+    await send('follow-b');
+    await wait(2500);
+    const stayed = read();
+    /* ③ 滚回底部：再发一批，应当继续跟尾 */
+    el.scrollTop = el.scrollHeight;
+    el.dispatchEvent(new Event('scroll'));
+    await send('follow-c');
+    await wait(2500);
+    const tailed = read();
+    return {
+      before, grown, parked, stayed, tailed,
+      ok: grown.rows > before.rows && /follow-a/.test(grown.last) && grown.atBottom === true
+        && stayed.rows > parked.rows && stayed.h > parked.h && stayed.top <= 2
+        && tailed.atBottom === true && /follow-c/.test(tailed.last),
+    };
+  }, second.instanceId);
+  check(
+    '[M3b] 容器里的原始串口按事件跟尾：滚上去读旧行时不被拽回顶，滚回底部继续跟',
+    cloneFollow.ok === true,
+    JSON.stringify(cloneFollow),
+  );
+
   /* 已接的域：全屏。点克隆里那一份的「全屏」⇒ 只有这一窗在，再点回来三窗都在；
      主工作区的全屏状态**不受影响**（两份工作区各看各的）。 */
   const cloneFull = await page.evaluate(async () => {
