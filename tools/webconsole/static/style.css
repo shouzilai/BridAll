@@ -2368,14 +2368,15 @@ label { user-select: none; }
 .device-stage-body .log-pane[data-collapsed="1"]:focus-visible .pane-head {
   background: rgba(127, 127, 127, 0.16);
 }
-/* 三窗全展开时的高度：**收进一屏**。
-   ⚠️ 用 `height`（不是只给 `max-height`）：只限上限的话，子项的 `flex-basis:0`
-   会把整个工作区算成“内容高度 = 0”，三个窗全塔下来（实测 106 px）。
-   给定高度后，展开的窗按权重平分这 590 px，正文在窗内滚。 */
+/* 容器高度：**确定一屏、三窗平分**（用户 2026-11-18：“三窗都展开占不下”+“底部留一截没用上”）。
+   ⚠️ 必须是确定 `height`：只给 `max-height` 时子项是按内容高的，三窗加起来就出屏；
+      而只要不把网格的 `min-height` 清 0（上一版这么干过，整个工作区塔成 106 px），
+      给定高度 + 子项 `min-height:0` 就能让展开的窗平分这一屏。
+   ⚠️ 不要把 `padding-bottom` 也留给网格：那会变成窗格与容器底边之间那一截空隙。 */
 .device-stage-body > .log-grid {
-  height: calc(100vh - 210px);
-  max-height: calc(100vh - 210px);
-  min-height: 0;
+  height: calc(100vh - 150px);
+  min-height: calc(var(--rail-h) * 2 + 160px);
+  padding-bottom: 0;
 }
 .device-stage-body .log-pane { min-height: 0; overflow: hidden; }
 .device-stage-body .log-pane > .log-lines { min-height: 0; overflow: auto; }

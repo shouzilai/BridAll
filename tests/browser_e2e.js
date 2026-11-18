@@ -2101,6 +2101,17 @@ async function runDesktop(browser) {
     JSON.stringify(stageStack),
   );
 
+  /* 设备名只说事实（工程理念：身份未知就写身份未知，不拿适配器型号冒充设备名）。
+     未登记的口，容器标题应该是**口**（`socket://…`），不是系统报的 USB 桥名字。 */
+  const stageHeads = await page.evaluate(() => Array.from(document.querySelectorAll('.device-stage'))
+    .map((stage) => String((stage.querySelector('.device-stage-head') || {}).textContent || '').trim()));
+  check(
+    '[M3b] 容器标题不拿 USB 桥型号冒充设备名（未登记的口就写口）',
+    stageHeads.length >= 2
+      && stageHeads.every((text) => !/USB to UART|USB-SERIAL|CP210|FT232/i.test(text)),
+    JSON.stringify(stageHeads),
+  );
+
   /* 分栏拖拽（需求 §4「原窗口完整能力」）：克隆容器里也要能拖分隔条改两窗大小。
      容器里三窗是竖排的 ⇒ 拖的是上下（高度），不是左右。
      这里验三件事：①这一份真的**有可拖的分隔条**（引擎按实例摆了，不是 hidden 的空壳）；

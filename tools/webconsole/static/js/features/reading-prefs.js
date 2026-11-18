@@ -265,6 +265,25 @@ function alignReadingPosition() {
   const ws = $("logWorkspace");
   const grid = $("logGrid");
   if (!ws || !grid) return;
+  /* ⚠️ 多设备时主工作区是**收起来**的（`hidden`），可测出来全是 0 —— 以前会算出
+     一个荒谬的阅读高度（实测 3626px），用户 2026-11-18 看到的就是“底下一截没用到”。
+     容器模式下“阅读位”能做且应该做的事只有一件：把这台容器的底边对齐到浏览器底部
+     （高度由容器自己的规则管）；这里就只做这一件，不写阅读高度。 */
+  const stages = Array.from(document.querySelectorAll(".device-stage"))
+    .filter((stage) => stage.querySelector(".log-grid"));
+  const visible = stages.find((stage) => stage.dataset.focused === "1") || stages[0] || null;
+  const containerGrid = visible ? visible.querySelector(".log-grid") : null;
+  if (containerGrid && containerGrid.getBoundingClientRect().height > 0) {
+    clearReadingHeight();
+    const bottom = Math.round(containerGrid.getBoundingClientRect().bottom + window.scrollY);
+    const target = Math.max(0, bottom - (window.innerHeight - READING_BOTTOM_GAP));
+    window.scrollTo(0, Math.min(target, Math.max(0, document.documentElement.scrollHeight
+      - window.innerHeight)));
+    alignHint(stages.length > 1
+      ? `已把聚焦那台容器的底边对到浏览器底部（${stages.length} 台并排，高度由容器规则管）`
+      : "已把容器的底边对到浏览器底部（高度由容器规则管）");
+    return;
+  }
   // 从零算：上一次的调整会改变页面高度，不清掉量到的就是上一版的产物。
   clearReadingHeight();
   // 先重算“工作台栏与四窗之间那几行占掉多少”——用户点这个按钮时，全文件搜索栏/结果列表
