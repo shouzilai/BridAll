@@ -1362,6 +1362,37 @@ def check_raw_terminal_view() -> None:
         "",
     )
 
+    # 「hooks 漏接」这一类错：功能域从 `hooks` 里解构出来的名字，组合根装配时**必须**真的给上。
+    # 漏一个，调用点就是 `undefined is not a function`，而它不一定当场报警 ——
+    # 2026-11-19 真机：`line-base.js` 的 `continueLine` 要 `renderView` 把改过的最后一行
+    # 重画一遍，组合根漏了这一格 ⇒ 续行只改模型、DOM 停在第一截：行视图里敲字符只出现
+    # 第一个字母，终端视图（走 `term` 字节块）却一切正常。所以这里**逐个功能域**核对，
+    # 而不是只盯 `renderView` 一个名字。
+    missing_hooks = []
+    for feature_path in sorted((CONSOLE_DIR / "static" / "js" / "features").glob("*.js")):
+        feature_text = feature_path.read_text(encoding="utf-8")
+        factory = re.search(r"function (create\w+Feature)\(", feature_text)
+        names = re.search(r"const \{([^}]*)\} = hooks;", feature_text, re.S)
+        if not factory or not names:
+            continue
+        call = re.search(
+            re.escape(factory.group(1)) + r"\(\{(.*?)\n\}\);", app_js, re.S
+        )
+        if not call:
+            missing_hooks.append(f"{feature_path.name}：组合根没装配")
+            continue
+        for name in (part.strip() for part in names.group(1).split(",")):
+            if not name:
+                continue
+            # 两种写法都算给上了：`name: ...`（包一层）与 `name,`（对象简写）。
+            if not re.search(r"(?:^|[\s{,])\s*%s\s*[:,}]" % re.escape(name), call.group(1), re.M):
+                missing_hooks.append(f"{feature_path.name} → {name}")
+    check(
+        "每个功能域从 hooks 解构出来的名字，组合根都真的给上了（漏一个就是静默不重画）",
+        not missing_hooks,
+        "；".join(missing_hooks),
+    )
+
 
     moved = [
         "termState", "termReset", "terminalOn", "setTerminalView", "backfillTerminalRows",

@@ -626,6 +626,10 @@ const lineBase = createLineBaseFeature({
     /* DOM 层域装配在后 ⇒ 延迟取。 */
     rebuildSource: (...args) => storeDom.rebuildSource(...args),
     settle: (...args) => storeDom.settle(...args),
+    /* ⚠️ `continueLine`（半行续写）**靠它把改过的最后一行重画一遍**：漏了这一格，
+     *    续行只改了模型、DOM 停在那一行的第一截 —— 真机表现就是"敲字符只在行视图里
+     *    出现第一个字母，后面的都不见了"，而终端视图（走 `term` 字节块）一切正常。 */
+    renderView: (...args) => storeDom.renderView(...args),
     /* 区间窗口域与派生视图域装配在后 ⇒ 延迟取。 */
     cancelWindow: (...args) => rangeWindow.cancelWindow(...args),
     eventLine: (...args) => derivedViews.eventLine(...args),
