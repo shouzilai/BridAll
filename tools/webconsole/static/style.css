@@ -2395,6 +2395,18 @@ label { user-select: none; }
 }
 .device-stage-body .log-pane { min-height: 0; overflow: hidden; }
 .device-stage-body .log-pane > .log-lines { min-height: 0; overflow: auto; }
+/* 标题行别在中间留一截空洞（用户 2026-11-22：容器里「原始串口」那一栏中间空着一大片）。
+   原因：`.pane-tools` 带 `margin-left: auto`（把它推到最右），而「▾ / 全屏」留在左边 ——
+   两者之间那一截就是纯空白：417 px 的窗里空 **81 px**，容器宽到 700 px 时更刺眼。
+   容器里让**标题**吃掉富余宽度 ⇒ 所有控件连成一段贴右，空白归到标题一侧，
+   看起来就是一条正常的标题栏（主工作区不动：那里的洞本来就不明显，也一直是这个观感）。 */
+.device-stage-body .pane-row > .pane-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* 「选项」面板是**绝对定位**的弹出层，而上面这一条 `overflow: hidden` 会把它裁掉：
    窗格矮的时候实测只剩 35 px 可见（面板 164 px，被裁 130 px）—— 用户看到的就是
    “选项点了弹出个残块”。窗格本身该裁的是日志，不是弹出层，所以：
