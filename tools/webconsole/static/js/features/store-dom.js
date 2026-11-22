@@ -198,6 +198,20 @@ function dropOldestNodes(source) {
   return removed;
 }
 
+/* 空态说明（**不是行节点**）：一窗什么都没有时，写一句“为什么空”。
+ * 造 DOM 的代码统一留在这一层 —— 组合根与每设备容器都不自己 `createElement`，
+ * 否则“第二份工作区复用同一套行渲染”这条边界就守不住了。 */
+function showEmptyHint(host, text) {
+  if (!host) return null;
+  const old = host.querySelector(":scope > .stage-empty");
+  if (old) old.remove();
+  const node = document.createElement("div");
+  node.className = "stage-empty";
+  node.textContent = String(text || "");
+  host.appendChild(node);
+  return node;
+}
+
 function settle(store, id, added) {
   const source = store.sources[id];
   // 正在收数据的那一份可能**不在眼前**（比如在看离线包时实时还在跑）：
@@ -224,7 +238,7 @@ function settle(store, id, added) {
 
     return Object.freeze({
       appendLineBody, buildLineNode, dropOldestNodes, highlighted, lineTimeLabel, pruneViewState,
-      rebuildSource, renderPending, renderView, settle,
+      rebuildSource, renderPending, renderView, settle, showEmptyHint,
     });
   }
 

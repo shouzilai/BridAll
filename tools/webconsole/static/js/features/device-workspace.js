@@ -314,6 +314,15 @@
       entry.dock.apply();
       entry.command.wireConsoleInput();
       wireControls(root, entry);
+      /* 「测试阶段」这一窗在这一份里**永远是空的**（卡片域没接，容器的阶段卡只存在于
+         主工作区那一份）。空着可以，但**必须说明为什么空** —— 用户 2026-11-22 圈出的
+         那条空白就是它：展开之后一片全白，看不出“是没有卡片”还是“坏了”。
+         ⚠️ 节点由 DOM 域造（`showEmptyHint`）：这一层不许自己 `createElement`，
+            否则“第二份工作区复用同一套行渲染”这条边界就破了（卫生判据就盯这句）。 */
+      entry.domFeature.showEmptyHint(
+        entry.dom("pane-stage"),
+        "这一台还没有阶段卡：跑一轮受控用例（或在历史里打开一次 run）就会出现",
+      );
       /* 容器里的筛选行**默认展开**：「选项」面板、搜索框、排除、只看错误都在那一行里，
          主工作区收起它是因为用户自己表过态（`prefs.folded`），而容器里从没有过默认值 ——
          跟着主工作区抄一份“收起”，结果就是整排阅读能力默认不可见。
@@ -568,6 +577,21 @@
       /* 行内排布（宽度权重 / 标签顺序 / 分隔条显隐）也由这一份的布局引擎算：
          容器重画、窄屏切换、折叠变化都靠这一拍跟上去。 */
       if (entry.layoutApi) entry.layoutApi.applyRowLayout(entry.store);
+      /* 「测试阶段」在这一份里**永远是空的**（卡片域没接）：空的时候不许它按 flex 份额
+         占着日志的高度。用户 2026-11-22 圈出的那条空白就是它 —— 展开之后整块都是空的，
+         而它本来就没有东西可画。空 ⇒ 只占内容高（标题行 + 一行说明），高度全还给日志。
+         ⚠️ 必须放在 `applyRowLayout` **之后**：引擎每一拍都会重写 `flexGrow`。 */
+      const stageSource = entry.store.sources.stage;
+      if (stageSource && stageSource.pane) {
+        const stageEmpty = !(stageSource.lines ? stageSource.lines.length : 0);
+        if (stageEmpty && stageSource.pane.dataset.collapsed !== "1") {
+          /* `0 0 auto` = 不占份额、不压缩、按内容高：标题行 + 那一句说明。
+             （只写 `flexGrow/flexBasis` 时仍会被 flex-shrink 压到装不下那句说明。） */
+          stageSource.pane.style.flex = "0 0 auto";
+        } else {
+          stageSource.pane.style.flexBasis = "";
+        }
+      }
       entry.controls.updateLogIndicators(entry.store);
     }
 
