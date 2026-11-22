@@ -138,6 +138,18 @@
          节点、行、控件全在，但尺寸是 0）。这一份必须自己露出来。 */
       root.hidden = false;
       if (container) container.appendChild(root);
+      /* 命令输入行在模板里长在**「解码日志」窗格的底部**；容器里那一窗默认是收起的
+         （需求 §4），于是这一路的命令框**永远看不见也敲不到** —— 用户 2026-11-22 报的
+         “原始串口无法敲回车回显”就是这个：`#observeCmdInput--inst-…` 存在、可聚焦，
+         但祖先是 `display:none`（`.log-pane[data-collapsed="1"] .cmd-dock`）。
+         容器把底栏**提到整份工作区域的底部**：不管哪几窗收着，输命令的地方都在。
+         ⚠️ 只挪节点、不改结构语义：`--pane-foot-h` 仍由 `syncFootHeight()` 写在解码窗上（不再被用到），
+            dock 自己的高度/折叠仍由 dock 域管。
+         ⚠️ `root` 本身就是克隆出来的 `.log-grid`（模板根），所以先用 matches 判一次，
+            写 `root.querySelector(".log-grid")` 会拿到 null，底栏就静默不挪（实测踩过）。 */
+      const foot = root.querySelector(".pane-foot");
+      const grid = root.matches && root.matches(".log-grid") ? root : root.querySelector(".log-grid");
+      if (foot && grid && foot.parentElement !== grid) grid.appendChild(foot);
       const store = createLogStore();
       const dom = domFor(name);
       for (const id of SOURCE_IDS) {
@@ -330,6 +342,9 @@
       entry.dock.wire();
       entry.dock.apply();
       entry.command.wireConsoleInput();
+      /* 刚立起来这一刻就按这一路的状态定一次可用性：否则要等下一拍 `setRoute()`（≤2 s），
+         期间命令框还带着克隆来的旧 `disabled`。 */
+      applySendState(entry);
       wireControls(root, entry);
       /* 三个窗（测试阶段 / 原始串口 / 解码日志）都有“还没东西”的时候。空着可以，但不许：
          （1）白占一块高度（用户 2026-11-22：“这部分空间为什么要留下来？”）；
@@ -540,8 +555,30 @@
       if (!entry || !entry.state || !entry.state.observe) return false;
       const target = entry.state.observe;
       if (route && typeof route === "object") Object.assign(target, route);
+      applySendState(entry);
       if (entry.command) entry.command.renderCapture();
       return true;
+    }
+
+    /** 这一份自己的“能不能发字节”。
+     *  ⚠️ 以前容器里这几个控件的 `disabled` **是克隆那一刻从模板摸拷过来的**，然后再没人改：
+     *     模板当时是“未连接” ⇒ 容器里的命令框永远敲不动（2026-11-22 用户：“无法敲回车回显”）。
+     *     页面的启用逻辑在 `server-state.updateButtons()`，它按**页面级 id** 找控件，管不到容器。 */
+    function applySendState(entry) {
+      if (!entry || !entry.dom) return;
+      const connected = String((entry.state.observe && entry.state.observe.state) || "") === "connected";
+      const input = entry.dom("observeCmdInput");
+      const send = entry.dom("observeCmdSend");
+      const mode = entry.dom("observeCmdMode");
+      const ending = entry.dom("observeLineEnding");
+      if (input) input.disabled = !connected;
+      if (send) {
+        send.disabled = !connected;
+        send.title = connected ? "把输入变成字节发出去（回车也可以）" : "只有「已连接」时才能发送字节";
+      }
+      /* 容器的这一份只存在「实时观察」这一屏：没有 live/auto 的区分，能发就是能改。 */
+      if (mode) mode.disabled = !connected;
+      if (ending) ending.disabled = !connected || String(mode && mode.value) === "hex";
     }
 
     /**

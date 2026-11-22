@@ -1795,6 +1795,62 @@ async function runDesktop(browser) {
     JSON.stringify(paneFlicker),
   );
 
+  /* 容器里的命令输入行必须**看得见、打得进去**（用户 2026-11-22：“原始串口无法敲回车回显”）。
+     两个真因都不是“少写了功能”，而是**从模板照搬了一份不该照搬的状态**：
+     ①底栏长在「解码日志」窗格底部，而容器里那一窗默认收起 ⇒ `.cmd-dock` 是 `display:none`；
+     ②输入框的 `disabled` 是克隆那一刻模板的值（当时未连接），之后再没人改过。
+     判据只看**用户能不能用**：有尺寸、没被禁用，并且和按钮状态一致。 */
+  const cloneCmdInput = await page.evaluate(() => {
+    const stage = Array.from(document.querySelectorAll('.device-stage'))
+      .find((row) => row.dataset.focused !== '1') || document.querySelector('.device-stage');
+    const input = stage ? stage.querySelector('[id^="observeCmdInput--"]') : null;
+    const send = stage ? stage.querySelector('[id^="observeCmdSend--"]') : null;
+    if (!input) return { ok: false, why: '没有容器里的命令框' };
+    const rect = input.getBoundingClientRect();
+    const visible = rect.width >= 80 && rect.height >= 16;
+    return {
+      ok: !input.disabled && visible && (send ? send.disabled === input.disabled : true),
+      disabled: input.disabled, sendDisabled: send ? send.disabled : null,
+      w: Math.round(rect.width), h: Math.round(rect.height),
+    };
+  });
+  check(
+    '[M3b] 容器里的命令框能看见、能敲（不是克隆来的 disabled）',
+    cloneCmdInput.ok === true,
+    JSON.stringify(cloneCmdInput),
+  );
+
+  /* 「选项」面板必须贴着它自己的按钮（用户 2026-11-22：“窗口选项怎么发生严重错位”）。
+     真因：`.pane-menu` 是绝对定位，包含块本来是**窗头**；为了去掉容器窗头那条空白带
+     把窗头改成 `position: static` ⇒ 面板退到以整个窗格为包含块，`top: 100%` 落到**窗格底部**
+     （实测按钮 top 106、面板 top 573，相差 467 px）。
+     ⚠️ 这条只能量坐标：错位时面板照样“存在、可见、尺寸正常”，任何“有没有面板”的判据都是绿的。 */
+  const menuAnchored = await page.evaluate(() => {
+    const stage = Array.from(document.querySelectorAll('.device-stage'))
+      .find((row) => row.dataset.focused !== '1') || document.querySelector('.device-stage');
+    const pane = stage ? stage.querySelector('.log-pane[data-source="raw"]') : null;
+    const btn = pane ? pane.querySelector('[id^="menu-raw"]') : null;
+    const panel = pane ? pane.querySelector('.pane-menu') : null;
+    if (!pane || !btn || !panel) return { ok: false, why: '没有这一窗的选项按钮' };
+    if (btn.getAttribute('aria-expanded') !== 'true') btn.click();
+    const b = btn.getBoundingClientRect();
+    const p = panel.getBoundingClientRect();
+    const box = pane.getBoundingClientRect();
+    const out = {
+      ok: p.height > 40 && p.top >= b.top - 2 && p.top - b.bottom <= 16 && p.left >= box.left - 2,
+      btnTop: Math.round(b.top), btnBottom: Math.round(b.bottom),
+      panelTop: Math.round(p.top), panelH: Math.round(p.height),
+      paneTop: Math.round(box.top), paneBottom: Math.round(box.bottom),
+    };
+    btn.click();
+    return out;
+  });
+  check(
+    '[M3b] 「选项」面板贴着按钮（不跑到窗格底部）',
+    menuAnchored.ok === true,
+    JSON.stringify(menuAnchored),
+  );
+
   /* 贴尾与“不许被拽走”（用户 2026-11-18：一有数据就顶一下 / 滚到下面又被顶回最上面）：
      ①容器里的行**按事件到达**接着长（不是每 2 s 从有界缓冲重推一次就停在最旧的 400 行）；
      ②用户滚上去读旧行时，新数据**不许**把他拽回底部；
