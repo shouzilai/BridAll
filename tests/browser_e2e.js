@@ -1825,6 +1825,30 @@ async function runDesktop(browser) {
     JSON.stringify(cloneCmdInput),
   );
 
+  /* 「原始串口」不许被“空态”对待（用户 2026-11-22：“shell 设备不会主动发数据，
+     那就不给用户窗口输出字符吗？展示和之前一样的原始串口窗口功能就行”）。
+     空态（缩成一行 + 一句“还没有数据”）只适用于**确实不该有东西**的两窗：阶段卡、解码结果。
+     判据：容器里的原始串口**没有**那句空态说明、没被 `flex-grow: 0` 钉住、仍是可读的整窗。 */
+  const rawPaneKept = await page.evaluate(() => {
+    const stage = Array.from(document.querySelectorAll('.device-stage'))
+      .find((row) => row.dataset.focused !== '1') || document.querySelector('.device-stage');
+    const pane = stage ? stage.querySelector('.log-pane[data-source="raw"]') : null;
+    if (!pane) return { ok: false, why: '没有原始串口窗' };
+    const hint = pane.querySelector('.pane-empty');
+    const grow = getComputedStyle(pane).flexGrow;
+    const box = pane.getBoundingClientRect();
+    return {
+      ok: !hint && grow !== '0' && pane.dataset.collapsed !== '1' && box.height >= 100,
+      hasHint: Boolean(hint), hintText: hint ? String(hint.textContent || '').slice(0, 24) : '',
+      grow, h: Math.round(box.height), collapsed: pane.dataset.collapsed,
+    };
+  });
+  check(
+    '[M3b] 原始串口照旧是整窗（不缩成一行、不弹“这一台还没有数据”）',
+    rawPaneKept.ok === true,
+    JSON.stringify(rawPaneKept),
+  );
+
   /* 「选项」面板必须贴着它自己的按钮（用户 2026-11-22：“窗口选项怎么发生严重错位”）。
      真因：`.pane-menu` 是绝对定位，包含块本来是**窗头**；为了去掉容器窗头那条空白带
      把窗头改成 `position: static` ⇒ 面板退到以整个窗格为包含块，`top: 100%` 落到**窗格底部**

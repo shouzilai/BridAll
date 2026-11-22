@@ -14,13 +14,17 @@
 (function (global) {
   "use strict";
 
-  /* 三个窗的“空态说明”（用户 2026-11-22：原始串口 / 测试阶段 / 解码日志 三窗统一）。
-     空着可以，但要把“为什么空”说出来；文案与主工作区同一口径（不另造一套说法）。 */
+  /* 两个窗的“空态说明”（用户 2026-11-22：三窗统一，空的窗只占“标题 + 一行说明”）。
+     ⚠️ **「原始串口」不在此列**（用户 2026-11-22 补充口径）：shell 类设备**不会主动发数据**，
+        “没有字节”是正常状态，不是“空”。那一窗必须照旧是**完整窗口**（工具栏 + 正文 + 输入行），
+        否则用户连命令都没地方敲。空态说明只给两个“确实不该有东西”的窗（阶段卡 / 解码结果）。 */
   const EMPTY_HINTS = {
     stage: "这一台还没有阶段卡：跑一轮受控用例（或在历史里打开一次 run）就会出现",
-    raw: "这一台还没有数据：连上之后它发出来的字节会实时出现在这里",
     decoded: "这里还没有解码结果：走一遍解码步骤之后才会出现",
   };
+
+  /* 会被“空就只占一行”管到的窗。原始串口**永远不缩**（同上：沉默是 shell 设备的正常状态）。 */
+  const PINNED_WHEN_EMPTY = ["stage", "decoded"];
 
   function createDeviceWorkspaceFeature(deps) {
     const { models, state } = deps;
@@ -343,14 +347,16 @@
          期间命令框还带着克隆来的旧 `disabled`。 */
       applySendState(entry);
       wireControls(root, entry);
-      /* 三个窗（测试阶段 / 原始串口 / 解码日志）都有“还没东西”的时候。空着可以，但不许：
+      /* 两个窗（测试阶段 / 解码日志）有“还没东西”的时候。空着可以，但不许：
          （1）白占一块高度（用户 2026-11-22：“这部分空间为什么要留下来？”）；
          （2）看不出是“没东西”还是“坏了” —— 每扇窗各有一句说明。
+         ⚠️ 「原始串口」不参与：shell 设备不主动发数据时窗口看着空，这是**正常**的，
+            那一窗保持原来的完整窗口（工具栏 + 正文 + 输入行），既不缩也不加说明。
          ⚠️ 节点由 DOM 域造（`showEmptyHint`）：这一层不许自己 `createElement`，
             否则“第二份工作区复用同一套行渲染”这条边界就破了（卫生判据就盯这句）。
          ⚠️ 空/不空由 `refreshControls()` 每拍按**模型行数**重算：一有数据就恢复按份额分配。 */
       entry.hints = {};
-      for (const id of ["stage", "raw", "decoded"]) {
+      for (const id of PINNED_WHEN_EMPTY) {
         entry.hints[id] = entry.domFeature.showEmptyHint(entry.dom(`pane-${id}`), EMPTY_HINTS[id]);
       }
       /* 容器里的筛选行**默认展开**：「选项」面板、搜索框、排除、只看错误都在那一行里，
@@ -605,11 +611,23 @@
 
     /** 把这一份工作区的状态写回它自己的 DOM：**投影用工作台控件域的真身**，不另写一份。 */
     /* 空态钉住：空的窗“不占份额、按内容高”（标题行 + 一行说明）。
+       ⚠️ 只作用于 `PINNED_WHEN_EMPTY`（阶段卡 / 解码结果）：**原始串口永远是个完整窗口** ——
+          shell 类设备不主动发数据，“没有字节”是正常状态，缩成一行等于把能敲命令的窗口删了。
        ⚠️ 必须能**随时重入**：布局提交、每拍刷新都会调它，状态是幂等的。
        ⚠️ 写三个**长写属性**而不是 `flex` 简写：布局引擎每一拍都会重写 `flexGrow`，
           简写会被长写盖回去（实测计算值从 `0 0 auto` 被改回 `1 0 auto`，钉住时有时无）。 */
     function applyEmptyPinning(entry) {
+      /* 先把不该钉的窗恢复原样：万一以前钉过（旧版本/旧状态），这里一次清干净。 */
       for (const id of ["stage", "raw", "decoded"]) {
+        if (PINNED_WHEN_EMPTY.includes(id)) continue;
+        const source = entry.store.sources[id];
+        if (!source || !source.pane || !source.emptyPinned) continue;
+        source.pane.style.flexGrow = "";
+        source.pane.style.flexShrink = "";
+        source.pane.style.flexBasis = "";
+        source.emptyPinned = false;
+      }
+      for (const id of PINNED_WHEN_EMPTY) {
         const source = entry.store.sources[id];
         if (!source || !source.pane) continue;
         const empty = !(source.lines ? source.lines.length : 0);
