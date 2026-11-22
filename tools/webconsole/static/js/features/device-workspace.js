@@ -174,6 +174,7 @@
         entry.refreshQueued = true;
         setTimeout(() => { entry.refreshQueued = false; refreshControls(entry); }, 120);
       };
+      entry.schedule = scheduleRefresh;
       entry.domFeature = createStoreDomFeature({
         dom,
         models: {
@@ -427,20 +428,25 @@
         }
         if (source.searchInput) {
           let timer = 0;
-          const apply = () => {
-            source.view.query = String(source.searchInput.value || "").trim();
+          const apply = (typed) => {
+            /* ⚠️ 用**按键那一刻**读到的值，不在防抖回调里再读一次输入框：
+               这 120 ms 里指示器刷新（`updateLogIndicators`，每 120 ms 一次）可能已经把
+               输入框按模型回写成旧值，那时再读就等于把用户刚打的字丢掉
+               （真浏览器实测：打了 `keep-me`，模型里留下的是更早那条条件）。 */
+            source.view.query = String(typed == null ? source.searchInput.value : typed).trim();
             entry.search.refreshView(store, id);
           };
           /* 边打边搜，但不是每个键都重建一次（重建会清掉选区）—— 与主工作区同一条规矩。 */
           source.searchInput.addEventListener("input", () => {
+            const typed = source.searchInput.value;
             clearTimeout(timer);
-            timer = setTimeout(apply, 120);
+            timer = setTimeout(() => apply(typed), 120);
           });
           source.searchInput.addEventListener("keydown", (event) => {
             if (event.key !== "Enter") return;
             event.preventDefault();
             clearTimeout(timer);
-            apply();
+            apply(source.searchInput.value);
           });
         }
         if (source.menuBtn) {
@@ -612,8 +618,10 @@
     /**
      * 一条行事件直接落到**它那一台**的窗口里（与主工作区同一条路径：先改模型、再 `settle`）。
      * @param {string} instanceId SSE 上的 `instance_id`（不带 `inst-` 前缀）
+     * ⚠️ `defer` 保留在签名里（调用方会传）但**不再参与判断**：新行一律只进模型、标脏，
+     *    由 `scheduleRefresh()` 合并渲染 —— 逐行 settle 会把回放变成 O(n²)（见下面的注释）。
      */
-    function pushInstanceLine(instanceId, sourceId, text, { continuation = false, defer = false } = {}) {
+    function pushInstanceLine(instanceId, sourceId, text, { continuation = false } = {}) {
       const id = String(instanceId || "").trim();
       if (!id) return 0;                       // 没有实例号：不编一个“默认设备”出来
       const entry = mounted.get(`inst-${id}`);
@@ -660,10 +668,14 @@
       }
       source.lines.push(line);
       if (Array.isArray(source.seqs)) source.seqs.push(null);
-      /* `defer` = 这一批里还有别的行，等下再画（与主工作区分批路径同一口径）。 */
-      if (defer) return 0;
-      setFollowState(entry.store, sourceId, follow);
-      return entry.domFeature.settle(entry.store, sourceId, 1);
+      /* ⚠️ 新行**不在这里逐行 settle**。
+         `settle` 里带裁剪：每来一行就把 5000 元素的 `lines` 数组 `splice` 一下、
+         再扫一遍 DOM 删最旧的节点 —— 回放 N 行就是 O(N²)（实测：接上页面时回放 2600 行
+         要把主线程堵 6.4 s，而 `domInteractive` 只有 161 ms，服务端 `/api/state` 才 48 ms）。
+         改法：进模型 → 标脏；由 `scheduleRefresh()` 合并（≤每 120 ms 一次）跑一次
+         `settle`（一次裁剪 + 一次渲染 + 一次贴尾）—— 与主工作区的批处理路径同一个口径。 */
+      entry.schedule();
+      return 0;
     }
 
     /**

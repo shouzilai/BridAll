@@ -2395,6 +2395,17 @@ label { user-select: none; }
 }
 .device-stage-body .log-pane { min-height: 0; overflow: hidden; }
 .device-stage-body .log-pane > .log-lines { min-height: 0; overflow: auto; }
+/* 「选项」面板是**绝对定位**的弹出层，而上面这一条 `overflow: hidden` 会把它裁掉：
+   窗格矮的时候实测只剩 35 px 可见（面板 164 px，被裁 130 px）—— 用户看到的就是
+   “选项点了弹出个残块”。窗格本身该裁的是日志，不是弹出层，所以：
+   · 面板打开时这一窗与它所在的网格都放开 `overflow`（行容器 `.log-lines` 自己仍然裁/滚）；
+   · 再给面板一个上限 + 自己的滚动条，免得窗格贴底时把面板顶到屏幕外。 */
+.device-stage-body .log-pane:has(.pane-menu:not([hidden])) { overflow: visible; }
+.device-stage-body > .log-grid:has(.pane-menu:not([hidden])) { overflow: visible; }
+.device-stage-body .pane-menu:not([hidden]) {
+  max-height: min(320px, 60vh);
+  overflow-y: auto;
+}
 /* 竖向堆叠时，分隔条是**横着**的（上下拖）。
    ⚠️ 同样要盖住窄屏那条 `.log-grid .split-bar { display: none }`：容器里的分隔条
    是上下拖高度的分隔条，不是页面上“窄屏就不显示”的那几根。 */

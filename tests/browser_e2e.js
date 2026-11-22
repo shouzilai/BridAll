@@ -1709,6 +1709,42 @@ async function runDesktop(browser) {
     JSON.stringify(cloneMenu),
   );
 
+  /* 「选项」面板不许被窗格的 `overflow: hidden` 裁掉（用户 2026-11-18：“选项里的功能用起来异常”）。
+     实测（真浏览器）：窗格压到 120 px 时，面板 164 px 里只有 **35 px** 落在窗格内 ——
+     被祖先的 `overflow` 裁掉了 130 px，屏幕上就是个残块。
+     ⚠️ 这条只能盯**计算值**：被 `overflow` 裁掉的区域在 `getBoundingClientRect()` 里照样
+        按完整盒子返回（实测 rect 一样大，看不出区别），所以“几何上放不放得下”测不出裁剪。 */
+  const cloneMenuClip = await page.evaluate(() => {
+    const stages = Array.from(document.querySelectorAll('.device-stage'));
+    const other = stages.find((stage) => stage.dataset.focused !== '1') || stages[0];
+    const pane = other ? other.querySelector('.log-grid[data-stage="preview"] .log-pane[data-source="raw"]') : null;
+    const panel = pane ? pane.querySelector('.pane-menu') : null;
+    const btn = pane ? pane.querySelector('[id^="menu-raw"]') : null;
+    if (!pane || !panel || !btn) return { ok: false, reason: '没有这一窗' };
+    const grid = pane.closest('.log-grid');
+    const closed = {
+      pane: getComputedStyle(pane).overflowY,
+      grid: getComputedStyle(grid).overflowY,
+    };
+    if (btn.getAttribute('aria-expanded') !== 'true') btn.click();
+    const open = {
+      pane: getComputedStyle(pane).overflowY,
+      grid: getComputedStyle(grid).overflowY,
+    };
+    const out = {
+      closed, open, panelH: Math.round(panel.getBoundingClientRect().height),
+      ok: open.pane === 'visible' && open.grid === 'visible'
+        && panel.getBoundingClientRect().height > 60,
+    };
+    btn.click();
+    return out;
+  });
+  check(
+    '[M3b] 「选项」打开时这一窗与网格放开 overflow（弹层不被裁）',
+    cloneMenuClip.ok === true,
+    JSON.stringify(cloneMenuClip),
+  );
+
   /* 贴尾与“不许被拽走”（用户 2026-11-18：一有数据就顶一下 / 滚到下面又被顶回最上面）：
      ①容器里的行**按事件到达**接着长（不是每 2 s 从有界缓冲重推一次就停在最旧的 400 行）；
      ②用户滚上去读旧行时，新数据**不许**把他拽回底部；
