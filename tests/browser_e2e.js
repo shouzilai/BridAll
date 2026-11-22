@@ -1745,6 +1745,56 @@ async function runDesktop(browser) {
     JSON.stringify(cloneMenuClip),
   );
 
+  /* 展开/折叠折叠窗时不许“闪一下”（用户 2026-11-22：单击展开或双击折叠，窗口会闪一下）。
+     真因：空态钉住（空的窗只占“标题 + 一行说明”）写在 120 ms 的合并刷新里，而布局提交是
+     同步的 ⇒ 展开时这一窗先按份额撑开一大块，下一拍再缩回一行；旁边那扇空窗也被顶开一次。
+     判据：从点击那一刻起**逐帧**取样，这一窗任何一帧都不得超过最终高度 + 8 px，
+     并且这次变化里真的播了一个缩放动效（用户要的“一个简单的缩放动作”）。 */
+  const paneFlicker = await page.evaluate(async () => {
+    const stage = Array.from(document.querySelectorAll('.device-stage'))
+      .find((row) => row.dataset.focused !== '1') || document.querySelector('.device-stage');
+    const pane = stage ? stage.querySelector('.log-pane[data-source="stage"]') : null;
+    if (!pane) return { ok: false, why: '没有容器里的阶段窗' };
+    const row = pane.querySelector('.pane-row');
+    const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (pane.dataset.collapsed !== '1') {
+      if (row) row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      await new Promise((res) => setTimeout(res, 400));
+    }
+    const frames = [];
+    let peakAnimation = 0;
+    let stop = false;
+    const sample = () => {
+      frames.push(Math.round(pane.getBoundingClientRect().height));
+      /* 缩放动效只活 160 ms，而单击展开要先等 260 ms（RAIL_CLICK_MS）——
+         所以必须在**逐帧**里看，单点取样一定取不到。 */
+      peakAnimation = Math.max(peakAnimation, pane.getAnimations().length);
+      if (!stop) requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+    pane.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await new Promise((res) => setTimeout(res, 700));
+    stop = true;
+    const final = Math.round(pane.getBoundingClientRect().height);
+    const peak = frames.length ? Math.max(...frames) : 0;
+    const playable = !document.hidden && !reduce;
+    const out = {
+      ok: pane.dataset.collapsed === '0' && final > 40 && peak <= final + 8
+        && (!playable || peakAnimation > 0),
+      final, peak, frames: frames.length, animations: peakAnimation, playable,
+      collapsed: pane.dataset.collapsed,
+    };
+    /* 还原现场：这一窗收回去，后面的判据（跟尾/滚轮）按原来的布局跑。 */
+    if (row) row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    await new Promise((res) => setTimeout(res, 200));
+    return out;
+  });
+  check(
+    '[M3b] 展开折叠窗不闪（首帧即终态）并带一个缩放动作',
+    paneFlicker.ok === true,
+    JSON.stringify(paneFlicker),
+  );
+
   /* 贴尾与“不许被拽走”（用户 2026-11-18：一有数据就顶一下 / 滚到下面又被顶回最上面）：
      ①容器里的行**按事件到达**接着长（不是每 2 s 从有界缓冲重推一次就停在最旧的 400 行）；
      ②用户滚上去读旧行时，新数据**不许**把他拽回底部；

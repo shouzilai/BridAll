@@ -222,8 +222,17 @@
           paneGapNodes: () => [],
         },
         hooks: {
-          /* 这一份没有页面的几何变量 / 阅读位 / 吸顶：改完只重排这一份的行内布局。 */
-          commitLayout: (target) => entry.layoutApi.applyRowLayout(target),
+          /* 这一份没有页面的几何变量 / 阅读位 / 吸顶：改完只重排这一份的行内布局。
+             ⚠️ 三步必须连着做、而且都在**同一帧**里：快照旧高 → 重排 → 钉空态 → 补一个短缩放。
+                只挂在那 120 ms 的合并刷新上时，空的窗会先被撑成份额、下一拍再缩回一行，
+                用户看到的就是“点开时闪一下”（2026-11-22 实测：点标签后这一窗先到份额高、
+                再回 78 px）。 */
+          commitLayout: (target) => {
+            const before = measurePanes(entry);
+            entry.layoutApi.applyRowLayout(target);
+            applyEmptyPinning(entry);
+            playResize(entry, before);
+          },
           edgeWheelTarget: () => ({}),
           clearReadingHeight: () => {},
           reapplyReadingPosition: () => {},
@@ -551,6 +560,71 @@
     }
 
     /** 把这一份工作区的状态写回它自己的 DOM：**投影用工作台控件域的真身**，不另写一份。 */
+    /* 空态钉住：空的窗“不占份额、按内容高”（标题行 + 一行说明）。
+       ⚠️ 必须能**随时重入**：布局提交、每拍刷新都会调它，状态是幂等的。
+       ⚠️ 写三个**长写属性**而不是 `flex` 简写：布局引擎每一拍都会重写 `flexGrow`，
+          简写会被长写盖回去（实测计算值从 `0 0 auto` 被改回 `1 0 auto`，钉住时有时无）。 */
+    function applyEmptyPinning(entry) {
+      for (const id of ["stage", "raw", "decoded"]) {
+        const source = entry.store.sources[id];
+        if (!source || !source.pane) continue;
+        const empty = !(source.lines ? source.lines.length : 0);
+        const hint = entry.hints && entry.hints[id];
+        if (hint) hint.hidden = !empty;
+        const expanded = source.pane.dataset.collapsed !== "1";
+        if (empty && expanded) {
+          /* `0 0 auto` = 不占份额、不压缩、按内容高。只写 flexGrow/flexBasis 时仍会被
+             flex-shrink 压到装不下那句说明。 */
+          source.pane.style.flexGrow = "0";
+          source.pane.style.flexShrink = "0";
+          source.pane.style.flexBasis = "auto";
+          source.emptyPinned = true;
+        } else if (source.emptyPinned) {
+          source.pane.style.flexGrow = "";
+          source.pane.style.flexShrink = "";
+          source.pane.style.flexBasis = "";
+          source.emptyPinned = false;
+        }
+      }
+    }
+
+    /* 折叠 / 展开时给一次**短促的缩放**（FLIP：先按“旧高/新高”缩起，再放回 1）。
+       目的：把一个“突然弹开又缩回”的突变变成看得懂的动作，而不是闪一下。
+       ⚠️ 纯视觉：布局早就是终态，动画期间不写任何布局属性 ⇒ 不和 2 s 刷新抢写。
+       ⚠️ 尊重 `prefers-reduced-motion`；页面不可见（隐藏标签）时不播，也不放大失真。 */
+    function measurePanes(entry) {
+      const out = {};
+      for (const id of ["stage", "raw", "decoded"]) {
+        const source = entry.store.sources[id];
+        out[id] = source && source.pane
+          ? { h: source.pane.getBoundingClientRect().height }
+          : null;
+      }
+      return out;
+    }
+
+    function playResize(entry, before) {
+      if (!before || document.hidden) return;
+      if (typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      for (const id of ["stage", "raw", "decoded"]) {
+        const source = entry.store.sources[id];
+        const old = before[id];
+        if (!source || !source.pane || !old || old.h < 8) continue;
+        const pane = source.pane;
+        const now = pane.getBoundingClientRect().height;
+        if (!(now > 0.5)) continue;                 /* 收成了标签 / 被隐藏：没有可缩的对象 */
+        const ratio = old.h / now;
+        if (Math.abs(ratio - 1) < 0.06) continue;    /* 高度没实质变化：不值得动 */
+        if (ratio > 3.2 || ratio < 0.32) continue;   /* 首帧 / 尺寸未知：不放大成离谱的比 */
+        if (typeof pane.animate !== "function") continue;
+        pane.style.transformOrigin = "top";
+        pane.animate(
+          [{ transform: "scaleY(" + ratio.toFixed(4) + ")" }, { transform: "scaleY(1)" }],
+          { duration: 160, easing: "cubic-bezier(0.22, 0.8, 0.28, 1)" },
+        );
+      }
+    }
+
     function refreshControls(entry) {
       if (!entry || !entry.controls) return;
       for (const id of SOURCE_IDS) {
@@ -584,27 +658,13 @@
       /* 底栏（常驻说明 + 命令输入行）的高低会随内容变：每一轮重量一次，写自己这一窗的变量。 */
       if (entry.dock) entry.dock.apply();
       /* 行内排布（宽度权重 / 标签顺序 / 分隔条显隐）也由这一份的布局引擎算：
-         容器重画、窄屏切换、折叠变化都靠这一拍跟上去。 */
+         容器重画、窄屏切换、折叠变化都靠这一拍跟上去。
+         ⚠️ 空态钉住必须在 `applyRowLayout` **之后**（引擎每一拍都会重写 `flexGrow`），
+            两者之间不能隔着 await / 定时器 —— 隔开就是“先撑开、再缩回”的一次闪烁。 */
+      const before = measurePanes(entry);
       if (entry.layoutApi) entry.layoutApi.applyRowLayout(entry.store);
-      /* 三个窗的“空态”：空了不许占份额，只占“标题行 + 一行说明”；有数据就把高度还回去。
-         ⚠️ 必须在 `applyRowLayout` **之后**：引擎每一拍都会重写 `flexGrow`。 */
-      for (const id of ["stage", "raw", "decoded"]) {
-        const source = entry.store.sources[id];
-        if (!source || !source.pane) continue;
-        const empty = !(source.lines ? source.lines.length : 0);
-        const hint = entry.hints && entry.hints[id];
-        if (hint) hint.hidden = !empty;
-        const expanded = source.pane.dataset.collapsed !== "1";
-        if (empty && expanded) {
-          /* `0 0 auto` = 不占份额、不压缩、按内容高（标题行 + 那一句说明）。
-             只写 `flexGrow/flexBasis` 时仍会被 flex-shrink 压到装不下那句说明。 */
-          source.pane.style.flex = "0 0 auto";
-          source.emptyPinned = true;
-        } else if (source.emptyPinned) {
-          source.pane.style.flex = "";
-          source.emptyPinned = false;
-        }
-      }
+      applyEmptyPinning(entry);
+      playResize(entry, before);
       entry.controls.updateLogIndicators(entry.store);
     }
 
