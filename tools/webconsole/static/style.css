@@ -2395,6 +2395,15 @@ label { user-select: none; }
 }
 .device-stage-body .log-pane { min-height: 0; overflow: hidden; }
 .device-stage-body .log-pane > .log-lines { min-height: 0; overflow: auto; }
+/* ⚠️ 窗头在容器里**不许吸顶**（用户 2026-11-22 反复圈出的那条空白带，真因就是这一条）。
+   页面工作区里 `.pane-head { position: sticky; top: var(--ws-head-h) }` 是为了滚动时
+   把窗头留在页面吸顶栏下面；容器里的“滚动容器”是窗格自己，这一条会把窗头**往下推
+   整整 31 px**，于是窗格顶部空出一条和窗头等宽的带子 —— 三条缝加起来就像“窗与窗之间
+   留了一截没用的空间”（实测：窗格 top 63、窗头 top 95）。 */
+.device-stage-body .pane-head {
+  position: static;
+  top: auto;
+}
 /* 容器里三窗之间本来是 **8(间隙) + 6(分隔条) + 8(间隙) = 22 px 的空带** ——
    用户 2026-11-22 的截图里，那就是「窗口栏上面一截白白的、没用的空间」。
    页面工作区横排需要这 8 px 的呼吸感，容器是**竖着摞**的三块，留白只会把日志挤掉：
