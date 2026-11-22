@@ -203,10 +203,10 @@ function dropOldestNodes(source) {
  * 否则“第二份工作区复用同一套行渲染”这条边界就守不住了。 */
 function showEmptyHint(host, text) {
   if (!host) return null;
-  const old = host.querySelector(":scope > .stage-empty");
+  const old = host.querySelector(":scope > .pane-empty");
   if (old) old.remove();
   const node = document.createElement("div");
-  node.className = "stage-empty";
+  node.className = "pane-empty";
   node.textContent = String(text || "");
   host.appendChild(node);
   return node;

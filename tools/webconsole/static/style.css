@@ -2402,10 +2402,10 @@ label { user-select: none; }
 .device-stage-body > .log-grid { gap: 0; }
 .device-stage-body .log-grid > .split-bar { flex: 0 0 6px; }
 .device-stage-body .log-grid > .split-bar:hover { background: rgba(127, 127, 127, 0.45); }
-/* 容器里「测试阶段」这一窗的空态说明：空着可以，但要说清为什么空
+/* 容器里三窗的“空态说明”：空着可以，但要说清为什么空
    （以前展开后全白，用户 2026-11-22 问“这部分空间为什么要留下来？”）。
-   单行、不换行 —— 这一窗空着的时候只占一行，高度全还给日志。 */
-.device-stage-body .stage-empty {
+   单行、不换行 —— 空着的窗只占这一行，高度全还给其他窗。 */
+.device-stage-body .pane-empty {
   flex: 0 0 auto;
   padding: 0 10px;
   font-size: 11px;
@@ -2415,8 +2415,9 @@ label { user-select: none; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* 折叠成标题带时不许它冒出来（那一带只有标题） */
-.device-stage-body .log-pane[data-collapsed="1"] > .stage-empty { display: none; }
+/* 折叠成标题带时不许它冒出来（那一带只有标题）；有数据时也不显示（`hidden` 由 JS 置）。 */
+.device-stage-body .log-pane[data-collapsed="1"] > .pane-empty { display: none; }
+.device-stage-body .log-pane > .pane-empty[hidden] { display: none; }
 /* 标题行别在中间留一截空洞（用户 2026-11-22：容器里「原始串口」那一栏中间空着一大片）。
    原因：`.pane-tools` 带 `margin-left: auto`（把它推到最右），而「▾ / 全屏」留在左边 ——
    两者之间那一截就是纯空白：417 px 的窗里空 **81 px**，容器宽到 700 px 时更刺眼。
