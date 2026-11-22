@@ -589,7 +589,10 @@ function renderDeviceStages(rows, focused) {
     stage.setAttribute("aria-hidden", "false");
     const body = stage.querySelector(".device-stage-body");
     if (!body) continue;
-    body.replaceChildren();
+    /* ⚠️ 这里**什么都不清**：每 2 s 一次的无条件 `replaceChildren()` 会把整份工作区连根摘掉
+       再挂回去 —— 焦点（命令输入框正在打字）、`scrollTop`、选区全丢，用户表现为
+       “回显很慢/敲了没反应”（2026-11-22 实测：焦点在输入框里按 Enter，第一下发出去了，
+       第二、三下落在 BODY 上，`tx` 只涨 1）。要不要清由下面那条**有守卫**的分支决定。 */
     /* 并排（需求 §4）：非聚焦的那一路也**看得见它自己的行**——把同一套窗口克隆进它自己的
        容器（另一份 DOM + 另一份 store，行仍走同一个渲染器）。表单类控件在克隆时已经被剥掉，
        所以不会跟主工作区的输入框/菜单打打。 */

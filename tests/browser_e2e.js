@@ -1849,6 +1849,41 @@ async function runDesktop(browser) {
     JSON.stringify(rawPaneKept),
   );
 
+  /* 容器每 2 s 重画一次，**不许把整份工作区连根摘掉再挂回去**：
+     那会丢焦点（正在输入框里打字时，2 秒一到输入就断了）、丢 `scrollTop`、丢选区。
+     用户 2026-11-22：“在 COM10 里面敲回车，3s 内敲 3 下，你看下会看到什么？回显速度非常慢”
+     —— 实测就是第一下发出去了，第二、三下落在 BODY 上（`tx` 只涨 1）。
+     判据：连按三下回车，每次都要落到命令框上、焦点一次都不能丢，`.log-lines` 还得是**同一个节点**。 */
+  const enterBurst = await page.evaluate(async () => {
+    const stage = Array.from(document.querySelectorAll('.device-stage'))
+      .find((row) => row.dataset.focused !== '1') || document.querySelector('.device-stage');
+    const ta = stage ? stage.querySelector('[id^="observeCmdInput--"]') : null;
+    const host = stage ? stage.querySelector('.log-lane-host, .log-grid .log-lines') : null;
+    const lines = stage ? stage.querySelector('.log-pane[data-source="raw"] .log-lines') : null;
+    if (!ta || !lines) return { ok: false, why: '没有命令框或行容器' };
+    ta.focus();
+    let blurs = 0;
+    const onBlur = () => { blurs += 1; };
+    ta.addEventListener('blur', onBlur);
+    let keys = 0;
+    for (let i = 0; i < 3; i += 1) {
+      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      keys += 1;
+      await new Promise((res) => setTimeout(res, 900));   // 覆盖一次 2 s 重画里的前半段
+    }
+    await new Promise((res) => setTimeout(res, 1200));
+    ta.removeEventListener('blur', onBlur);
+    const sameNode = stage.querySelector('.log-pane[data-source="raw"] .log-lines') === lines;
+    const focused = document.activeElement === ta;
+    return { ok: keys === 3 && blurs === 0 && focused && sameNode,
+      keys, blurs, focused, sameNode, hostSame: host ? true : null };
+  });
+  check(
+    '[M3b] 容器命令框连按回车不被打断（焦点不丢、行容器没被换成新节点）',
+    enterBurst.ok === true,
+    JSON.stringify(enterBurst),
+  );
+
   /* 「选项」面板必须贴着它自己的按钮（用户 2026-11-22：“窗口选项怎么发生严重错位”）。
      真因：`.pane-menu` 是绝对定位，包含块本来是**窗头**；为了去掉容器窗头那条空白带
      把窗头改成 `position: static` ⇒ 面板退到以整个窗格为包含块，`top: 100%` 落到**窗格底部**
