@@ -2398,22 +2398,13 @@ label { user-select: none; }
 /* ⚠️ 窗头在容器里**不许吸顶**（用户 2026-11-22 反复圈出的那条空白带，真因就是这一条）。
    页面工作区里 `.pane-head { position: sticky; top: var(--ws-head-h) }` 是为了滚动时
    把窗头留在页面吸顶栏下面；容器里的“滚动容器”是窗格自己，这一条会把窗头**往下推
-   整整 31 px**，于是窗格顶部空出一条和窗头等宽的带子 —— 三条缝加起来就像“窗与窗之间
-   留了一截没用的空间”（实测：窗格 top 63、窗头 top 95）。 */
+   整整 31 px**，于是窗格顶部空出一条和窗头等宽的带子（实测：窗格 top 63、窗头 top 95）。 */
 .device-stage-body .pane-head {
   position: static;
   top: auto;
 }
-/* 容器里三窗之间本来是 **8(间隙) + 6(分隔条) + 8(间隙) = 22 px 的空带** ——
-   用户 2026-11-22 的截图里，那就是「窗口栏上面一截白白的、没用的空间」。
-   页面工作区横排需要这 8 px 的呼吸感，容器是**竖着摞**的三块，留白只会把日志挤掉：
-   间隙归 0，分隔条自己就是那条细线（仍然是上下拖的抓手），每道缝省回 **16 px**。 */
-.device-stage-body > .log-grid { gap: 0; }
-.device-stage-body .log-grid > .split-bar { flex: 0 0 6px; }
-.device-stage-body .log-grid > .split-bar:hover { background: rgba(127, 127, 127, 0.45); }
 /* 容器里三窗的“空态说明”：空着可以，但要说清为什么空
-   （以前展开后全白，用户 2026-11-22 问“这部分空间为什么要留下来？”）。
-   单行、不换行 —— 空着的窗只占这一行，高度全还给其他窗。 */
+   （以前展开后全白，用户 2026-11-22：“这部分空间为什么要留下来？”）。 */
 .device-stage-body .pane-empty {
   flex: 0 0 auto;
   padding: 0 10px;
@@ -2427,18 +2418,6 @@ label { user-select: none; }
 /* 折叠成标题带时不许它冒出来（那一带只有标题）；有数据时也不显示（`hidden` 由 JS 置）。 */
 .device-stage-body .log-pane[data-collapsed="1"] > .pane-empty { display: none; }
 .device-stage-body .log-pane > .pane-empty[hidden] { display: none; }
-/* 标题行别在中间留一截空洞（用户 2026-11-22：容器里「原始串口」那一栏中间空着一大片）。
-   原因：`.pane-tools` 带 `margin-left: auto`（把它推到最右），而「▾ / 全屏」留在左边 ——
-   两者之间那一截就是纯空白：417 px 的窗里空 **81 px**，容器宽到 700 px 时更刺眼。
-   容器里让**标题**吃掉富余宽度 ⇒ 所有控件连成一段贴右，空白归到标题一侧，
-   看起来就是一条正常的标题栏（主工作区不动：那里的洞本来就不明显，也一直是这个观感）。 */
-.device-stage-body .pane-row > .pane-title {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 /* 「选项」面板是**绝对定位**的弹出层，而上面这一条 `overflow: hidden` 会把它裁掉：
    窗格矮的时候实测只剩 35 px 可见（面板 164 px，被裁 130 px）—— 用户看到的就是
    “选项点了弹出个残块”。窗格本身该裁的是日志，不是弹出层，所以：

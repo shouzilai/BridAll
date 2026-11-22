@@ -1745,55 +1745,6 @@ async function runDesktop(browser) {
     JSON.stringify(cloneMenuClip),
   );
 
-  /* 标题行别在中间留一截空洞（用户 2026-11-22：「原始串口」那一栏中间空着一大片）。
-     原因：`.pane-tools` 的 `margin-left: auto` 把工具栏推到最右，而「▾ / 全屏」留在左边。
-     实测修前 417 px 的窗里空 **81 px**；修后只剩 flex 的 6 px 间隙。 */
-  const titleBarGap = await page.evaluate(() => {
-    const stage = Array.from(document.querySelectorAll('.device-stage'))
-      .find((row) => row.dataset.focused !== '1') || document.querySelector('.device-stage');
-    const pane = stage ? stage.querySelector('.log-grid[data-stage="preview"] .log-pane[data-source="raw"]') : null;
-    const row = pane ? pane.querySelector('.pane-row') : null;
-    if (!row) return { ok: false, reason: '没有这一窗' };
-    const visible = [...row.children].filter((el) => getComputedStyle(el).display !== 'none');
-    const tools = row.querySelector('.pane-tools');
-    const before = visible.filter((el) => el !== tools && el.getBoundingClientRect().right <= tools.getBoundingClientRect().left);
-    const last = before[before.length - 1];
-    if (!last) return { ok: false, reason: '工具栏左边没有控件' };
-    const gap = Math.round(tools.getBoundingClientRect().left - last.getBoundingClientRect().right);
-    return { gap, rowW: Math.round(row.getBoundingClientRect().width), lastCls: String(last.className || ''), ok: gap <= 12 };
-  });
-  check(
-    '[M3b] 容器标题行控件连成一段（中间不留一截空洞）',
-    titleBarGap.ok === true,
-    JSON.stringify(titleBarGap),
-  );
-
-  /* 三窗之间不许留空带（用户 2026-11-22 的截图：窗口上方一截白白的地方）。
-     页面工作区横排用 `gap: 8px` + 6 px 分隔条是呼吸感；容器是竖着摞的三块，
-     那 8+6+8=**22 px** 只是把日志挤掉。判据：相邻两窗之间的非窗格高度 ≤ 8 px。 */
-  const stageGaps = await page.evaluate(() => {
-    const grids = [...document.querySelectorAll('.device-stage .log-grid[data-stage="preview"]')];
-    const rows = [];
-    for (const grid of grids) {
-      const panes = [...grid.querySelectorAll('.log-pane')]
-        .filter((pane) => getComputedStyle(pane).display !== 'none')
-        .map((pane) => ({ src: pane.dataset.source, r: pane.getBoundingClientRect() }))
-        .sort((a, b) => a.r.top - b.r.top);
-      const gaps = [];
-      for (let i = 1; i < panes.length; i += 1) {
-        gaps.push({ between: `${panes[i - 1].src}->${panes[i].src}`,
-          gap: Math.round(panes[i].r.top - panes[i - 1].r.bottom) });
-      }
-      rows.push({ gaps, ok: gaps.every((row) => row.gap <= 8) });
-    }
-    return { rows, ok: rows.length > 0 && rows.every((row) => row.ok) };
-  });
-  check(
-    '[M3b] 容器里相邻两窗之间不留空带（省下的高度归日志）',
-    stageGaps.ok === true,
-    JSON.stringify(stageGaps),
-  );
-
   /* 贴尾与“不许被拽走”（用户 2026-11-18：一有数据就顶一下 / 滚到下面又被顶回最上面）：
      ①容器里的行**按事件到达**接着长（不是每 2 s 从有界缓冲重推一次就停在最旧的 400 行）；
      ②用户滚上去读旧行时，新数据**不许**把他拽回底部；
