@@ -2395,6 +2395,13 @@ label { user-select: none; }
 }
 .device-stage-body .log-pane { min-height: 0; overflow: hidden; }
 .device-stage-body .log-pane > .log-lines { min-height: 0; overflow: auto; }
+/* 容器里三窗之间本来是 **8(间隙) + 6(分隔条) + 8(间隙) = 22 px 的空带** ——
+   用户 2026-11-22 的截图里，那就是「窗口栏上面一截白白的、没用的空间」。
+   页面工作区横排需要这 8 px 的呼吸感，容器是**竖着摞**的三块，留白只会把日志挤掉：
+   间隙归 0，分隔条自己就是那条细线（仍然是上下拖的抓手），每道缝省回 **16 px**。 */
+.device-stage-body > .log-grid { gap: 0; }
+.device-stage-body .log-grid > .split-bar { flex: 0 0 6px; }
+.device-stage-body .log-grid > .split-bar:hover { background: rgba(127, 127, 127, 0.45); }
 /* 标题行别在中间留一截空洞（用户 2026-11-22：容器里「原始串口」那一栏中间空着一大片）。
    原因：`.pane-tools` 带 `margin-left: auto`（把它推到最右），而「▾ / 全屏」留在左边 ——
    两者之间那一截就是纯空白：417 px 的窗里空 **81 px**，容器宽到 700 px 时更刺眼。

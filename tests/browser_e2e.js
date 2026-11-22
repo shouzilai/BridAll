@@ -1768,6 +1768,32 @@ async function runDesktop(browser) {
     JSON.stringify(titleBarGap),
   );
 
+  /* 三窗之间不许留空带（用户 2026-11-22 的截图：窗口上方一截白白的地方）。
+     页面工作区横排用 `gap: 8px` + 6 px 分隔条是呼吸感；容器是竖着摞的三块，
+     那 8+6+8=**22 px** 只是把日志挤掉。判据：相邻两窗之间的非窗格高度 ≤ 8 px。 */
+  const stageGaps = await page.evaluate(() => {
+    const grids = [...document.querySelectorAll('.device-stage .log-grid[data-stage="preview"]')];
+    const rows = [];
+    for (const grid of grids) {
+      const panes = [...grid.querySelectorAll('.log-pane')]
+        .filter((pane) => getComputedStyle(pane).display !== 'none')
+        .map((pane) => ({ src: pane.dataset.source, r: pane.getBoundingClientRect() }))
+        .sort((a, b) => a.r.top - b.r.top);
+      const gaps = [];
+      for (let i = 1; i < panes.length; i += 1) {
+        gaps.push({ between: `${panes[i - 1].src}->${panes[i].src}`,
+          gap: Math.round(panes[i].r.top - panes[i - 1].r.bottom) });
+      }
+      rows.push({ gaps, ok: gaps.every((row) => row.gap <= 8) });
+    }
+    return { rows, ok: rows.length > 0 && rows.every((row) => row.ok) };
+  });
+  check(
+    '[M3b] 容器里相邻两窗之间不留空带（省下的高度归日志）',
+    stageGaps.ok === true,
+    JSON.stringify(stageGaps),
+  );
+
   /* 贴尾与“不许被拽走”（用户 2026-11-18：一有数据就顶一下 / 滚到下面又被顶回最上面）：
      ①容器里的行**按事件到达**接着长（不是每 2 s 从有界缓冲重推一次就停在最旧的 400 行）；
      ②用户滚上去读旧行时，新数据**不许**把他拽回底部；
