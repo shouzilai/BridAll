@@ -139,17 +139,14 @@
       root.hidden = false;
       if (container) container.appendChild(root);
       /* 命令输入行在模板里长在**「解码日志」窗格的底部**；容器里那一窗默认是收起的
-         （需求 §4），于是这一路的命令框**永远看不见也敲不到** —— 用户 2026-11-22 报的
-         “原始串口无法敲回车回显”就是这个：`#observeCmdInput--inst-…` 存在、可聚焦，
-         但祖先是 `display:none`（`.log-pane[data-collapsed="1"] .cmd-dock`）。
-         容器把底栏**提到整份工作区域的底部**：不管哪几窗收着，输命令的地方都在。
-         ⚠️ 只挪节点、不改结构语义：`--pane-foot-h` 仍由 `syncFootHeight()` 写在解码窗上（不再被用到），
-            dock 自己的高度/折叠仍由 dock 域管。
-         ⚠️ `root` 本身就是克隆出来的 `.log-grid`（模板根），所以先用 matches 判一次，
-            写 `root.querySelector(".log-grid")` 会拿到 null，底栏就静默不挪（实测踩过）。 */
+         （需求 §4），于是这一路的命令框看不见也敲不到 —— 用户 2026-11-22 报的
+         “原始串口无法敲回车回显”就是这个。
+         ✅ 按需求 §4 的布局契约（“原始串口：原工具栏、正文与输入”），容器里把它挪到
+            **「原始串口」窗格底部**：那一窗默认展开，输入与它发出去的字节同屏。
+         ⚠️ 不是挪到整份工作区底部 —— 那是我第一版的错读，把三窗契约改成了四块，属于改需求。 */
       const foot = root.querySelector(".pane-foot");
-      const grid = root.matches && root.matches(".log-grid") ? root : root.querySelector(".log-grid");
-      if (foot && grid && foot.parentElement !== grid) grid.appendChild(foot);
+      const rawPane = root.querySelector('.log-pane[data-source="raw"]');
+      if (foot && rawPane && foot.parentElement !== rawPane) rawPane.appendChild(foot);
       const store = createLogStore();
       const dom = domFor(name);
       for (const id of SOURCE_IDS) {
@@ -386,7 +383,15 @@
       own("observe", { ...((state && state.observe) || {}) });
       const prefs = (state && state.prefs) || {};
       /* 折叠筛选行是阅读偏好：额外工作区改它不写回主偏好（两份互不污染）。 */
-      own("prefs", { ...prefs, folded: { ...(prefs.folded || {}) } });
+      /* ⚠️ `observe` 那一段也必须拿**自己的副本**：命令底栏的高度/折叠状态存在
+         `prefs.observe.cmdCollapsed / cmdHeight` 里。浅拷时它是**同一个对象**，
+         于是页面那份把命令行收起来（▲）后，所有容器的命令框一起看不见 —— 看起来就像
+         “这一路没有可操作的地方”。容器默认**展开**，尺寸跟页面同一套默认值。 */
+      own("prefs", {
+        ...prefs,
+        folded: { ...(prefs.folded || {}) },
+        observe: { ...(prefs.observe || {}), cmdCollapsed: false },
+      });
       return child;
     }
 
@@ -533,10 +538,12 @@
       return true;
     }
 
-    /** 底栏占多高：只量、只写**这一窗**的 `--pane-foot-h`（与阅读偏好域同一口径）。 */
+    /** 底栏占多高：只量、只写**承载它的那一窗**的 `--pane-foot-h`（与阅读偏好域同一口径）。 */
     function syncFootHeight(lookup) {
-      const pane = lookup("pane-decoded");
       const foot = lookup("paneFootDecoded");
+      /* ⚠️ 按**实际承载底栏的窗格**写变量：容器里底栏挪到了「原始串口」（需求 §4），
+         还往「解码日志」上写的话，真正需要避让它高度的 `.log-lines` 一点也拿不到这个数。 */
+      const pane = (foot && foot.closest && foot.closest(".log-pane")) || lookup("pane-decoded");
       if (!pane || !foot) return 0;
       const height = Math.round(foot.offsetHeight);
       const current = parseFloat(pane.style.getPropertyValue("--pane-foot-h"));

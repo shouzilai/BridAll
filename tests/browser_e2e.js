@@ -1808,14 +1808,19 @@ async function runDesktop(browser) {
     if (!input) return { ok: false, why: '没有容器里的命令框' };
     const rect = input.getBoundingClientRect();
     const visible = rect.width >= 80 && rect.height >= 16;
+    /* 位置也按需求 §4 钉住：“原始串口：原工具栏、正文与输入” —— 底栏必须在**原始串口**窗格里，
+       不能搬到整份工作区底部（那等于把三子窗契约改成四块，是改需求）。 */
+    const foot = stage.querySelector('.pane-foot');
+    const host = foot && foot.closest('.log-pane');
+    const hostSource = host ? String(host.dataset.source || '') : '';
     return {
-      ok: !input.disabled && visible && (send ? send.disabled === input.disabled : true),
+      ok: !input.disabled && visible && (send ? send.disabled === input.disabled : true) && hostSource === 'raw',
       disabled: input.disabled, sendDisabled: send ? send.disabled : null,
-      w: Math.round(rect.width), h: Math.round(rect.height),
+      w: Math.round(rect.width), h: Math.round(rect.height), hostSource,
     };
   });
   check(
-    '[M3b] 容器里的命令框能看见、能敲（不是克隆来的 disabled）',
+    '[M3b] 命令框在「原始串口」底部、能看见能敲（不是克隆来的 disabled）',
     cloneCmdInput.ok === true,
     JSON.stringify(cloneCmdInput),
   );
