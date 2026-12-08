@@ -23,6 +23,12 @@
      * 就不行了）—— 保留原名靠这个别名。 */
     const termApplyBytesInto = models.termApplyBytes;
     const { renderRawResults, savePrefs } = hooks;
+    /* 哪一份 raw 来源（行模型 + 阅读条件）：主工作区用“当前挂上的那一份”，
+       额外工作区由调用方指定自己那份 store —— 终端只画同一份条件，不另立一套。 */
+    const rawSource = (hooks && hooks.rawSource) || (() => {
+      const sources = (typeof attachedLog !== "undefined" && attachedLog && attachedLog.sources) || null;
+      return sources ? sources.raw : null;
+    });
 
 /* ---------------------------------------------- 原始串口的终端视图（O14B）
  * `raw` 事件带着**这一行的原始字节**（服务端 `bytes_hex`）；这里按字节重放：
@@ -142,8 +148,7 @@ function termFeedLineLegacy(event) {
 /* 这一窗当前挂着的视图（行视图与终端视图**共用同一份条件**：排除、只看错误、级别/模块、
  * 折叠重复、搜索、行号/时间戳）。取不到就返回 null，终端就只画正文，不自己编一套条件。 */
 function termRawView() {
-  const sources = (typeof attachedLog !== "undefined" && attachedLog && attachedLog.sources) || null;
-  const source = sources && sources.raw;
+  const source = rawSource();
   return (source && source.view) || null;
 }
 

@@ -114,7 +114,7 @@
            读屏器报选中状态、Tab 进得去。没嗅探过就什么都不显示 —— 本页绝不自作主张去嗅。
            ⚠️ 卡片只常驻**两层**：`通信口 + 设备名称` 与 `身份状态 + 软件版本`；
               最近活动/收到字节/可用固件清单/拒绝原因全在悬停里（§11.1）。 -->
-      <div id="sniffCards" class="sniff-cards" role="radiogroup"
+      <div id="sniffCards" class="sniff-cards" role="group"
            aria-label="本次嗅探看到的设备（自动验证与实时观察都用这一份选择）"
            title="一张张横向排列：一屏最多完整显示 3 张，更多时把鼠标放在这里滚滚轮（逐卡移动、自动吸附）" hidden></div>
     </div>
@@ -124,6 +124,16 @@
       <div class="port-status" id="portStatus" role="status" aria-live="polite"></div>
       <div class="cp-side-live" id="liveStatus" hidden>
         <div class="run-id" id="observeState" data-state="idle">未连接</div>
+        <!-- 多设备（MULTIOBS）：两路以上同时观察时逐路列出（实例号 → 口/状态）；
+             只有一台设备时整块隐藏 —— 单设备的界面与以前逐像素相同。 -->
+        <div class="observe-instances" id="observeInstances" role="tablist"
+             aria-label="正在同时观察的设备（方向键切换看哪一路）" aria-orientation="horizontal" hidden></div>
+        <!-- 磁盘保护线（需求 §8 D2）：本次联合会话的证据占用 + 采集卷剩余空间。
+             读不到剩余空间时如实写“读不到”，不写成充足。 -->
+        <div class="disk-line" id="diskLine" hidden></div>
+        <!-- 连接段（需求 §8 D1 v1）：最近几次打开串口的结果，含被拒绝的那几次。
+             一段都没有时整行 `hidden`（首次打开的界面不变）。 -->
+        <div class="segment-line" id="segmentLine" hidden></div>
         <div class="actions">
           <!-- ⚠️ 用户口径（2026-10-12）：**这一项不再显示**（HTML 里就 `hidden`，JS 也只会按住它）。
                口由设备卡片定，观察哪一份固件由卡片推（设备登记 / 字典 / 解码能力都随它）；
@@ -289,6 +299,19 @@
     <span class="observe-stat" id="sessionStat">还没有选择会话</span>
     <div class="observe-note" id="sessionNote" hidden></div>
   </div>
+  <!-- 联合观察（MULTIOBS-001 / M5）：多设备同时观察过的那几次，只读回看。
+       ⚠️ 一次都没有时整块 `hidden`（单设备用户看不见它），也不在页面上留一行“暂无”。 -->
+  <div class="joint-line" id="jointLine" hidden>
+    <label class="field" title="本机记录过的联合观察（新的在前）：「中断」= 这次没有收口记录（进程异常退出，或此刻还在进行）">
+      联合观察
+      <select id="jointPick" aria-label="要回看的联合观察"></select>
+    </label>
+    <button id="jointLoad">看这几路</button>
+    <button type="button" id="jointImport" title="导入一次联合观察的整包（清单 + 逐路证据；同一包重复导入会跳过）">导入整包</button>
+    <input type="file" id="jointImportFile" accept=".zip,application/zip" hidden aria-hidden="true">
+    <span class="offline-count" id="jointCount">—</span>
+  </div>
+  <div class="joint-detail" id="jointDetail" hidden></div>
   <div class="import-line">
     <label class="field" title="只接受本工具导出的诊断包（zip）">诊断包
       <input type="file" id="importFile" accept=".zip,application/zip" aria-label="要导入的诊断包">
@@ -366,7 +389,11 @@
       <span class="ws-stat ws-fs-status" id="fullSearchStatus" role="status" aria-live="polite">搜整个文件（不只已加载的那一段）</span>
       <div class="ws-fs-results" id="fullSearchResults" hidden></div>
     </div>
-    <div class="log-grid" id="logGrid">
+    <!-- 每设备一个容器（MULTIOBS-001 / M3b）：两路以上时，不在聚焦的那几路就摆成小卡片
+         （写清它是哪一台、收到多少行）；聚焦那一路里装的是**现有那一整套窗口**（同一个 DOM
+         节点搬过去，不是第二份实现）。只有一路时这一层 `display:contents`，布局与以前一致。 -->
+    <div class="device-stages" id="deviceStages" hidden></div>
+    <div class="log-grid" id="logGrid" data-diag="0">
       <section class="log-pane" id="pane-tool" data-source="tool">
         <div class="pane-head">
           <div class="pane-row">
@@ -542,15 +569,12 @@
                 <option value="lf">LF</option>
                 <option value="crlf">CRLF</option>
               </select>
-              <select id="observeLineEnding" aria-label="行结束符">
-                <option value="cr">CR</option>
-                <option value="lf">LF</option>
-                <option value="crlf">CRLF</option>
+            </label>
+            <label class="field" id="observeBackspaceField" title="退格键发哪个字节：嵌入式 shell 多数只认 BS（0x08），现代终端用 DEL（0x7F）">退格
+              <select id="observeBackspace" aria-label="退格键发哪个字节">
+                <option value="del">退格 DEL</option>
+                <option value="bs">退格 BS</option>
               </select>
-        <select id="observeBackspace" title="退格键发哪个字节：嵌入式 shell 多数只认 BS（0x08），现代终端用 DEL（0x7F）">
-          <option value="del">退格 DEL</option>
-          <option value="bs">退格 BS</option>
-        </select>
             </label>
             <button type="button" id="observeCmdSend" class="primary" disabled>发送</button>
             <span class="cmd-hint" id="observeCmdHint"></span>
@@ -679,6 +703,7 @@
 <!-- 纯模型：按依赖顺序在 app.js 之前装载（顺序是唯一出处，模型之间不互相等待）。 -->
 <script src="/static/js/model/sources.js"></script>
 <script src="/static/js/model/format.js"></script>
+<script src="/static/js/model/workspace-dom.js"></script>
 <script src="/static/js/model/log-filter.js"></script>
 <script src="/static/js/model/log-source.js"></script>
 <script src="/static/js/model/locate.js"></script>
@@ -729,6 +754,8 @@
 <script src="/static/js/features/run-meta.js"></script>
 <script src="/static/js/features/line-base.js"></script>
 <script src="/static/js/features/store-dom.js"></script>
+<!-- 每设备一份工作区（并排）：同一套窗口 + 另一份 DOM + 另一份 store。 -->
+<script src="/static/js/features/device-workspace.js"></script>
 <script src="/static/js/features/run-history.js"></script>
 <script src="/static/js/features/pane-controls.js"></script>
 <script src="/static/js/features/workspace-wiring.js"></script>

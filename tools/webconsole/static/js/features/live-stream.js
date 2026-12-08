@@ -37,6 +37,7 @@
       receivingStore, refreshRuns, refreshState, renderAssertions, renderMetrics, renderObserve,
       renderPanic, renderRunMeta, renderStepCards, renderSteps, renderTestResults, resetSources,
       settle, showMessage, stageBag, storeFor, termFeedEvent, updateButtons, useLiveStageBatch, viewFor,
+      pushInstanceLine,
     } = hooks;
 
 /* --------------------------------------------------------------------- SSE */
@@ -44,6 +45,24 @@
  * 批处理是为了让界面跟得上，不是为了让"点一下"等半秒。
  * ⚠️ 续行事件（一条长行被拆成几次读）仍然走立即路径：它改的是**最后一行**、不是追加，
  * 跟批处理不是一件事，而且频率低得多。 */
+
+/*: 每一路在页面上留多少行（只为显示与计数；证据在 `raw.bin` 里，不靠它）。 */
+const INSTANCE_KEEP = 400;
+
+/* 每实例一份“这一路看到了什么”的有界缓冲（MULTIOBS-001 / M3b）。
+ *
+ * 设备标签上的行数就从这里来，而它按 SSE 带的 `instance_id` 分路 —— 这是“每设备一份窗口”
+ * 的地基：先把“哪一行属于哪一路”在页面里立起来，再把窗口挂上去。
+ * ⚠️ 没有实例号的事件（旧的单设备服务）一个字也不记：不编一个“默认实例”出来。 */
+function noteInstanceLine(event) {
+  const id = String((event && event.instance_id) || "");
+  if (!id) return;
+  const buckets = app.instanceLines || (app.instanceLines = {});
+  const rows = buckets[id] || (buckets[id] = []);
+  rows.push({ text: String(event.line || ""), ts: String(event.ts || "") });
+  if (rows.length > INSTANCE_KEEP) rows.splice(0, rows.length - INSTANCE_KEEP);
+}
+
 function handleEvent(event) {
   if (event.seq) {
     if (event.seq <= app.lastSeq) return;
@@ -212,10 +231,10 @@ function applyEvent(event, touched) {
         const view = viewFor(stageEventMode(event));
         const firstOfThisPane = !stageBag(view).seen;
         applyTestStep(event, view);
-        //  / 需求 §8.4：普通观察没有阶段时这一窗是竖排标签，**首条有效
-        // test_step 到达就把它展开**（受控测试正好是“平时没有阶段、跑起来才有”的用法：
-        // 受控测试的 PROGRESS 走的就是这条 test_step 事件）。之后仍可手动收起/展开。
-        if (firstOfThisPane) expandPane(storeFor(view), "stage");
+        /* 需求 §4（MULTIOBS-001，2026-11-15 冻结）：每设备三子窗 **阶段默认折叠**。
+         * 所以首条 `test_step` **不再自动展开**（旧口径 2026-10-12 的做法）：
+         * 那一窗里卡都在，标签上会显示条数；要看得自己点开，点开之后就不受默认值插手。 */
+        void firstOfThisPane;
         if (app.mode === stageEventMode(event)) renderStepCards();
       }
       break;
@@ -249,6 +268,14 @@ function applyEvent(event, touched) {
       } else {
         add("raw", feed(store, "raw", event.line, event.ts, { defer, lineNo: event.line_no }));
       }
+      noteInstanceLine(event);
+      /* 这一行也是**那一台设备容器**里的行（需求 §4）：按事件到达就把行推过去，
+         容器里走的是同一套 `settle`（贴尾/裁旧/未读药丸）。
+         ⚠️ 以前容器只靠每 2 s 从**有界缓冲**重推一遍（只留 400 行、推进用“看过多少条”记账）
+            —— 到 400 行之后再也不推，屏幕上永远是最陈旧的那 400 行（用户 2026-11-18）。 */
+      if (typeof pushInstanceLine === "function") {
+        pushInstanceLine(event.instance_id, "raw", event.line, { continuation: Boolean(event.continuation), defer });
+      }
       // 终端视图只吃下一行的 `term`（实时字节块）：行事件再喂一次就会双喂（实测字符被打散）。
       break;
     case "term":
@@ -257,6 +284,9 @@ function applyEvent(event, touched) {
       break;
     case "decoded":
       add("decoded", feed(store, "decoded", event.line, event.ts, { defer, lineNo: event.line_no }));
+      if (typeof pushInstanceLine === "function") {
+        pushInstanceLine(event.instance_id, "decoded", event.line, { defer });
+      }
       break;
     case "app_events":
       // 事件只追加未见过的行；视图是否跟着走由暂停/离底状态决定。

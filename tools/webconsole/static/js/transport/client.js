@@ -75,9 +75,23 @@
     return source;
   }
 
+  /* 上传**原始字节**（联合整包等）：不是 JSON，也不做任何重编码。 */
+  async function postBlob(url, blob) {
+    const response = await fetch(url, {
+      method: "POST",
+      cache: "no-store",
+      headers: { "Content-Type": "application/zip" },
+      body: blob,
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
+    return payload;
+  }
+
   global.PWTransport = Object.freeze({
     jsonGet,
     jsonPost,
+    postBlob,
     textGet,
     rangeGet,
     createStream,

@@ -23,7 +23,7 @@
     const {
       CAPTURE_PANES, captureClickDecision, captureStateText, capturingId, cmdHint, cmdRequest,
       enqueueTerminalKey, historyStep, keyDescriptor, parseHexText, shouldFlushTerminal,
-      takeTerminalBatch,
+      takeTerminalBatch, instanceId,
     } = models;
     const { renderObserve, showMessage, updateButtons, writePref } = hooks;
 
@@ -139,6 +139,8 @@ async function consoleSend() {
       const payload = await postJson("/api/observe/keys", {
         keys: [{ key: "Enter", ctrl: false, alt: false, shift: false, meta: false }],
         backspace: currentBackspace(),
+        // MULTIOBS-001 / M3：动作指名**哪一路**（服务端没给号时是空串 ⇒ 不带这个字段）。
+        instance_id: instanceId(app.observe),
       });
       if (payload.observe) renderObserve(payload.observe);
       const sent = payload.sent || {};
@@ -160,7 +162,8 @@ async function consoleSend() {
   }
   try {
     const payload = await postJson(
-      "/api/observe/send", cmdRequest(mode, text, currentLineEnding()),
+      "/api/observe/send",
+      { ...cmdRequest(mode, text, currentLineEnding()), instance_id: instanceId(app.observe) },
     );
     if (payload.observe) renderObserve(payload.observe);
     const sent = payload.sent || {};
@@ -343,7 +346,11 @@ async function flushTerminal() {
   const batch = takeTerminalBatch(state);
   state.inFlight = true;
   try {
-    const payload = await postJson("/api/observe/keys", { keys: batch, backspace: currentBackspace() });
+      const payload = await postJson("/api/observe/keys", {
+        keys: batch,
+        backspace: currentBackspace(),
+        instance_id: instanceId(app.observe),
+      });
     if (payload.observe) renderObserve(payload.observe);
     const sent = payload.sent || {};
     state.bytes += sent.length || 0;

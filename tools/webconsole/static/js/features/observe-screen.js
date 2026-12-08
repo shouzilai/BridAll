@@ -15,17 +15,20 @@
   "use strict";
 
   function createObserveScreenFeature(deps) {
-    const { dom, state, models, hooks } = deps;
+    const { dom, state, models, hooks, api } = deps;
     const $ = dom;
     const app = state;
+    const { postJson } = api;
     const {
       SAY_DEFAULT, SAY_LEVELS, SAY_LEVEL_IDS, SAY_RAW, compactDuration, decodeReadyToShow,
-      decodeWhySay, identityHoverTitle, observeCombination, observeCounters, observeIdentitySay,
-      observeNotice, observeStats, say, sayBlock, sayTitle, seg, selectedSniffCard,
+      decodeWhySay, identityHoverTitle, instanceId, instanceList, observeCombination,
+      observeCounters, observeIdentitySay, observeNotice, observeStats, say, sayBlock, sayTitle,
+      seg, selectedSniffCard,
     } = models;
     const {
-      applyRowLayout, collapsePane, expandPane, receivingStore, renderObserve, resetSources,
-      showMessage, updateLogIndicators,
+      applyRowLayout, collapsePane, evidenceRouteWorkspace, expandPane, mountRouteWorkspace,
+      paneTouched, receivingStore, renderObserve, resetSources, routeWorkspace, showMessage,
+      syncRouteLines, updateLogIndicators,
     } = hooks;
 
 /* ------------------------------------------------- 状态句的档位（用户口径 2026-10-10）
@@ -252,9 +255,14 @@ function currentRunFirmware() {
 
 function applyDecodeRailDefault(observe) {
   const ready = decodeReadyToShow(observe);
-  if (app.decodeRailFor === ready) return;
-  app.decodeRailFor = ready;
-  if (ready) expandPane(attachedLog, "decoded");
+  /* 需求 §4（MULTIOBS-001，2026-11-15 冻结）：**解码日志默认折叠** ——
+   * 有解码内容也不再自动拨开（旧口径是“能解码就展开”）。用户自己展开过（`layoutTouched`
+   * 记了它）就不再插手；他自己收回去也照旧不插手。 */
+  const touched = Boolean(paneTouched("decoded"));
+  const target = ready && touched;
+  if (app.decodeRailFor === target) return;
+  app.decodeRailFor = target;
+  if (target) expandPane(attachedLog, "decoded");
   else collapsePane(attachedLog, "decoded");
   // ⚠️ 补一下强制重画：`collapsePane` / `expandPane` 只写状态，若屏幕与状态的脱节
   //    已经存在（例如从 prefs 读回来、而初始化那一刻没画），这一下能把屏幕拉正。
@@ -344,6 +352,357 @@ function startLiveWindows() {
  * ⚠️ 这里**只换选中项**：不连接、不打开串口、不发字节。
  * ⚠️ 能力是**逐路**声明的：不做“拿参考目标的能力套所有板子”那种事 ——
  * 所以选项上直接写清这一路有没有解码 / 身份，而不是等用户点了才发现不支持。 */
+/* 磁盘保护线（需求 §8 D2）：**这一屏要说的事实只有两件** —— 本次联合会话的证据占多少、
+   采集卷还剩多少；到线了再说一句“会提醒 / 已经不收”。读不到剩余空间就如实写“读不到”
+   （**不知道不等于充足**，这与服务端的 `unknown` 是一句话）。 */
+function diskSay(disk) {
+  if (!disk || typeof disk !== "object") return "";
+  const gib = Number(disk.gib) || 1024 ** 3;
+  const size = (bytes) => {
+    const value = Number(bytes);
+    if (!Number.isFinite(value) || value < 0) return "";
+    if (value >= gib) return `${(value / gib).toFixed(2)} GiB`;
+    if (value >= 1024 ** 2) return `${(value / 1024 ** 2).toFixed(1)} MiB`;
+    if (value >= 1024) return `${(value / 1024).toFixed(1)} KiB`;
+    return `${value} B`;
+  };
+  const used = size(disk.used_bytes);
+  const free = disk.free_bytes === null || disk.free_bytes === undefined
+    ? "读不到"
+    : (size(disk.free_bytes) || "读不到");
+  const level = String(disk.level || "");
+  const tail = level === "stop"
+    ? " · 已停止采集（低于 1 GiB）"
+    : level === "warn" ? " · 低于 2 GiB" : "";
+  return `证据占用 ${used || "0 B"} · 卷剩余 ${free}${tail}`;
+}
+
+function renderDiskLine(observe) {
+  const host = $("diskLine");
+  if (!host) return;
+  /* ⚠️ 只有状态轮询那份载荷带 `disk`（SSE 的观察帧不带）。记忆最近一次拿到的读数，
+     否则下一轮 SSE 重绘就会把这一行抹成“隐藏”——那是“看不见”，不是“没有”。 */
+  if (observe && observe.disk) app.disk = observe.disk;
+  const disk = (observe && observe.disk) || app.disk || null;
+  const text = diskSay(disk);
+  if (!text) {
+    host.hidden = true;
+    host.textContent = "";
+    host.removeAttribute("data-level");
+    host.removeAttribute("title");
+    return;
+  }
+  host.hidden = false;
+  host.textContent = text;
+  const level = String((disk && disk.level) || "");
+  if (level) host.dataset.level = level;
+  else host.removeAttribute("data-level");
+  host.title = [
+    "本次联合会话全部成员证据的占用（只统计正在跑的那几路）",
+    "卷剩余低于 2 GiB 提醒；低于 1 GiB 停止全部实时观察采集并收尾（证据保留）",
+    (disk && disk.stop_reason) || "",
+  ].filter(Boolean).join("\n");
+  renderSegmentLine(observe);
+}
+
+/* 连接段（需求 §8 D1 v1）：这一路**最近几次打开串口**的结果，含被拒绝的那几次。
+ *
+ * ⚠️ 只报“几次成功 / 几次没连上 + 最后一次为什么”，逐条的细节进悬停：
+ * 屏幕上多铺几行会把真正要看的状态挤走，而“为什么没连上”恰恰在悬停里最好查。
+ * 一段都没有（还没连过）时整行隐藏 —— 单设备首次打开的界面与以前逐像素相同。
+ */
+function segmentSay(rows) {
+  const list = Array.isArray(rows) ? rows.filter((row) => row && typeof row === "object") : [];
+  if (!list.length) return "";
+  const ok = list.filter((row) => row.ok === true).length;
+  const bad = list.length - ok;
+  const last = list[list.length - 1];
+  if (last.ok === true) {
+    const how = String(last.how || "") === "reconnect" ? "重连" : "连接";
+    return `连接段：最近 ${list.length} 次 · 成功 ${ok} 次${bad ? `、没连上 ${bad} 次` : ""} · 最近一次${how}成功`;
+  }
+  return `连接段：最近 ${list.length} 次 · 成功 ${ok} 次、没连上 ${bad} 次 · 最近一次没连上`;
+}
+
+function renderSegmentLine(observe) {
+  const host = $("segmentLine");
+  if (!host) return;
+  const rows = observe && observe.segments;
+  if (Array.isArray(rows)) app.segments = rows;
+  const list = Array.isArray(rows) ? rows : (Array.isArray(app.segments) ? app.segments : []);
+  const text = segmentSay(list);
+  if (!text) {
+    host.hidden = true;
+    host.textContent = "";
+    host.removeAttribute("data-last");
+    host.removeAttribute("title");
+    return;
+  }
+  host.hidden = false;
+  host.textContent = text;
+  const last = list[list.length - 1] || {};
+  if (last.ok === true) host.dataset.last = "ok";
+  else host.dataset.last = "failed";
+  host.title = list.slice(-6).reverse().map((row) => {
+    const when = String(row.at || "");
+    const port = String(row.port || "") || "（未打开）";
+    if (row.ok === true) return `${when} ${port} ${row.baud || ""} 打开成功`;
+    return `${when} ${port} 没连上：${String(row.reason || "")}`;
+  }).join("\n");
+}
+
+/* 逐设备清单（MULTIOBS-001 / M4）：**看得见 + 能切看**，但不做连接控制。
+ *
+ * 少于两路（含“一台都没在跑”）时整块隐藏 —— 单设备的界面与以前逐像素相同。
+ * 行里只放“这一路是谁、什么状态”；收发字节与实例号进悬停（屏幕不铺开）。
+ * 每行是一个 **tab**（`role=tab` + `aria-selected`，方向键切换、Home/End 到两头）：
+ * 点一下（或按方向键）= 让**页面改看那一路**（只换指向：不连、不断、不碰串口）；
+ * 行尾那枚 ✕ = **只断开这一路**（不连坐其它路），它不是 tab 的一部分。
+ *
+ * ⚠️ 重画会换掉这些节点，所以重画前记下“焦点本来在哪个 tab 上”，画完再放回去 ——
+ * 否则用键盘切一次就把焦点丢了（读屏器会从头开始念）。
+ */
+function renderInstanceList(observe) {
+  const host = $("observeInstances");
+  if (!host) return;
+  const rows = instanceList(observe);
+  if (rows.length < 2) {
+    host.hidden = true;
+    host.replaceChildren();
+    return;
+  }
+  host.hidden = false;
+  const active = document.activeElement;
+  const keepTab = active && active.closest && active.closest(".observe-instance")
+    ? String(active.dataset.instanceId || "")
+    : "";
+  const focused = instanceId(observe);
+  const fragment = document.createDocumentFragment();
+  for (const row of rows) {
+    const item = document.createElement("span");
+    item.className = "observe-instance-row";
+    item.dataset.instanceId = row.id;
+    const line = document.createElement("button");
+    line.type = "button";
+    line.className = "observe-instance";
+    line.dataset.instanceId = row.id;
+    line.dataset.holding = row.holding ? "1" : "0";
+    line.setAttribute("role", "tab");
+    const current = Boolean(focused) && row.id === focused;
+    line.dataset.focused = current ? "1" : "0";
+    line.setAttribute("aria-selected", current ? "true" : "false");
+    // roving tabindex：Tab 键只停在“正在看的那一路”上，其余靠方向键（浏览器与读屏器的惯例）。
+    line.tabIndex = current ? 0 : -1;
+    /* 这一路**自己**收了多少行（页面按 SSE 的实例号分路留下来的那份缓冲）。
+       还没有行时不写“0 行”：标签上挂一个 0 会让人以为“这一路什么也没收到”。 */
+    const mine = (app.instanceLines && app.instanceLines[row.id]) || [];
+    line.textContent = [`${row.label} · ${row.state || "未知"}`, mine.length ? `${mine.length} 行` : ""]
+      .filter(Boolean).join(" · ");
+    line.title = [
+      row.id,
+      row.port,
+      `RX ${row.rx} B / TX ${row.tx} B`,
+      current ? "页面正在看这一路" : "点一下（或方向键）：页面改看这一路",
+    ]
+      .filter((part) => String(part || "").trim())
+      .join(" · ");
+    item.appendChild(line);
+    const stop = document.createElement("button");
+    stop.type = "button";
+    stop.className = "observe-instance-stop";
+    stop.dataset.instanceId = row.id;
+    stop.textContent = "✕";
+    stop.setAttribute("aria-label", `断开${row.label}（只停这一路）`);
+    stop.title = `断开这一路：只停 ${row.id}（${row.port || row.label}），其它路照旧`;
+    item.appendChild(stop);
+    fragment.appendChild(item);
+  }
+  host.replaceChildren(fragment);
+  if (keepTab) {
+    const again = host.querySelector(`.observe-instance[data-instance-id="${keepTab}"]`);
+    if (again) again.focus({ preventScroll: true });
+  }
+  wireInstanceList(host);
+  renderDeviceStages(rows, focused);
+}
+
+/* 设备容器的列数：每台至少 `STAGE_MIN_W` 宽才放得下一个能读的三窗容器。
+ * ⚠️ 先定“最多能塞几列”，再从**行数**反推列数 —— 4 台在 866 px 下能塞 3 列，
+ *    但 3+1 会让第 4 台孤零零占一整行（同一页里宽度差三倍）；反推成 2×2 才是稳的。 */
+const STAGE_MIN_W = 320;
+const STAGE_GAP = 8;
+function stageColumnCount(host, count) {
+  const width = (host && host.clientWidth) || (host && host.parentElement && host.parentElement.clientWidth) || 0;
+  const fit = Math.max(1, Math.floor((width + STAGE_GAP) / (STAGE_MIN_W + STAGE_GAP)));
+  const maxCols = Math.max(1, Math.min(count, fit));
+  const rows = Math.max(1, Math.ceil(count / maxCols));
+  return Math.max(1, Math.ceil(count / rows));
+}
+
+/* 每设备一个容器（MULTIOBS-001 / M3b-14，新 §4 契约）。
+ *
+ * **每台设备一份常驻工作区**：不管聚焦哪一台，容器与它里面的窗口都不搬家
+ *（需求 §4：聚焦只改变布局与可见范围，不能搬运唯一一套全局窗口来冒充各设备工作区）。
+ * 单设备时用页面原本那一份工作区（`#logGrid`，与基线一致）；两路以上时把它**收起来但不搬动**，
+ * 每一路都用**同一套代码**建起自己那份（另一份 DOM + 另一个 store）。 */
+function renderDeviceStages(rows, focused) {
+  const host = $("deviceStages");
+  const grid = $("logGrid");
+  if (!host || !grid) return;
+  if (rows.length < 2) {
+    host.hidden = true;
+    host.replaceChildren();
+    host.removeAttribute("data-signature");
+    grid.hidden = false;
+    if (grid.parentElement !== host.parentElement) host.insertAdjacentElement("afterend", grid);
+    return;
+  }
+  host.hidden = false;
+  /* 等宽铺网格（用户 2026-11-18：「第 4 台比谁都宽」）：列数由“每台至少能读多窄”算，
+     且**不留横单**—— 4 台排 2×2 而不是 3+1。窗口宽度变了下一轮刷新（2 s）就会跟上。 */
+  host.style.setProperty("--stage-cols", String(stageColumnCount(host, rows.length)));
+  /* ⚠️ 多设备时主工作区只是**收起来**：DOM 父子关系保持不变（判据就盯这一条）。 */
+  grid.hidden = true;
+  const signature = rows.map((row) => `${row.id}:${row.label}:${row.state}`).join("|");
+  if (host.dataset.signature !== signature) {
+    host.textContent = "";
+    for (const row of rows) {
+      const stage = document.createElement("section");
+      stage.className = "device-stage";
+      stage.dataset.instanceId = row.id;
+      const head = document.createElement("div");
+      head.className = "device-stage-head";
+      head.textContent = `${row.label} · ${row.state || "未知"}`;
+      const body = document.createElement("div");
+      body.className = "device-stage-body";
+      stage.appendChild(head);
+      stage.appendChild(body);
+      host.appendChild(stage);
+    }
+    host.dataset.signature = signature;
+  }
+  for (const stage of host.querySelectorAll(".device-stage")) {
+    const mine = Boolean(focused) && stage.dataset.instanceId === focused;
+    stage.dataset.focused = mine ? "1" : "0";
+    /* 并排时其他设备也看得见（需求 §4：双设备并排时两套三子窗同时可见）——
+       聚焦只做标记，不再把其他容器 `aria-hidden` 掉。 */
+    stage.setAttribute("aria-hidden", "false");
+    const body = stage.querySelector(".device-stage-body");
+    if (!body) continue;
+    /* ⚠️ 这里**什么都不清**：每 2 s 一次的无条件 `replaceChildren()` 会把整份工作区连根摘掉
+       再挂回去 —— 焦点（命令输入框正在打字）、`scrollTop`、选区全丢，用户表现为
+       “回显很慢/敲了没反应”（2026-11-22 实测：焦点在输入框里按 Enter，第一下发出去了，
+       第二、三下落在 BODY 上，`tx` 只涨 1）。要不要清由下面那条**有守卫**的分支决定。 */
+    /* 并排（需求 §4）：非聚焦的那一路也**看得见它自己的行**——把同一套窗口克隆进它自己的
+       容器（另一份 DOM + 另一份 store，行仍走同一个渲染器）。表单类控件在克隆时已经被剥掉，
+       所以不会跟主工作区的输入框/菜单打打。 */
+    const routeId = String(stage.dataset.instanceId || "");
+    const row = rows.find((one) => one.id === routeId) || null;
+    const buffer = (app.instanceLines && app.instanceLines[routeId]) || [];
+    const texts = buffer
+      .map((row) => (typeof row === "string" ? row : row && row.text))
+      .filter((one) => one !== null && one !== undefined);
+    try {
+      /* ⚠️ 容器每 2 s 重画：**已经把这一份工作区放在里面时不要再 `replaceChildren`** ——
+         把根节点摘下来再挂回去，`.log-lines` 的 `scrollTop` 会归零，
+         于是“用户每滚到下面就被拽回最上面”（2026-11-18 实测：手动滚到 6940，1.2 s 后又是 0）。
+         行由**事件**逐条喂进来（`pushInstanceLine`），不再靠这里的快照重推。 */
+      if (!body.querySelector(`[data-workspace="inst-${routeId}"]`)) body.replaceChildren();
+      mountRouteWorkspace(grid, `inst-${routeId}`, body);
+      /* 只给**刚立起来**的那一份做一次回填（`app.instanceLines` 只留了最近 400 行）。
+         之后新到的行走 SSE 事件那一路径 —— 与主工作区同一套 `settle`/贴尾规则。 */
+      if (body.dataset.backfilled !== "1") {
+        syncRouteLines(`inst-${routeId}`, "raw", texts);
+        body.dataset.backfilled = "1";
+      }
+      /* 证据归属（需求 §4）：这一份工作区的下载链接要指向**这一路自己**的会话；
+         同时告诉它这一路的口与连没连上（键盘接管与发送靠这两项）。 */
+      evidenceRouteWorkspace(
+        `inst-${routeId}`,
+        row && row.session ? { session_id: String(row.session) } : null,
+      );
+      routeWorkspace(`inst-${routeId}`, {
+        instance_id: routeId,
+        state: row ? String(row.stateCode || "") : "",
+        port: row ? String(row.port || "") : "",
+      });
+    } catch (error) {
+      const hint = document.createElement("div");
+      hint.className = "device-stage-hint";
+      hint.textContent = `这一路的窗口没立起来：${(error && error.message) || error}`;
+      body.replaceChildren(hint);
+    }
+  }
+}
+
+/* 清单只绑一次委托：每 2 s 都会重画，逐行绑监听会越积越多。 */
+function wireInstanceList(host) {
+  if (host.dataset.wired === "1") return;
+  host.dataset.wired = "1";
+  host.addEventListener("click", (event) => {
+    const target = event.target;
+    if (!target || !target.closest) return;
+    const stop = target.closest(".observe-instance-stop");
+    if (stop && host.contains(stop)) {
+      const stopId = String(stop.dataset.instanceId || "");
+      if (stopId) stopInstance(stopId);
+      return;
+    }
+    const line = target.closest(".observe-instance");
+    if (!line || !host.contains(line)) return;
+    const wanted = String(line.dataset.instanceId || "");
+    if (!wanted || wanted === instanceId(app.observe)) return;
+    focusInstance(wanted);
+  });
+  /* 方向键 / Home / End：走到哪个 tab 就切看哪一路（tablist 的“自动激活”惯例）。
+   * 这里只认位置变更那几个键，其余键一个字都不拦（Tab、Esc、输入都照旧）。 */
+  host.addEventListener("keydown", (event) => {
+    const moved = ["ArrowLeft", "ArrowRight", "Home", "End"];
+    if (!moved.includes(event.key)) return;
+    const tabs = Array.from(host.querySelectorAll(".observe-instance"));
+    const index = tabs.indexOf(event.target);
+    if (index < 0 || tabs.length < 2) return;
+    event.preventDefault();
+    let next = index;
+    if (event.key === "ArrowLeft") next = (index - 1 + tabs.length) % tabs.length;
+    else if (event.key === "ArrowRight") next = (index + 1) % tabs.length;
+    else if (event.key === "Home") next = 0;
+    else next = tabs.length - 1;
+    const target = tabs[next];
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    const wanted = String(target.dataset.instanceId || "");
+    if (wanted && wanted !== instanceId(app.observe)) focusInstance(wanted);
+  });
+}
+
+/* 切看那一路：服务端只换默认指向（不碰串口），页面拿返回的快照重画。
+ * 失败就把服务端那句话原样说出来 —— 不自己编“切看成功了”。 */
+async function focusInstance(wanted) {
+  try {
+    const payload = await postJson("/api/observe/focus", { instance_id: wanted });
+    const next = (payload && payload.observe) || null;
+    if (next) renderObserve(next);
+  } catch (error) {
+    showMessage(`切看这一路失败：${(error && error.message) || error}`, "fail", "observe");
+  }
+}
+
+/* 只断开清单里的这一路（多设备时的“单路收口”）。不论断开的是不是页面正在看的那一路，
+ * 都拿服务端返回的快照重画 —— 默认指向由服务端补回，页面不自己挑。 */
+async function stopInstance(wanted) {
+  try {
+    const payload = await postJson("/api/observe/disconnect", {
+      instance_id: wanted,
+      reason: "页面上断开这一路",
+    });
+    const next = (payload && payload.observe) || null;
+    if (next) renderObserve(next);
+  } catch (error) {
+    showMessage(`断开这一路失败：${(error && error.message) || error}`, "fail", "observe");
+  }
+}
+
 function renderObserveTargets(observe) {
   const select = $("observeFirmware");
   if (!select) return;
@@ -456,6 +815,7 @@ function setSayLevel(id) {
       loadSayLevel, sayLevel, sayLevelRow, observeStatSay, observeStatCompact, renderIdentDetail,
       screenDecodeCapability, assemblyForFirmware, currentRunFirmware, applyDecodeRailDefault,
       renderDecodeWhy, evidenceSession, startLiveWindows, renderObserveTargets, notifyObserve,
+      renderInstanceList, renderDeviceStages, renderDiskLine, diskSay, renderSegmentLine, segmentSay,
       markObserveSession, clearObserveSession, seedSayLevel, setSayLevel,
     });
   }

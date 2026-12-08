@@ -13,6 +13,8 @@
 | 身份未知设备也能先连接 | 静默设备：连上后 `transparent`，理由说得出 |
 | 已连接的口不被嗅探抢占 | 连接状态下再嗅探：那个口**没有重开、没有写字节** |
 | 只读目标不许跑自动验证 | `/api/run` 被拒，理由点名“策略不允许” |
+| 多设备并行（每路一份会话实例） | 同一条链上两路同时连、指名发送只到那一路、六路上限与断开不连坐 |
+| 联合清单与停服收尾 | 事件带实例号、成员变化可回放、没有收口记录=中断、停服逐路写 `closed_utc` |
 
 ⚠️ 传输是**注入的假串口**（`FakePort` 系）：这台机器上没有硬件、也没有 pyserial，
 所以"能连上"这件事必须靠一个可控的内存串口来证明 —— 而**页面与 API 那条路一个字没改**。
@@ -30,6 +32,8 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import io
+import zipfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -44,6 +48,7 @@ import bench_setup  # noqa: E402
 import bench_target  # noqa: E402
 import device_registry  # noqa: E402
 import fake_target  # noqa: E402
+import joint_session  # noqa: E402
 import server as console_server  # noqa: E402
 import sniff_service  # noqa: E402
 import stm32_target  # noqa: E402
@@ -299,6 +304,16 @@ def check_live_without_bench() -> None:
         check("通用串口能重连",
               status == 202 and str((payload.get("observe") or {}).get("state")) == "connected",
               str((payload.get("observe") or {}).get("state")))
+        # 需求 §8 D1 v1：重连是**新的一段**，段里标明是重连（断开重连会新开会话，
+        # 所以这里只核 `how` 与成功/失败，不要求会话号不变）。
+        again = (payload.get("observe") or {}).get("segments") or []
+        check(
+            "连接段：重连记成新的一段（how=reconnect）",
+            len(again) >= 2
+            and again[-1].get("ok") is True
+            and again[-1].get("how") == "reconnect",
+            json.dumps(again[-1:], ensure_ascii=False)[:200],
+        )
     finally:
         running.close()
 
@@ -429,6 +444,870 @@ def check_live_lifecycle() -> None:
               or "未登记" in json.dumps(payload, ensure_ascii=False)
               or "套件" in json.dumps(payload, ensure_ascii=False),
               json.dumps(payload, ensure_ascii=False)[:200])
+    finally:
+        running.close()
+
+
+def check_multi_device_instances() -> None:
+    """MULTIOBS-001 / M1：多设备并行 = 每一路一份会话实例。
+
+    盖住的几条（对应任务 M1 的完成定义）：
+    - 同一份固件（同型号）的两台设备可以同时连，各自开自己的会话与证据目录；
+    - 动作**显式指名实例**；两路同时连着时不带实例号就如实拒绝并列出候选；
+    - 重复连接同一台是幂等的（不二次开口）；
+    - 六路是服务端强制的上限，超限拒绝且不挤掉已在跑的那几路；
+    - 断开一路不连坐；每一路握着的口都进自动验证的闸门。
+    """
+    print("\n[3.1] 多设备并行：实例、六路上限、端口互斥与显式寻址")
+    work = Path(tempfile.mkdtemp())
+    bench_file = work / "bench.local.json"
+    bench_file.write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "tools": {},
+                "projects": {},
+                "devices": {"stm32a": {"port": PORT_ANSWERS}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    bench_setup.install_from(cli_path=str(bench_file))
+    # 六个“台架没点名、系统枚举到”的口：它们会登记成同一条链上的通用设备
+    # ⇒ 正好是“同一份固件的两台（六台）设备并行”那个场景。
+    generics = tuple(f"socket://127.0.0.1:878{index}" for index in range(6))
+    # ⚠️ 六个通用口都**会答身份**：静默口每条要等 3 次 × 4 s 重试，七个口一起嗅会把
+    #    这一步拖到几十秒（本轮实测撞到 30 s 超时）。身份能不能问到不是这条用例的主题。
+    answers = {port: IDENTITY_LINE for port in (*generics, PORT_ANSWERS)}
+    fake = FakeTransport(answers, enumerated=generics)
+    assembled = console_server.build_live_assembly(
+        work / "runs",
+        sessions_dir=work / "ses",
+        imports_dir=work / "imp",
+        transport=fake.as_transport(),
+        sniff_dir=work / "sniff",
+    )
+    running = Running(assembled)
+    center = assembled.observe
+    cards: dict[str, dict] = {}
+
+    def ref(port: str) -> dict:
+        return {"scan_seq": (cards.get(port) or {}).get("scan_seq"), "port": port}
+
+    def observe() -> dict:
+        return running.call("GET", "/api/state")[1].get("observe") or {}
+
+    try:
+        check("装配自检为空", not assembled.problems(), str(assembled.problems()))
+        status, payload = running.call("POST", "/api/sniff", {})
+        check("嗅探 = 202", status == 202, str(status))
+        cards = {
+            str(card.get("port")): card
+            for card in ((payload.get("sniff") or {}).get("cards") or [])
+        }
+        check("候选口 = 台架一个 + 系统枚举六个", len(cards) == 7, str(sorted(cards)))
+
+        # ---- 同一份固件的两台设备（通用口 ⇒ 都挂在同一条链上）
+        status, first = running.call("POST", "/api/observe/connect", {"device": ref(generics[0])})
+        first_id = str((first.get("observe") or {}).get("instance_id") or "")
+        check("第一路连接 = 202 且拿到实例号", status == 202 and bool(first_id), f"{status} {first_id}")
+        first_segments = list(observe().get("segments") or [])
+        check(
+            "连接段：连上之后留了一段（时间/口/参数/成功）",
+            bool(first_segments)
+            and first_segments[-1].get("ok") is True
+            and first_segments[-1].get("how") == "connect"
+            and first_segments[-1].get("port") == generics[0]
+            and int(first_segments[-1].get("baud") or 0) > 0,
+            json.dumps(first_segments[-1:], ensure_ascii=False)[:200],
+        )
+
+        status, second = running.call("POST", "/api/observe/connect", {"device": ref(generics[1])})
+        second_observe = second.get("observe") or {}
+        second_id = str(second_observe.get("instance_id") or "")
+        rows = list(second_observe.get("instances") or [])
+        check(
+            "第二路连接 = 202 且是另一个实例",
+            status == 202 and bool(second_id) and second_id != first_id,
+            f"{status} {first_id}/{second_id}",
+        )
+        check(
+            "两路都在 instances 里且都在收（同型号并行）",
+            len(rows) == 2 and all(bool(row.get("holding")) for row in rows),
+            json.dumps(
+                [(r.get("instance_id"), r.get("port"), r.get("holding")) for r in rows],
+                ensure_ascii=False,
+            ),
+        )
+        check(
+            "两路各自的会话号（各一份证据目录）",
+            len({str(row.get("session_id")) for row in rows}) == 2,
+            json.dumps([row.get("session_id") for row in rows], ensure_ascii=False),
+        )
+        check(
+            "/api/state 里也有逐路清单",
+            len(list(observe().get("instances") or [])) == 2,
+            json.dumps(observe().get("instances"), ensure_ascii=False)[:200],
+        )
+
+        # ---- 动作必须指名
+        status, payload = running.call("POST", "/api/observe/send", {"mode": "text", "text": "x"})
+        check("两路同时连着时不带实例号发送 = 409", status == 409, str(status))
+        blob = json.dumps(payload, ensure_ascii=False)
+        check("拒绝理由列出候选实例", first_id in blob and second_id in blob, blob[:200])
+
+        status, payload = running.call(
+            "POST",
+            "/api/observe/send",
+            {"mode": "text", "text": "to-first", "line_ending": "crlf", "instance_id": first_id},
+        )
+        check("指名发送 = 202", status == 202, str(status))
+        handle_first = fake.handles.get(generics[0])
+        handle_second = fake.handles.get(generics[1])
+        check(
+            "字节只到了第一路那个口",
+            any(b"to-first" in chunk for chunk in (getattr(handle_first, "writes", []) or []))
+            and not any(b"to-first" in chunk for chunk in (getattr(handle_second, "writes", []) or [])),
+            f"{getattr(handle_first, 'writes', None)} / {getattr(handle_second, 'writes', None)}",
+        )
+
+        # ---- 重复连接同一台：幂等
+        opened_before = list(fake.opened).count(generics[0])
+        status, payload = running.call("POST", "/api/observe/connect", {"device": ref(generics[0])})
+        again = payload.get("observe") or {}
+        check(
+            "重复连接同一台 = 202、仍是那一个实例、不新增实例",
+            status == 202
+            and str(again.get("instance_id")) == first_id
+            and len(list(again.get("instances") or [])) == 2,
+            f"{status} {again.get('instance_id')}",
+        )
+        check(
+            "重复连接没有再次打开那个口",
+            list(fake.opened).count(generics[0]) == opened_before,
+            f"{opened_before} → {list(fake.opened).count(generics[0])}",
+        )
+
+        # ---- 端口互斥：每一路握着的口都在闸门里
+        check(
+            "闸门认出第一路的口",
+            bool(center.port_conflict(generics[0])),
+            str(center.port_conflict(generics[0])),
+        )
+        check(
+            "闸门也认出第二路的口（不是只看一路）",
+            bool(center.port_conflict(generics[1])),
+            str(center.port_conflict(generics[1])),
+        )
+        check(
+            "没被占的口不拦",
+            not center.port_conflict("socket://127.0.0.1:8798"),
+            str(center.port_conflict("socket://127.0.0.1:8798")),
+        )
+
+        # ---- 端口互斥（台架把两台设备写到一个口上的情形）：第二路必须被拒
+        first_firmware = center.firmware_of(first_id)
+        other_chain = next(
+            (chain for chain in center.firmware_ids if chain != first_firmware), ""
+        )
+        shared_key = ""
+        if other_chain:
+            shared_spec = bench_target.generic_spec_for_port(generics[0])
+            shared_key = str(shared_spec.key)
+            other_session = center.session(other_chain)
+            if other_session.registry.get(shared_key) is None:
+                other_session.registry.register(shared_spec)
+        refused = ""
+        if other_chain and shared_key:
+            try:
+                center.connect(shared_key, firmware_id=other_chain)
+            except Exception as error:  # noqa: BLE001 - 这条只看“被拒且说得清”
+                refused = str(error)
+        check(
+            "同一个口要连第二路（换一条链）被拒",
+            bool(refused) and "owner" in refused,
+            refused or "没有被拒（同一个口出现了两个 owner）",
+        )
+
+        # ---- 六路上限
+        for index, port in enumerate(generics[2:], start=3):
+            status, payload = running.call("POST", "/api/observe/connect", {"device": ref(port)})
+            check(f"连第 {index} 路 = 202", status == 202, f"{status} {payload}")
+        check("六路都连上了", len(list(center.holding_instance_ids())) == 6,
+              str(center.holding_instance_ids()))
+        status, payload = running.call("POST", "/api/observe/connect", {"device": ref(PORT_ANSWERS)})
+        check("第七路被拒（六路上限，服务端强制）", status == 409, str(status))
+        failed = list(observe().get("rejects") or [])[-1:]
+        check(
+            "连接段：被拒的那一次也留了一段，并带着原因",
+            bool(failed)
+            and failed[-1].get("ok") is False
+            and "上限" in str(failed[-1].get("reason") or ""),
+            json.dumps(failed, ensure_ascii=False)[:200],
+        )
+        check(
+            "超限拒绝没有挤掉已在跑的那几路",
+            len(list(center.holding_instance_ids())) == 6,
+            str(center.holding_instance_ids()),
+        )
+
+        # ---- 断开一路不连坐
+        status, payload = running.call(
+            "POST", "/api/observe/disconnect", {"instance_id": first_id, "reason": "只停第一路"}
+        )
+        after = payload.get("observe") or {}
+        rows_after = list(after.get("instances") or [])
+        by_id = {str(row.get("instance_id")): row for row in rows_after}
+        check("断开第一路 = 200", status == 200, str(status))
+        check(
+            "被断开的那一路不再握着口，其它路照旧",
+            not bool(by_id.get(first_id, {}).get("holding"))
+            and bool(by_id.get(second_id, {}).get("holding")),
+            json.dumps(rows_after, ensure_ascii=False)[:240],
+        )
+        status, payload = running.call("POST", "/api/observe/connect", {"device": ref(PORT_ANSWERS)})
+        check("空出来的位置可以再连一台", status == 202, str(status))
+
+        # ---- 默认实例回退：收掉的正好是页面正在看的那一路时，
+        # 页面要改看**还在握着口**的那一路；否则屏幕上写着“未连接”，另一台其实还在收数据。
+        shown_before = str(observe().get("instance_id") or "")
+        status, payload = running.call(
+            "POST", "/api/observe/disconnect",
+            {"instance_id": shown_before, "reason": "收掉页面正在看的那一路"},
+        )
+        shown_after = payload.get("observe") or {}
+        rows_now = {str(row.get("instance_id")): row for row in (shown_after.get("instances") or [])}
+        fallback = str(shown_after.get("instance_id") or "")
+        check("收掉默认那一路 = 200", status == 200, str(status))
+        check(
+            "页面改看还握着口的那一路（不留在“未连接”）",
+            bool(fallback) and fallback != shown_before and bool(rows_now.get(fallback, {}).get("holding")),
+            f"before={shown_before} after={fallback}",
+        )
+
+        # ---- 逐路切看（M4）：只换页面默认指向，不连、不断、不碰串口
+        holding_ids = [
+            str(row.get("instance_id"))
+            for row in (observe().get("instances") or [])
+            if row.get("holding")
+        ]
+        check("切看前至少两路在跑", len(holding_ids) >= 2, str(holding_ids))
+        target_id = next(
+            (iid for iid in holding_ids if iid != str(observe().get("instance_id") or "")), ""
+        )
+        status, payload = running.call("POST", "/api/observe/focus", {"instance_id": target_id})
+        shown = payload.get("observe") or {}
+        check("切看另一路 = 200", status == 200, str(status))
+        check(
+            "页面默认跟到那一路（顶层 instance_id 换成它）",
+            str(shown.get("instance_id") or "") == target_id,
+            f"target={target_id} shown={shown.get('instance_id')}",
+        )
+        still_holding = [
+            str(row.get("instance_id"))
+            for row in (shown.get("instances") or [])
+            if row.get("holding")
+        ]
+        check(
+            "切看不动任何一路的串口（在跑的那几路照旧握着）",
+            sorted(still_holding) == sorted(holding_ids),
+            f"{holding_ids} -> {still_holding}",
+        )
+        status, _ = running.call("POST", "/api/observe/focus", {"instance_id": "inst-404"})
+        check("切看没有的那一路 = 400", status == 400, str(status))
+        status, _ = running.call("POST", "/api/observe/focus", {})
+        check("切看没指名 = 400", status == 400, str(status))
+
+        # ---- 未知实例号
+        status, payload = running.call(
+            "POST", "/api/observe/send", {"mode": "text", "text": "x", "instance_id": "inst-404"}
+        )
+        check("未知实例号 = 400", status == 400, f"{status} {payload}")
+
+        # ---- 页面按实例号寻址（MULTIOBS-001 / M3）：会动硬件的观察动作都要指名哪一路
+        static_root = CONSOLE_DIR / "static"
+        page_text = "\n".join(
+            (static_root / name).read_text(encoding="utf-8")
+            for name in (
+                "app.js",
+                "js/features/command-input.js",
+                "js/features/live-test-panel.js",
+            )
+        )
+        model_text = (static_root / "js/model/observe.js").read_text(encoding="utf-8")
+        check(
+            "实例号只有一个读法（模型里的纯函数）",
+            "function instanceId(observe)" in model_text and "instanceId," in model_text,
+            "",
+        )
+        addressed = page_text.count("instance_id: instanceId(app.observe)")
+        check(
+            "断开 / 重连 / 发送 / 按键 / 受控测试共 7 处都带实例号",
+            addressed == 7,
+            str(addressed),
+        )
+        posts = re.findall(
+            r'postJson\(\s*"(/api/observe/(?:send|keys|tests/start|tests/cancel))"([\s\S]{0,400})',
+            page_text,
+        )
+        missing = [url for url, tail in posts if "instance_id" not in tail]
+        check(
+            "没有漏掉实例号的发送 / 受控请求",
+            bool(posts) and not missing,
+            f"{len(posts)} 处，缺：{missing}",
+        )
+
+        # ---- 逐设备可见（MULTIOBS-001 / M4 第一步）：两路以上才出现，一台设备时整块隐藏
+        screen_text = (static_root / "js/features/observe-screen.js").read_text(encoding="utf-8")
+        html_text = (static_root / "index.html").read_text(encoding="utf-8")
+        panel_text = (static_root / "js/features/live-test-panel.js").read_text(encoding="utf-8")
+        check(
+            "逐设备清单由模型里的纯函数归一（不另写一套取字段）",
+            "function instanceList(observe)" in model_text and "instanceList," in model_text,
+            "",
+        )
+        check(
+            "清单只在两路以上显示，一台设备时隐藏且清空",
+            "rows.length < 2" in screen_text
+            and "host.hidden = true" in screen_text
+            and "host.replaceChildren();" in screen_text,
+            "",
+        )
+        check(
+            "清单只列正在跑的那几路（断开再重连不多出同名行）",
+            "if (!row.holding) continue;" in model_text,
+            "",
+        )
+        check(
+            "状态区里有清单容器，默认 hidden（单设备高度不变）",
+            'id="observeInstances"' in html_text
+            and 'id="observeInstances" role="tablist"' in html_text
+            and "hidden></div>" in html_text,
+            "",
+        )
+        check(
+            "每轮观察渲染都刷新清单",
+            "renderInstanceList(observe);" in panel_text and "observeScreen.renderInstanceList" in panel_text,
+            "",
+        )
+        # ⚠️ 实测踩过：纯函数写好了、`observe-screen` 也解构了，但 `app.js` 没把它放进
+        #    `models`，页面于是每 2 s 抛一次 `instanceList is not a function`。
+        app_text = (static_root / "app.js").read_text(encoding="utf-8")
+        check(
+            "清单函数真的接进了页面的模型表（不是只在模型文件里）",
+            app_text.count("instanceList") >= 2,
+            str(app_text.count("instanceList")),
+        )
+        check(
+            "清单行是 tab（aria-selected + roving tabindex），✕ 不属于 tab",
+            'document.createElement("button")' in screen_text
+            and 'setAttribute("aria-selected"' in screen_text
+            and 'setAttribute("role", "tab")' in screen_text
+            and "line.tabIndex = current ? 0 : -1;" in screen_text
+            and "wireInstanceList(host);" in screen_text,
+            "",
+        )
+        check(
+            "方向键 / Home / End 能切看那一路（键盘不用鼠标）",
+            '"ArrowLeft", "ArrowRight", "Home", "End"' in screen_text
+            and "host.addEventListener(\"keydown\"" in screen_text,
+            "",
+        )
+        check(
+            "切看走页面唯一的传输出口",
+            'postJson("/api/observe/focus", { instance_id: wanted })' in screen_text,
+            "",
+        )
+        check(
+            "清单行自带“只断开这一路”（✕ 按钮 + 带 aria-label）",
+            ".observe-instance-stop" in screen_text
+            and "stopInstance(wanted)" in screen_text
+            and 'setAttribute("aria-label"' in screen_text,
+            "",
+        )
+        check(
+            "单路断开也走唯一传输出口，且带实例号",
+            'postJson("/api/observe/disconnect", {' in screen_text
+            and "instance_id: wanted," in screen_text,
+            "",
+        )
+    finally:
+        running.close()
+
+
+def check_joint_sessions_and_graceful_stop() -> None:
+    """MULTIOBS-001 / M2：事件带实例号、联合清单（含中断）、停服收尾全部会话。
+
+    对应任务 M2 的完成定义：
+    - 每一帧实时事件都说得清“属于哪一路”（实例号 + 会话号）；
+    - 两路以上同时观察时有一份联合清单，成员中途变化、断开与收口都有记录；
+    - **没有收口记录就是中断**（进程异常退出时只剩这条可依据）；
+    - 正常停服把**每一路**都收口（`closed_utc` / `totals` 写进各自的 manifest）；
+    - 旧证据目录（没有联合清单）读出来是空表，不报错、不改写。
+    """
+    print("\n[3.2] 联合清单与停服收尾：实例号、成员与中断、逐路收口")
+    work = Path(tempfile.mkdtemp())
+    bench_file = work / "bench.local.json"
+    bench_file.write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "tools": {},
+                "projects": {},
+                "devices": {"stm32a": {"port": PORT_ANSWERS}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    bench_setup.install_from(cli_path=str(bench_file))
+    generics = tuple(f"socket://127.0.0.1:877{index}" for index in range(3))
+    answers = {port: IDENTITY_LINE for port in (*generics, PORT_ANSWERS)}
+    bus = console_server.EventBus()
+    fake = FakeTransport(answers, enumerated=generics)
+    assembled = console_server.build_live_assembly(
+        work / "runs",
+        bus=bus,
+        sessions_dir=work / "ses",
+        imports_dir=work / "imp",
+        transport=fake.as_transport(),
+        sniff_dir=work / "sniff",
+    )
+    running = Running(assembled)
+    cards: dict[str, dict] = {}
+
+    def ref(port: str) -> dict:
+        return {"scan_seq": (cards.get(port) or {}).get("scan_seq"), "port": port}
+
+    def joints() -> list[dict]:
+        return list(running.call("GET", "/api/observe/joints")[1].get("joints") or [])
+
+    try:
+        status, payload = running.call("POST", "/api/sniff", {})
+        cards = {
+            str(card.get("port")): card
+            for card in ((payload.get("sniff") or {}).get("cards") or [])
+        }
+        check("嗅探 = 202 且候选口齐全", status == 202 and len(cards) == 4, str(sorted(cards)))
+
+        # ---- 只有一路：不算联合观察
+        status, first = running.call("POST", "/api/observe/connect", {"device": ref(generics[0])})
+        first_id = str((first.get("observe") or {}).get("instance_id") or "")
+        check("第一路连接 = 202", status == 202, str(status))
+        check("只有一路时没有联合清单", joints() == [], json.dumps(joints(), ensure_ascii=False)[:200])
+
+        # ---- 第二路：开一份联合清单
+        status, second = running.call("POST", "/api/observe/connect", {"device": ref(generics[1])})
+        second_id = str((second.get("observe") or {}).get("instance_id") or "")
+        rows = joints()
+        members = list((rows[0].get("members") if rows else []) or [])
+        check(
+            "两路时开了一份联合清单（进行中）",
+            len(rows) == 1 and rows[0].get("state") == "open",
+            json.dumps(rows, ensure_ascii=False)[:200],
+        )
+        check(
+            "清单里有两路，各有自己的会话号",
+            len(members) == 2 and len({m.get("session_id") for m in members}) == 2,
+            json.dumps(members, ensure_ascii=False)[:240],
+        )
+        check(
+            "清单记下了每路的口与固件",
+            {m.get("port") for m in members} == {generics[0], generics[1]}
+            and all(m.get("firmware_id") for m in members),
+            json.dumps(members, ensure_ascii=False)[:240],
+        )
+
+        # ---- 实时事件带实例号
+        running.call(
+            "POST",
+            "/api/observe/send",
+            {"mode": "text", "text": "probe", "line_ending": "crlf", "instance_id": second_id},
+        )
+        tool_events = [event for event in bus.since(0) if str(event.get("kind")) == "tool"]
+        check(
+            "实时事件带实例号与会话号",
+            any(str(event.get("instance_id")) == second_id for event in tool_events)
+            and bool(tool_events)
+            and all(event.get("session_id") for event in tool_events),
+            str([(e.get("kind"), e.get("instance_id")) for e in tool_events][-3:]),
+        )
+
+        # ---- 联合清单详情：进行中 / 已收口 该怎么说
+        joint_id = str(rows[0].get("joint_id") if rows else "")
+        status, detail_payload = running.call(
+            "GET", f"/api/observe/joints/{joint_id}"
+        )
+        detail = detail_payload.get("joint") or {}
+        check(
+            "进行中的联合观察被说成 running（不是中断）",
+            status == 200 and detail.get("interruption_kind") == "running",
+            f"{status} {detail.get('interruption_kind')}",
+        )
+        detail_members = list(detail.get("members") or [])
+        check(
+            "详情里每一路都标明“还在写”与证据是否收口",
+            len(detail_members) == 2
+            and all(member.get("live") is True and member.get("session_exists") for member in detail_members),
+            json.dumps(detail_members, ensure_ascii=False)[:240],
+        )
+
+        # ---- 断开一路：成员收口；降到一路时联合收口
+        running.call(
+            "POST", "/api/observe/disconnect", {"instance_id": second_id, "reason": "收工"}
+        )
+        rows = joints()
+        joint = rows[0] if rows else {}
+        left = next(
+            (m for m in (joint.get("members") or []) if m.get("instance_id") == second_id), {}
+        )
+        check(
+            "离开的那一路在清单里有收口时刻与原因",
+            bool(left.get("closed_utc")) and left.get("reason") == "收工",
+            json.dumps(left, ensure_ascii=False)[:200],
+        )
+        check(
+            "降到一路时联合清单收口（interrupted=False）",
+            joint.get("state") == "closed" and joint.get("interrupted") is False,
+            json.dumps({k: joint.get(k) for k in ("state", "interrupted")}, ensure_ascii=False),
+        )
+        status, closed_payload = running.call("GET", f"/api/observe/joints/{joint_id}")
+        closed_detail = closed_payload.get("joint") or {}
+        check(
+            "已收口的联合观察被说成 none（不是中断）",
+            status == 200 and closed_detail.get("interruption_kind") == "none",
+            f"{status} {closed_detail.get('interruption_kind')}",
+        )
+
+        # ---- 再开一路：新的一份，不复用旧的
+        first_joint = joint.get("joint_id")
+        status, third = running.call("POST", "/api/observe/connect", {"device": ref(generics[2])})
+        third_id = str((third.get("observe") or {}).get("instance_id") or "")
+        rows = joints()
+        check(
+            "再开到两路时新开一份联合清单",
+            len(rows) == 2 and all(row.get("joint_id") != first_joint for row in rows[1:]),
+            json.dumps([row.get("joint_id") for row in rows], ensure_ascii=False),
+        )
+
+        # ---- 一路刷屏不影响另一路；字节各归各的证据文件
+        def instance_rows() -> dict[str, dict]:
+            payload = running.call("GET", "/api/state")[1].get("observe") or {}
+            return {str(row.get("instance_id")): row for row in payload.get("instances") or []}
+
+        def raw_path(instance_id: str) -> Path:
+            session_id = str((instance_rows().get(instance_id) or {}).get("session_id") or "")
+            return work / "ses" / session_id / "raw.bin"
+
+        path_a = raw_path(first_id)
+        path_b = raw_path(third_id)
+        check(
+            "两路各有自己的 raw.bin",
+            path_a.is_file() and path_b.is_file() and path_a != path_b,
+            f"{path_a} / {path_b}",
+        )
+        size_a_before = path_a.stat().st_size if path_a.is_file() else -1
+        size_b_before = path_b.stat().st_size if path_b.is_file() else -1
+
+        flood = b"".join(b"flood %04d\r\n" % index for index in range(200))
+        handle_a = fake.handles.get(generics[0])
+        check("拿到了第一路的假串口", handle_a is not None, str(sorted(fake.handles)))
+        if handle_a is not None:
+            handle_a.feed(flood)
+        landed = wait_for(
+            lambda: path_a.is_file() and path_a.stat().st_size >= size_a_before + len(flood),
+            seconds=10.0,
+        )
+        size_a_after = path_a.stat().st_size if path_a.is_file() else -1
+        size_b_after = path_b.stat().st_size if path_b.is_file() else -1
+        check(
+            "往一路灌的字节只落在它自己的证据里",
+            landed and size_b_after == size_b_before,
+            f"a {size_a_before}→{size_a_after} / b {size_b_before}→{size_b_after}",
+        )
+
+        # ---- 断开另一路，这一路照旧继续收
+        running.call(
+            "POST", "/api/observe/disconnect", {"instance_id": third_id, "reason": "收工 · 另一路"}
+        )
+        if handle_a is not None:
+            handle_a.feed(b"still-alive\r\n")
+        still = wait_for(
+            lambda: path_a.is_file() and path_a.stat().st_size >= size_a_after + len(b"still-alive\r\n"),
+            seconds=10.0,
+        )
+        rows_after = instance_rows()
+        check(
+            "断开另一路后这一路仍在收（计数与文件都在涨）",
+            still
+            and bool(rows_after.get(first_id, {}).get("holding"))
+            and not bool(rows_after.get(third_id, {}).get("holding")),
+            json.dumps(
+                {k: rows_after.get(k, {}).get("holding") for k in (first_id, third_id)},
+                ensure_ascii=False,
+            ),
+        )
+    finally:
+        running.close()
+
+    # ---- 中断与旧证据（纯函数，不碰服务）
+    ledger_dir = Path(tempfile.mkdtemp())
+    joint_session.JointLedger(ledger_dir).opened(
+        "20260101-000000-joint",
+        {
+            "instance_id": "inst-1",
+            "session_id": "20260101-000000-live-a",
+            "device_key": "a",
+            "port": "PORT-X",
+            "firmware_id": "demo/default",
+        },
+    )
+    rows = joint_session.read_joints(ledger_dir)
+    check(
+        "没有收口记录的联合清单被如实标成中断",
+        len(rows) == 1 and rows[0]["interrupted"] is True and rows[0]["state"] == "open",
+        json.dumps(rows, ensure_ascii=False)[:200],
+    )
+    check(
+        "没有联合清单的旧证据目录读出来是空表",
+        joint_session.read_joints(Path(tempfile.mkdtemp())) == [],
+        "",
+    )
+    # 中断的四种解释（读账本 + 问“谁还在写”）
+    sealed_open = {
+        "state": "open",
+        "members": [{"session_id": "s-a", "session_exists": True, "session_closed": False}],
+    }
+    check(
+        "还在写 ⇒ running",
+        joint_session.interruption_kind(sealed_open, {"s-a"}) == "running",
+        joint_session.interruption_kind(sealed_open, {"s-a"}),
+    )
+    check(
+        "没人写了、成员没封口 ⇒ crashed",
+        joint_session.interruption_kind(sealed_open, set()) == "crashed",
+        joint_session.interruption_kind(sealed_open, set()),
+    )
+    all_sealed = {
+        "state": "open",
+        "members": [{"session_id": "s-a", "session_exists": True, "session_closed": True}],
+    }
+    check(
+        "没人写了、成员都封口 ⇒ crashed_after_seal",
+        joint_session.interruption_kind(all_sealed, set()) == "crashed_after_seal",
+        joint_session.interruption_kind(all_sealed, set()),
+    )
+    check(
+        "有收口记录 ⇒ none",
+        joint_session.interruption_kind({**sealed_open, "state": "closed"}, {"s-a"}) == "none",
+        "",
+    )
+
+    # ---- 停服：逐路收口（另起一份装配，停掉它不影响上面的用例）
+    stop_work = Path(tempfile.mkdtemp())
+    stop_bench = stop_work / "bench.local.json"
+    stop_bench.write_text(
+        json.dumps({"schema": 1, "tools": {}, "projects": {}, "devices": {}}),
+        encoding="utf-8",
+    )
+    bench_setup.install_from(cli_path=str(stop_bench))
+    stop_fake = FakeTransport({port: IDENTITY_LINE for port in generics}, enumerated=generics)
+    stop_assembled = console_server.build_live_assembly(
+        stop_work / "runs",
+        sessions_dir=stop_work / "ses",
+        imports_dir=stop_work / "imp",
+        transport=stop_fake.as_transport(),
+        sniff_dir=stop_work / "sniff",
+    )
+    stopping = Running(stop_assembled)
+    try:
+        status, payload = stopping.call("POST", "/api/sniff", {})
+        stop_cards = {
+            str(card.get("port")): card
+            for card in ((payload.get("sniff") or {}).get("cards") or [])
+        }
+        for index, port in enumerate(generics[:2]):
+            status, _payload = stopping.call(
+                "POST",
+                "/api/observe/connect",
+                {"device": {"scan_seq": (stop_cards.get(port) or {}).get("scan_seq"), "port": port}},
+            )
+            check(f"停服前连第 {index + 1} 路 = 202", status == 202, str(status))
+        status, payload = stopping.call("POST", "/api/stop", {"reason": "测试停服"})
+        sealed = list(payload.get("sealed") or [])
+        check(
+            "停服 = 202 且列出收尾的两路",
+            status == 202 and len(sealed) == 2,
+            f"{status} {json.dumps(payload, ensure_ascii=False)[:200]}",
+        )
+        manifests = []
+        for row in sealed:
+            path = stop_work / "ses" / str(row.get("session_id")) / "manifest.json"
+            manifests.append(json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {})
+        check(
+            "两路的 manifest 都写了 closed_utc 与 totals",
+            len(manifests) == 2 and all(m.get("closed_utc") and m.get("totals") for m in manifests),
+            json.dumps(
+                [{k: m.get(k) for k in ("closed_utc", "end_reason")} for m in manifests],
+                ensure_ascii=False,
+            )[:240],
+        )
+        joint_rows = joint_session.read_joints(stop_work / "ses")
+        check(
+            "停服后联合清单已收口",
+            len(joint_rows) == 1
+            and joint_rows[0]["state"] == "closed"
+            and joint_rows[0]["interrupted"] is False,
+            json.dumps(joint_rows, ensure_ascii=False)[:200],
+        )
+
+        # ---- 联合回看接进页面（MULTIOBS / M5 界面）：读口用已有的两条只读路由，不自造数据
+        static_root = CONSOLE_DIR / "static"
+        page_text = "\n".join(
+            (static_root / name).read_text(encoding="utf-8")
+            for name in ("app.js", "js/features/offline-diagnosis.js")
+        )
+        screen_text = (static_root / "js/features/offline-diagnosis.js").read_text(encoding="utf-8")
+        html_text = (static_root / "index.html").read_text(encoding="utf-8")
+        check(
+            "联合回看读的就是那两条只读路由（清单 + 单次详情）",
+            'getJson("/api/observe/joints")' in screen_text
+            and "getJson(`/api/observe/joints/${encodeURIComponent(" in screen_text,
+            "",
+        )
+        kinds = ("none", "running", "crashed_after_seal", "crashed")
+        check(
+            "服务端给的四种结论都有人话（页面不自己判断中断）",
+            all(f"{kind}:" in screen_text for kind in kinds) and "interruption_kind" in screen_text,
+            "",
+        )
+        check(
+            "一次联合都没有时整块隐藏（单设备看不到空面板）",
+            'id="jointLine" hidden' in html_text and "if (!rows.length)" in screen_text,
+            "",
+        )
+        check(
+            "进离线屏与「刷新清单」都会重读联合清单",
+            'refreshJoints(true);' in page_text
+            and 'button.dataset.mode === "offline"' in page_text,
+            "",
+        )
+    finally:
+        stopping.close()
+
+
+def check_disk_guard_lines() -> None:
+    """需求 §8 D2 v1：2 GiB 提醒、1 GiB 停止全部实时观察采集、探针失败不当成“充足”。
+
+    保护线必须能**通过边界注入**验证（需求原文），所以这里不真去写满一块盘：
+    把剩余字节的探针换成返回值，剩下的全是产品自己的路径。
+    """
+    print("\n[3.3] 磁盘保护线：2 GiB 提醒 / 1 GiB 停止全部采集 / 读不到不等于充足")
+    from webconsole import disk_guard  # noqa: PLC0415 - 与其它段落一致：用时才取
+
+    gib = disk_guard.GIB
+    for label, free, expected in (
+        ("1 GiB - 1 字节", disk_guard.STOP_BYTES - 1, "stop"),
+        ("正好 1 GiB", disk_guard.STOP_BYTES, "warn"),
+        ("2 GiB - 1 字节", disk_guard.WARN_BYTES - 1, "warn"),
+        ("正好 2 GiB", disk_guard.WARN_BYTES, "ok"),
+        ("10 GiB", 10 * gib, "ok"),
+    ):
+        got = disk_guard.guard_level(free)
+        check(f"剩余空间 {label} ⇒ {expected}", got == expected, got)
+    check("读不到剩余空间 ⇒ unknown（不是 ok）", disk_guard.guard_level(None) == "unknown", "")
+    check("负数 ⇒ unknown", disk_guard.guard_level(-1) == "unknown", "")
+
+    work = Path(tempfile.mkdtemp())
+    bench_file = work / "bench.local.json"
+    bench_file.write_text(
+        json.dumps({"schema": 1, "tools": {}, "projects": {}, "devices": {}}), encoding="utf-8"
+    )
+    bench_setup.install_from(cli_path=str(bench_file))
+    ports = tuple(f"socket://127.0.0.1:876{index}" for index in range(2))
+    fake = FakeTransport({port: IDENTITY_LINE for port in ports}, enumerated=ports)
+    assembled = console_server.build_live_assembly(
+        work / "runs",
+        sessions_dir=work / "ses",
+        imports_dir=work / "imp",
+        transport=fake.as_transport(),
+        sniff_dir=work / "sniff",
+    )
+    running = Running(assembled)
+    center = assembled.observe
+    cards: dict[str, dict] = {}
+
+    def ref(port: str) -> dict:
+        return {"scan_seq": (cards.get(port) or {}).get("scan_seq"), "port": port}
+
+    def disk() -> dict:
+        return (running.call("GET", "/api/state")[1].get("observe") or {}).get("disk") or {}
+
+    try:
+        check("装配自检为空", not assembled.problems(), str(assembled.problems()))
+        status, payload = running.call("POST", "/api/sniff", {})
+        cards = {
+            str(card.get("port")): card
+            for card in ((payload.get("sniff") or {}).get("cards") or [])
+        }
+        check("嗅探拿到两个候选口", len(cards) == 2, str(sorted(cards)))
+
+        # ---- 提醒线：能连，但状态里写着 warn
+        center.use_disk_probe(lambda _root: disk_guard.WARN_BYTES - 1)
+        status, _payload = running.call("POST", "/api/observe/connect", {"device": ref(ports[0])})
+        check("2 GiB 以下仍能开始采集（只是提醒）", status == 202, str(status))
+        state = disk()
+        check("快照里的保护线 = warn，并带着两条线的字节数",
+              state.get("level") == "warn"
+              and state.get("warn_bytes") == disk_guard.WARN_BYTES
+              and state.get("stop_bytes") == disk_guard.STOP_BYTES,
+              json.dumps(state, ensure_ascii=False)[:200])
+        check("证据占用是算出来的非负数",
+              isinstance(state.get("used_bytes"), int) and state.get("used_bytes") >= 0,
+              str(state.get("used_bytes")))
+
+        # ---- 停止线：状态轮询先逐路收尾，再把事实写进快照
+        center.use_disk_probe(lambda _root: disk_guard.STOP_BYTES - 1)
+        state = disk()
+        instances = [row for row in (running.call("GET", "/api/state")[1].get("observe") or {}).get("instances") or []
+                     if row.get("holding")]
+        check("低于 1 GiB：正在跑的那几路被收尾了（不再握着口）", not instances,
+              json.dumps(instances, ensure_ascii=False)[:160])
+        check("低于 1 GiB：快照里 level = stop 且写清原因",
+              state.get("level") == "stop" and "1 GiB" in str(state.get("stop_reason") or ""),
+              json.dumps(state, ensure_ascii=False)[:200])
+        status, payload = running.call("POST", "/api/observe/connect", {"device": ref(ports[1])})
+        check("低于 1 GiB：新的连接被拒（409）并说明是磁盘",
+              status == 409 and "1 GiB" in str(payload.get("error") or ""),
+              f"{status} {payload.get('error')}")
+
+        # ---- 探针失败：写“读不到”，不是“充足”，也不停掉正在跑的
+        def boom(_root: Path) -> int:
+            raise OSError("probe boom")
+
+        center.use_disk_probe(boom)
+        status, _payload = running.call("POST", "/api/observe/connect", {"device": ref(ports[1])})
+        check("读不到剩余空间时仍允许连接（不知道 ≠ 不足）", status == 202, str(status))
+        state = disk()
+        check("读不到剩余空间：level = unknown 且 free_bytes 是空",
+              state.get("level") == "unknown" and state.get("free_bytes") is None,
+              json.dumps(state, ensure_ascii=False)[:200])
+
+        # ---- 页面：那一行真的读快照，并把三种状态分开写
+        static_root = CONSOLE_DIR / "static"
+        html_text = (static_root / "index.html").read_text(encoding="utf-8")
+        screen_text = (static_root / "js/features/observe-screen.js").read_text(encoding="utf-8")
+        panel_text = (static_root / "js/features/live-test-panel.js").read_text(encoding="utf-8")
+        check("状态区里有磁盘行且默认隐藏", 'id="diskLine" hidden' in html_text, "")
+        check("磁盘行读的是 observe.disk（不自己猜）",
+              "observe && observe.disk" in screen_text and "renderDiskLine(observe);" in panel_text, "")
+        check("读不到剩余空间时页面写“读不到”（不写充足）",
+              'disk.free_bytes === null' in screen_text and '读不到' in screen_text, "")
+        # 连接段（需求 §8 D1 v1）：页面上只占一行，逐条细节在悬停里；一段都没有时隐藏。
+        check("状态区里有连接段行且默认隐藏", 'id="segmentLine" hidden' in html_text, "")
+        check("连接段读的是 observe.segments，并逐条写进悬停",
+              "observe && observe.segments" in screen_text
+              and "没连上：" in screen_text
+              and "renderSegmentLine(observe);" in screen_text, "")
     finally:
         running.close()
 
@@ -1233,7 +2112,8 @@ def check_raw_terminal_view() -> None:
         "页面有终端视图容器与开关，默认仍按行显示",
         'id="termLines"' in index_html
         and 'id="terminal-raw"' in index_html
-        and '#pane-raw[data-terminal="1"] > .log-lines { display: none; }' in style_css,
+        and '.log-pane[data-source="raw"][data-terminal="1"] > .log-lines { display: none; }'
+        in style_css,
         "",
     )
     check(
@@ -1323,7 +2203,7 @@ def check_raw_terminal_view() -> None:
         # 三处分别住在三个域里：重画由 DOM 层触发、行视图那条在搜索域、计数归工作台控件域。
         'if (id === "raw" && terminalOn()) renderTerminalNow();' in store_dom_js
         and 'if (source.el.id === "lines-raw" && terminalOn()) renderTerminalNow();' in search_filter_js
-        and 'const terminalOwns = Boolean(source.el && source.el.id === "lines-raw" && terminalOn());'
+        and 'const terminalOwns = Boolean(id === "raw" && terminalOn());'
         in pane_controls_js,
         "",
     )
@@ -1544,11 +2424,109 @@ def check_frontend_models_live_outside_the_page() -> None:
     model_dir = static_dir / "js" / "model"
     models = sorted(item.name for item in model_dir.glob("*.js"))
     check("模型文件在 static/js/model 下", {"sources.js", "format.js", "search.js", "terminal.js", "raw-results.js"} <= set(models), str(models))
+    # 工作区命名空间（MULTIOBS-001 并排地基）：新建模型文件必须登记在模型目录且先于 app.js。
+    check("工作区命名空间模型在模型目录里", "workspace-dom.js" in models, str(models))
+    # 每设备一份工作区：第二份必须是**同一套渲染代码 + 另一份 DOM/store**（不另写简化版）。
+    device_ws = (static_dir / "js" / "features" / "device-workspace.js").read_text(encoding="utf-8")
+    check(
+        "第二份工作区复用同一套行渲染（不自建行节点）",
+        "createStoreDomFeature" in device_ws
+        and "createLogStore" in device_ws
+        and "scopedId" in device_ws
+        and "createElement(\"div\")" not in device_ws,
+        "",
+    )
+    check(
+        "第二份工作区按命名空间取元素（不按全局 id 抢主工作区的节点）",
+        "document.getElementById(scopedId(id, key))" in device_ws
+        and "document.getElementById(id)" not in device_ws,
+        "",
+    )
+    # 已接的域：暂停/跳尾/未读药丸。冻结的是**画面**，行照旧进模型（与主工作区同一套语义）。
+    check(
+        "第二份工作区的暂停只冻结画面（行照旧进模型，暂停与继续都走既有状态动作）",
+        "setPaused(store, id, paused)" in device_ws
+        and "const added = source.paused ? 0 : entry.domFeature.renderPending" in device_ws
+        and "setPaused: globalThis.PWModelLogStore.setPaused" in app_js,
+        "",
+    )
+    check(
+        "第二份工作区保留已接的行流控件（终端/暂停/跳尾/下载/统计），未接的工具栏控件不克隆",
+        ".pending-pill" not in device_ws
+        and ':not([id^="terminal-"])' in device_ws
+        and ':not([id^="pause-"])' in device_ws
+        and ':not([id^="tail-"])' in device_ws
+        and ':not([id^="download-"])' in device_ws
+        and ':not([id^="stat-"])' in device_ws,
+        "",
+    )
+    # 搜索/筛选/折叠筛选行：**复用两个真身功能域**（同一工厂），不另写投影或搜索实现。
+    pane_controls_js = (
+        static_dir / "js" / "features" / "pane-controls.js").read_text(encoding="utf-8")
+    check(
+        "第二份工作区的搜索/折叠复用搜索域与控件域的真身（不自建第二套投影）",
+        "createPaneControlsFeature({" in device_ws
+        and "createSearchFilterFeature({" in device_ws
+        and "updateLogIndicators: () => refreshControls(entry)" in device_ws
+        and "renderView: (target, id) => entry.domFeature.renderView(target, id)" in device_ws,
+        "",
+    )
+    # 页面根上那个“收起多少筛选行就还多少高度”的变量只能有一个写入口，且额外工作区不写。
+    check(
+        "折叠高度变量只有一个写入口（主工作区写页面根，额外工作区不写）",
+        "foldGain(gain, foldedCount)" in pane_controls_js
+        and "document.documentElement.style.setProperty" not in pane_controls_js
+        and "foldGain: () => {}" in device_ws
+        and '"--pane-fold-gain"' in app_js,
+        "",
+    )
+    # 下载与统计按实例：证据会话由调用方**按路**下发（需求 §4：下载属于所属设备）。
+    check(
+        "第二份工作区的下载/统计按实例（证据会话按路下发）",
+        "source.link = dom(`download-${id}`)" in device_ws
+        and "source.stat = dom(`stat-${id}`)" in device_ws
+        and "evidenceSession: () => entry.evidence" in device_ws
+        and "function setEvidence(" in device_ws
+        and "evidenceRouteWorkspace: (...args) => deviceWorkspace.setEvidence(...args)" in app_js,
+        "",
+    )
+    # 终端视图同样按实例（行来源由这一份自己的 store 给），样式不按主工作区 id 写死。
+    style_css = (static_dir / "style.css").read_text(encoding="utf-8")
+    check(
+        "第二份工作区的终端视图复用终端域真身（行来源按实例）",
+        "createTerminalViewFeature({" in device_ws
+        and "rawSource: () => entry.store.sources.raw" in device_ws
+        and "createTerminalViewFeature: globalThis.PWFeatureTerminalView"
+        in app_js,
+        "",
+    )
+    check(
+        "终端视图的显隐按 data-source 匹配（克隆工作区同样生效）",
+        '#pane-raw[data-terminal="1"]' not in style_css
+        and '.log-pane[data-source="raw"][data-terminal="1"] .term-view' in style_css,
+        "",
+    )
+    # 命令输入按实例：发送落到这一路自己的实例（`capturingId` 在模型里闭包的是页面全局 app）。
+    check(
+        "第二份工作区的命令输入按实例（键盘归属与发送落点都读自己那份状态）",
+        "createCommandInputFeature({" in device_ws
+        and "capturingId: () => {" in device_ws
+        and "models.command.CAPTURE_PANES.includes(capture)" in device_ws
+        and "entry.command.wirePaneCapture()" in device_ws
+        and "routeWorkspace: (...args) => deviceWorkspace.setRoute(...args)" in app_js,
+        "",
+    )
+    # 每设备一套窗口的前提是 **id 不重名**（基线里 `observeLineEnding` 曾经有两份）。
+    page_ids = re.findall(r'\bid="([^"]+)"', index_html)
+    duplicated = sorted({name for name in page_ids if page_ids.count(name) > 1})
+    check("页面里没有重名 id（两套窗口的前提）", not duplicated, "；".join(duplicated[:5]))
     tags = re.findall(r'<script src="(/static/[^"]+)"', index_html)
     check(
         "页面先装模型、最后装 app.js",
         "/static/js/model/sources.js" in tags
         and "/static/js/model/format.js" in tags
+        and "/static/js/model/workspace-dom.js" in tags
+        and tags.index("/static/js/model/workspace-dom.js") < tags.index("/static/app.js")
         and "/static/js/model/search.js" in tags
         and "/static/js/model/terminal.js" in tags
         and "/static/js/model/raw-results.js" in tags
@@ -1561,6 +2539,15 @@ def check_frontend_models_live_outside_the_page() -> None:
         and tags.index("/static/js/model/raw-results.js") < tags.index("/static/app.js")
         and tags[-1] == "/static/app.js",
         str(tags),
+    )
+    # 第二份工作区：必须在 store-dom 之后、app.js 之前装载（它要用前者的工厂）。
+    check(
+        "第二份工作区装载在 store-dom 之后、app.js 之前",
+        "/static/js/features/device-workspace.js" in tags
+        and tags.index("/static/js/features/store-dom.js")
+        < tags.index("/static/js/features/device-workspace.js")
+        < tags.index("/static/app.js"),
+        str(tags[-4:]),
     )
     check(
         "app.js 只解构命名空间",
@@ -1625,6 +2612,7 @@ def check_frontend_models_live_outside_the_page() -> None:
         not re.search(r"\b(document|fetch|EventSource|localStorage|sessionStorage|setTimeout|setInterval)\b",
                       (model_dir / "format.js").read_text(encoding="utf-8")
                       + (model_dir / "sources.js").read_text(encoding="utf-8")
+                      + (model_dir / "workspace-dom.js").read_text(encoding="utf-8")
                       + (model_dir / "search.js").read_text(encoding="utf-8")
                       + (model_dir / "terminal.js").read_text(encoding="utf-8")
                       + (model_dir / "raw-results.js").read_text(encoding="utf-8")),
@@ -1690,10 +2678,11 @@ def check_transport_is_the_only_way_out() -> None:
         "",
     )
     check(
-        "HTTP 与 SSE 都在 transport 里（各一处）",
-        client_js.count("await fetch(") == 4
+        "HTTP 与 SSE 都在 transport 里（上传字节也算这里的一个出口）",
+        client_js.count("await fetch(") == 5
         and client_js.count("new EventSource(") == 1
-        and "jsonGet" in client_js and "jsonPost" in client_js and "rangeGet" in client_js,
+        and "jsonGet" in client_js and "jsonPost" in client_js and "rangeGet" in client_js
+        and "postBlob" in client_js,
         "fetch=%d" % client_js.count("await fetch("),
     )
     check(
@@ -1904,8 +2893,12 @@ def check_backspace_is_selectable() -> None:
     )
     check(
         "中心层也把 backspace 往下传（漏一层就是 500）",
-        "def send_keys(self, keys: object, backspace: object = None) -> dict[str, Any]:\n        return self.session().send_keys(keys, backspace)"
-        in center_py,
+        # 守**意图**：中心层的 `send_keys` 收下 backspace 并原样交给那一路会话。
+        # 不钉整行字面量 —— MULTIOBS-001 / M1 起它多了一个可选的 `instance_id`，
+        # 钉形状会让一次合法的签名扩展变成假红。
+        "def send_keys(" in center_py
+        and "backspace: object = None" in center_py
+        and "send_keys(keys, backspace)" in center_py,
         "",
     )
     sys.path.insert(0, str(CONSOLE_DIR))
@@ -2074,9 +3067,10 @@ THIN_WRAPPERS = {
     # 新增转口时写在这里，并写明“它只是转调模型”。
 }
 
-#: `index.html` 里允许**重复出现**的 DOM id。当前这一项是**既有缺陷**（两个下拉框同 id），
-#: 判据只锁住“不许变多”。修掉重复后必须把这一项删掉（判据要求登记与实测一致）。
-KNOWN_DUPLICATE_IDS = {"observeLineEnding": 2}
+#: `index.html` 里允许**重复出现**的 DOM id。
+#: 曾经登记过一处既有缺陷（两个下拉框同 id）；它已经修掉，所以这张表现在是空的 ——
+#: 判据要求登记与实测一致，一旦有人再写出重名 id，这里对不上就会红。
+KNOWN_DUPLICATE_IDS: dict[str, int] = {}
 
 
 def strip_js_comments(source: str) -> str:
@@ -2106,6 +3100,169 @@ def _object_bodies(source: str, key: str) -> list[str]:
                     break
             at += 1
     return bodies
+
+
+def check_joint_bundle_roundtrip() -> None:
+    """联合观察整包（MULTIOBS-001 / M5）：一目录一路、清单写明成员，坏输入明确报错。"""
+    print("\n[M5] 联合观察整包导出")
+    import joint_bundle
+
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        for session_id, payload in (("20260101-000000-live-a", b"AA"), ("20260101-000000-live-b", b"BB")):
+            folder = root / session_id
+            folder.mkdir()
+            (folder / "raw.bin").write_bytes(payload)
+            (folder / "manifest.json").write_text('{"schema": 1}', encoding="utf-8")
+        detail = {
+            "joint_id": "20260101-000000-joint",
+            "members": [
+                {"instance_id": "inst-1", "session_id": "20260101-000000-live-a"},
+                {"instance_id": "inst-2", "session_id": "20260101-000000-live-b"},
+                {"instance_id": "inst-3", "session_id": ""},
+            ],
+        }
+        data = joint_bundle.build_bundle(root, detail)
+        with zipfile.ZipFile(io.BytesIO(data)) as bundle:
+            names = bundle.namelist()
+            manifest = json.loads(bundle.read("joint.json").decode("utf-8"))
+            first = bundle.read("sessions/20260101-000000-live-a/raw.bin")
+            second = bundle.read("sessions/20260101-000000-live-b/raw.bin")
+        check(
+            "整包是一目录一路（两路证据各在自己的目录里，不合并）",
+            names.count("joint.json") == 1
+            and "sessions/20260101-000000-live-a/raw.bin" in names
+            and "sessions/20260101-000000-live-b/raw.bin" in names
+            and first == b"AA" and second == b"BB",
+            f"{names}",
+        )
+        check(
+            "清单写明成员与会话目录（空会话号不写进去）",
+            manifest.get("schema") == joint_bundle.SCHEMA
+            and [row["session_id"] for row in manifest.get("sessions", [])]
+            == ["20260101-000000-live-a", "20260101-000000-live-b"]
+            and manifest["joint"]["joint_id"] == "20260101-000000-joint",
+            json.dumps(manifest.get("sessions", []), ensure_ascii=False),
+        )
+        try:
+            joint_bundle.build_bundle(root, {"members": [{"session_id": "nope-not-here"}]})
+            raised = ""
+        except joint_bundle.BundleError as error:
+            raised = str(error)
+        check("缺会话目录时明确报错（不生成半份包）", "缺少会话目录" in raised, raised)
+        try:
+            joint_bundle.build_bundle(root, {"members": []})
+            empty = ""
+        except joint_bundle.BundleError as error:
+            empty = str(error)
+        check("没有成员时就拒绝导出", "没有可导出的成员" in empty, empty)
+
+        # ---- 导入：逐路证据回目录 + 清单按原时刻回放进账本 ----
+        import joint_session
+
+        target = root / "imported"
+        target.mkdir()
+        data = joint_bundle.build_bundle(root, {
+            "joint_id": "20260101-000000-joint",
+            "opened_utc": "2026-01-01T00:00:00Z",
+            "closed_utc": "2026-01-01T00:10:00Z",
+            "reason": "全部停止",
+            "members": [
+                {
+                    "instance_id": "inst-1", "session_id": "20260101-000000-live-a",
+                    "opened_utc": "2026-01-01T00:00:00Z", "closed_utc": "2026-01-01T00:09:00Z",
+                },
+                {
+                    "instance_id": "inst-2", "session_id": "20260101-000000-live-b",
+                    "opened_utc": "2026-01-01T00:00:01Z", "closed_utc": "2026-01-01T00:10:00Z",
+                },
+            ],
+        })
+        first = joint_bundle.import_bundle(data, target)
+        rows = joint_session.read_joints(target)
+        check(
+            "导入后逐路证据回到各自目录（字节一致）",
+            first.get("imported") is True
+            and (target / "20260101-000000-live-a" / "raw.bin").read_bytes() == b"AA"
+            and (target / "20260101-000000-live-b" / "raw.bin").read_bytes() == b"BB",
+            json.dumps(dict(first), ensure_ascii=False),
+        )
+        check(
+            "导入后账本能读回成员与收口时刻（时间按原样，不是导入时刻）",
+            len(rows) == 1
+            and rows[0]["joint_id"] == "20260101-000000-joint"
+            and rows[0]["state"] == "closed"
+            and rows[0]["opened_utc"] == "2026-01-01T00:00:00Z"
+            and rows[0]["closed_utc"] == "2026-01-01T00:10:00Z"
+            and [m["session_id"] for m in rows[0]["members"]]
+            == ["20260101-000000-live-a", "20260101-000000-live-b"],
+            json.dumps(rows, ensure_ascii=False),
+        )
+        second = joint_bundle.import_bundle(data, target)
+        check(
+            "同一包再导一次：整包跳过，不重复记账",
+            second.get("imported") is False and second.get("reason") == "already"
+            and len(joint_session.read_joints(target)) == 1,
+            json.dumps(dict(second), ensure_ascii=False),
+        )
+        broken = joint_bundle.build_bundle(root, {
+            "joint_id": "20260101-000100-joint",
+            "opened_utc": "2026-01-01T00:01:00Z",
+            "members": [{"instance_id": "inst-1", "session_id": "20260101-000000-live-a",
+                         "opened_utc": "2026-01-01T00:01:00Z"}],
+        })
+        third = joint_bundle.import_bundle(broken, target)
+        row = [item for item in joint_session.read_joints(target)
+               if item["joint_id"] == "20260101-000100-joint"]
+        check(
+            "原包没有收口记录（中断）⇒ 导入后仍然是中断，不补一个假的收口",
+            third.get("interrupted") is True and len(row) == 1
+            and row[0]["interrupted"] is True and row[0]["closed_utc"] is None,
+            json.dumps(row, ensure_ascii=False),
+        )
+        try:
+            joint_bundle.import_bundle(b"not a zip", target)
+            bad = ""
+        except joint_bundle.BundleError as error:
+            bad = str(error)
+        check("不是 zip 就明确报错", "不是 zip 包" in bad, bad)
+
+        # ---- 旧包/旧会话兼容：联合包与既有单路证据并存，不覆盖、不打断旧读取路径
+        import session_review
+
+        old_id = "20250101-000000-live-old"
+        old_dir = target / old_id
+        old_dir.mkdir()
+        (old_dir / "manifest.json").write_text(
+            json.dumps({"schema": 1, "session_id": old_id, "closed_utc": "2025-01-01T00:00:10Z"}),
+            encoding="utf-8",
+        )
+        (old_dir / "raw.bin").write_bytes(b"OLD")
+        try:
+            joint_bundle.import_bundle(
+                joint_bundle.build_bundle(target, {
+                    "joint_id": "20260101-000300-joint",
+                    "members": [{"instance_id": "inst-1", "session_id": old_id}],
+                }),
+                target,
+            )
+            raised = False
+        except joint_bundle.BundleError:
+            raised = True
+        check(
+            "包里与既有会话同号时不覆盖权威证据（字节保持原样）",
+            raised is False and (old_dir / "raw.bin").read_bytes() == b"OLD",
+            (old_dir / "raw.bin").read_bytes()[:10].decode("utf-8", "replace"),
+        )
+        imports = target / "imports"
+        imports.mkdir(exist_ok=True)
+        listed = session_review.list_all_sessions(target, imports)
+        check(
+            "导入联合包之后，旧的会话清单仍能正常列出（旧读取路径不被打断）",
+            any(str(row.get("session_id") or "") == old_id for row in listed)
+            and isinstance(listed, list),
+            json.dumps([row.get("session_id") for row in listed], ensure_ascii=False),
+        )
 
 
 def check_structure_gates() -> None:
@@ -2340,6 +3497,10 @@ def main() -> int:
     check_demo_pages()
     check_live_without_bench()
     check_live_lifecycle()
+    check_multi_device_instances()
+    check_joint_sessions_and_graceful_stop()
+    check_joint_bundle_roundtrip()
+    check_disk_guard_lines()
     check_serial_settings()
     check_sniff_transport_and_failure_modes()
     check_sniff_progress_and_the_concurrency_gate()

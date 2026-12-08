@@ -38,6 +38,18 @@
     return cards.find((card) => sniffCardKey(card) === key) || null;
   }
 
+  /* 本次嗅探里选中的**多张**卡片（用户口径 2026-11-18：单击选中、再单击取消，选完一起连接）。
+   * 与 `selectedSniffCard()` 同源：都按 key 去当轮的 `last.cards` 里重找 —— 轮询会整块换掉 `sniff`。 */
+  function selectedSniffCards() {
+    const last = (app.sniff && app.sniff.last) || null;
+    const cards = last && Array.isArray(last.cards) ? last.cards : [];
+    const keys = Array.isArray(app.selectedCards) ? app.selectedCards.map((one) => String(one.key || "")) : [];
+    if (!keys.length) return [];
+    return keys
+      .map((key) => cards.find((card) => sniffCardKey(card) === key))
+      .filter(Boolean);
+  }
+
   /* 服务端为这张卡片算好的**逐固件兼容性结论**（`/api/state.sniff.cards[].firmwares`）。
    * ⚠️ 它是**对象列表**（`{firmware_id, allowed, reason, first_flash, target_id, project}`），
    *    **不是** id 列表：服务端把每一份固件都列出来并给出结论与理由。
@@ -69,6 +81,14 @@
     const card = app.selectedCard;
     if (!card) return null;
     return { scan_seq: Number(card.scan_seq) || 0, port: String(card.port || "") };
+  }
+
+  /* 多选时一次要连的那几台：每台一份 `{scan_seq, port}`（按用户勾选的顺序）。 */
+  function runDeviceSelections() {
+    const rows = Array.isArray(app.selectedCards) ? app.selectedCards : [];
+    return rows
+      .filter((card) => card && card.port)
+      .map((card) => ({ scan_seq: Number(card.scan_seq) || 0, port: String(card.port || "") }));
   }
 
   /* 目标适配 / D10（需求 §12.3）：进度快照 → 页面上那一行。
@@ -349,12 +369,102 @@
 
   /* 下拉框只在“这一路能连哪一份”真的变了时重建（每 2 s 轮询都会走到这里）。 */
 
+  /* 这一屏的观察动作要作用在**哪一路实例**上（MULTIOBS-001 / M3）。
+   *
+   * 只转述**服务端告诉我们的**那一号：没连过、旧服务不带这个键时给空串，
+   * 调用方据此**不带**这个字段 —— 旧行为（"就是唯一那一路"）原样成立。
+   * ⚠️ 页面**不自己编**实例号：那会让动作落在一路不存在的会话上。 */
+  function instanceId(observe) {
+    return String((observe && observe.instance_id) || "");
+  }
+
+  /* 逐设备清单（MULTIOBS-001 / M4）：`observe.instances[]` → 页面要画的几行。
+   *
+   * 只做**归一化**：写不出半个字就当没有（空实例号直接丢弃），也不替服务端排序。
+   * ⚠️ 只列**正在跑的那几路**（`holding`）：已经关掉的容器先不占屏幕——
+   *   “断开再重连”不该在单设备用户眼前多出两行同名设备（单设备观感零变化）。
+   *   已关闭的容器等 M3b 的“每设备一个容器”再以容器形式留下。 */
+  function instanceList(observe) {
+    const rows = Array.isArray(observe && observe.instances) ? observe.instances : [];
+    const out = [];
+    for (const row of rows) {
+      if (!row || typeof row !== "object") continue;
+      const id = String(row.instance_id || "");
+      if (!id) continue;
+      if (!row.holding) continue;
+      out.push({
+        id,
+        port: String(row.port || ""),
+        label: String(row.label || row.device_key || row.port || id),
+        state: String(row.state_label || row.state || ""),
+        /* 原始状态码（`connected` / `closed` …）：页面靠它判断能不能把键盘交给这一路。 */
+        stateCode: String(row.state || ""),
+        holding: Boolean(row.holding),
+        /* 这一路自己的会话号（需求 §4：下载/搜索必须指向**所属设备**的那份证据）。 */
+        session: String(row.session_id || ""),
+        rx: Number(row.rx_bytes || 0),
+        tx: Number(row.tx_bytes || 0),
+      });
+    }
+    return out;
+  }
+
+  /* 联合时间对照（需求 §5）：把各路的起止时刻放到**同一条主机时基**上。
+   * 入参是联合会话详情（`members[]` 带 `started_utc` / `ended_utc`）。
+   * ⚠️ 只做减法与排序，不猜：缺时间的路如实标 `missing`，不拿别人的时刻顶上。 */
+  function jointTimeAxis(joint) {
+    const members = Array.isArray(joint && joint.members) ? joint.members : [];
+    const rows = [];
+    for (const member of members) {
+      const start = Date.parse(String(member.started_utc || member.opened_utc || ""));
+      const end = Date.parse(String(member.ended_utc || member.closed_utc || ""));
+      const okStart = Number.isFinite(start);
+      rows.push({
+        instance_id: String(member.instance_id || ""),
+        label: String(member.label || member.device_key || member.port || member.instance_id || ""),
+        port: String(member.port || ""),
+        start_ms: okStart ? start : null,
+        end_ms: Number.isFinite(end) ? end : null,
+        missing: !okStart,
+      });
+    }
+    const known = rows.filter((row) => !row.missing).map((row) => row.start_ms);
+    const base = known.length ? Math.min(...known) : null;
+    for (const row of rows) {
+      if (row.missing) {
+        row.offset_s = null;
+        row.length_s = null;
+        continue;
+      }
+      row.offset_s = Math.max(0, Math.round((row.start_ms - base) / 1000));
+      row.length_s = row.end_ms === null
+        ? null
+        : Math.max(0, Math.round((row.end_ms - row.start_ms) / 1000));
+    }
+    rows.sort((left, right) => (left.missing === right.missing
+      ? (left.offset_s || 0) - (right.offset_s || 0)
+      : left.missing ? 1 : -1));
+    return { base_ms: base, rows, known: rows.filter((row) => !row.missing).length };
+  }
+
+  /* 一句人能读的时间对照（缺失/未收口都如实写出来）。 */
+  function jointTimeSay(row) {
+    if (!row || row.missing) return "没有起点时刻（不拿别路顶上）";
+    const offset = `+${row.offset_s}s`;
+    if (row.length_s === null) return `从 ${offset} 开始 · 还没收口`;
+    return `从 ${offset} 开始 · 持续 ${row.length_s}s`;
+  }
+
   global.PWModelObserve = Object.freeze({
+    instanceId, instanceList,
     SESSION_FILE_BY_SOURCE, sniffSkippedLine, observeStats, observeCounters,
     observeCombination, sessionEvidenceLink, OBSERVE_TROUBLE_STATES, observeNotice,
     observeSelectionNote,
     sniffCardKey,
-    selectedSniffCard, sniffCardFirmwares, sniffCardFirmwareWhy, runDeviceSelection,
-    SNIFF_PROGRESS_STATES, sniffProgressModel, /* 观察目标下拉的一个选项，以及“要不要重建这个下拉框”的签名。 */
+    selectedSniffCard, selectedSniffCards, sniffCardFirmwares, sniffCardFirmwareWhy,
+    runDeviceSelection, runDeviceSelections,
+    SNIFF_PROGRESS_STATES, sniffProgressModel,
+    /* 观察目标下拉的一个选项，以及“要不要重建这个下拉框”的签名。 */
+    jointTimeAxis, jointTimeSay,
   });
 })(globalThis);

@@ -71,6 +71,8 @@
   /* 一行布局里的宽度：折叠后的标签条与分隔条。
      ⚠️ 标签条明显窄于“最小可用宽度”（--pane-min-w），不然收起来反而占地。 */
   --rail-w: 26px;
+  /* 容器里折叠窗是**横向标题带**：高度用它（竖排的 --rail-w 只给主工作区用）。 */
+  --rail-h: 26px;
   --bar-w: 6px;
   /* D8：设备卡片之间的间隙（卡片宽度 = 可用宽 − 两个间隙 再除以 3 ⇒
      这个值只有一处，JS 的“逐卡滚动”也用它算一步有多远）。 */
@@ -597,6 +599,9 @@ h1, h2 { margin: 0; font-weight: 600; }
 }
 .ident-chip {
   white-space: nowrap;
+  /* ⚠️ flex 子项默认不让缩，一句长身份会把整列（进而整页）撑出视口（窄屏实测溢出 85px）。
+     允许收缩不改任何字的含义：放得下时与以前一致，放不下时由下面的窄屏规则换行。 */
+  min-width: 0;
   font-size: 11px;
   line-height: 18px;
   padding: 0 7px;
@@ -848,6 +853,106 @@ body.dock-resizing * { cursor: row-resize !important; }
 
 .run-id { font-family: var(--mono); font-size: 12px; }
 .run-sub { font-size: 11px; color: var(--muted); }
+/* 多设备：两路以上同时观察时逐路一行（实例号在悬停里）。
+   ⚠️ 一台设备时这一块 `hidden`（HTML 里就是），所以单设备的这一列高度与以前相同。 */
+.observe-instances { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 4px; min-width: 0; }
+.observe-instance-row { display: inline-flex; align-items: center; gap: 2px; min-width: 0; max-width: 100%; }
+.observe-instance {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  /* ⚠️ 这一列只有 ~30% 宽（窄屏更窄）：名字比列宽时必须**自己收住**，
+     否则整页横向溢出（实测窄屏两路并行时溢出 85px）。 */
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  /* 它是个按钮（点一下切看那一路），但看起来与上面那几行字一样：不加框、不加底色。 */
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+}
+.observe-instance:hover { color: var(--text, inherit); text-decoration: underline; }
+.observe-instance:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.observe-instance[data-holding="1"] { color: var(--text, inherit); }
+.observe-instance[data-focused="1"] { color: var(--accent); font-weight: 600; }
+/* 窄屏（≤640px）：一行台账式排版，名字**折行**显示而不是省略号 ——
+   这时它下面没有别的行可看，截断就等于看不见（全文仍在悬停里）。 */
+@media (max-width: 640px) {
+  .observe-instances { display: block; }
+  .observe-instance-row { display: flex; align-items: baseline; }
+  .observe-instance { white-space: normal; overflow-wrap: anywhere; overflow: visible; text-overflow: clip; }
+  /* 身份/字典/解码那几枚结论 chip 同理：折行把话说完，而不是把页面撑宽、也不是截断成 “…”。 */
+  .ident-chip { white-space: normal; overflow-wrap: anywhere; }
+}
+/* 只断开这一路：一个 ✕，悬停里写清它只停哪一路（不连坐其它路）。 */
+.observe-instance-stop {
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  padding: 0 2px;
+  cursor: pointer;
+}
+.observe-instance-stop:hover { color: var(--fail, var(--muted)); }
+.observe-instance-stop:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+/* 每设备一个容器（MULTIOBS-001 / M3b）：聚焦那一路里装的是**现有那一整套窗口**
+   （同一个 `#logGrid` 节点搬过去），其余几路是并排的小卡片。
+   ⚠️ 只有一路时整层 `hidden`、窗口回原位 —— 单设备布局与以前一致。 */
+.device-stages { display: flex; flex-wrap: wrap; gap: 8px; }
+.device-stages[hidden] { display: none; }
+.device-stage {
+  flex: 1 1 220px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+/* 并排（需求 §4）：每台设备一个常驻容器，列数随可用宽度增减；聚焦只做标记不抢宽度。 */
+/* ⚠️ 用 **grid** 而不是 `flex-wrap`（用户 2026-11-18：「第 4 台比谁都宽」）：
+   flex 的 `flex: 1 1 220px` 到了最后一行会把剩下的那几台**拉满整行**
+   （实测 4 台 = 3 × 273 px + 1 × 836 px，同一页里差三倍，还看着像坏了）。
+   `--stage-cols` 由 `renderDeviceStages()` 按“每台至少能读多窄”算：4 台排 2×2，不排 3+1。 */
+#deviceStages {
+  display: grid;
+  grid-template-columns: repeat(var(--stage-cols, 1), minmax(0, 1fr));
+}
+/* 离线联合回看与实时观察**同一套设备容器**（需求 §4 / §7.4）。
+   成员列表本身是个 `<ul>`：把列表默认样式去掉，只留 `.device-stages` 的排布。 */
+.joint-members.device-stages { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.joint-member.device-stage { list-style: none; }
+
+.device-stage[data-focused="1"] { border-color: var(--accent-line); box-shadow: inset 0 0 0 1px var(--accent-line); }
+.device-stage-head { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+.device-stage-body { min-width: 0; }
+.device-stage-hint { font-size: 11px; color: var(--muted); }
+
+/* 磁盘保护线（需求 §8 D2）：一行常驻事实，到线了才换颜色。 */
+.disk-line {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.disk-line[data-level="warn"] { color: var(--warn); }
+.disk-line[data-level="stop"] { color: var(--fail); }
+.disk-line[data-level="unknown"] { color: var(--warn); }
+/* 连接段（需求 §8 D1 v1）：最近几次打开串口的结果。成功/没连上按语义上色，
+   逐条细节在 `title` 里（屏幕只占一行，不挤走状态行）。 */
+.segment-line {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.segment-line[data-last="failed"] { color: var(--fail); }
 /* 自动验证那一屏的**主状态行**（“结果 PASS · 断言 … · 耗时 …”）：结果本身按语义上色 ——
    成功就是**那个绿**（与阶段卡、断言卡同一个 `--ok`），失败红、取消/未完成用 warn。
    ⚠️ 只上色，一个字都没改（`#runSub` 的正文与悬停事实保持原样）。 */
@@ -1550,6 +1655,25 @@ button.danger:hover:not(:disabled) { border-color: #a34b4b; color: #ffd0d0; }
 .offline-count { color: var(--muted); font-size: 11px; }
 .run-id[data-state="loaded"] { color: var(--accent); }
 
+/* 联合观察回看（MULTIOBS / M5）：一行选择 + 一行“这几路”的详情。
+   ⚠️ 没有联合记录时整块 `hidden`（HTML 里就是），单设备用户看不到它。 */
+.joint-line { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 0 12px 8px; }
+.joint-line .field { min-width: 0; }
+.joint-line select { min-width: 0; max-width: 100%; }
+.joint-detail { padding: 0 12px 10px; min-width: 0; }
+.joint-head { font-family: var(--mono); font-size: 11px; color: var(--text, inherit); }
+.joint-head[data-kind="none"] { color: var(--ok); }
+.joint-head[data-kind="running"] { color: var(--accent); }
+.joint-head[data-kind="crashed"], .joint-head[data-kind="crashed_after_seal"] { color: var(--warn); }
+.joint-members { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.joint-member {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* 导入诊断包（切片 8）：与命令行同一行节的密度；提示不占常驻宽度。 */
 .import-line { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 0 12px 8px; }
 .import-line input[type="file"] {
@@ -1691,8 +1815,10 @@ button.danger:hover:not(:disabled) { border-color: #a34b4b; color: #ffd0d0; }
    关掉时（默认）这一窗与从前完全一样。 */
 .term-view { display: none; flex-direction: column; flex: 1 1 0px; min-width: 0;
   min-height: var(--pane-body-min); max-height: var(--pane-body-max); }
-#pane-raw[data-terminal="1"] .term-view { display: flex; }
-#pane-raw[data-terminal="1"] > .log-lines { display: none; }
+/* ⚠️ 按 `data-source` 匹配，不按 id：多设备并排时每份工作区都有一份自己的 raw 窗
+   （id 带命名空间后缀），同一套 CSS 对它们一视同仁。 */
+.log-pane[data-source="raw"][data-terminal="1"] .term-view { display: flex; }
+.log-pane[data-source="raw"][data-terminal="1"] > .log-lines { display: none; }
 .term-lines {
   flex: 1 1 0px;
   min-height: 0;
@@ -2157,7 +2283,7 @@ label { user-select: none; }
   overflow: hidden;
   border-bottom: 1px solid var(--log-row-hover);
 }
-#pane-raw[data-terminal="1"] .result-layer:not([hidden]) {
+.log-pane[data-source="raw"][data-terminal="1"] .result-layer:not([hidden]) {
   display: flex;
   max-height: min(45%, 260px);
 }
@@ -2211,3 +2337,122 @@ label { user-select: none; }
 .result-row .result-where { color: var(--log-muted); flex: none; }
 /* 被定位到的那一行终端（只改样式，不改内容）：标记一直留着，直到下一次定位。 */
 .term-row[data-located="1"] { background: var(--loc-bg-strong); box-shadow: -3px 0 0 0 var(--loc); }
+
+/* 并排：克隆出来的工作区在窄屏里不许把页面撑宽（宽度由容器决定，超出就在格子里滚）。 */
+.device-stage, .device-stage-body { min-width: 0; }
+/* 多设备时主工作区只是收起来（`hidden`）——它自己带 `display:flex`，得显式让 `[hidden]` 生效。 */
+.log-grid[hidden] { display: none; }
+.device-stage-body > .log-grid { min-width: 0; max-width: 100%; overflow-x: auto; }
+
+/* 设备容器内部：三子窗**从上到下**堆叠（需求 §4「明确的布局与能力契约」/原型）。
+   容器本来就窄（两路各 ~600 px），横排会把两窗都压成不可读的窄条；
+   折叠窗在容器里变成一条**横向标题带**（原型里的 `▸ 解码日志`），不是竖排窄条 ——
+   竖条在容器里只有 26 px 宽，几乎点不到。 */
+.device-stage-body > .log-grid {
+  /* ⚠️ `display` 必须在这里**也**写一遍：窗口窄于 1044 px 时页面工作区回到
+     “2 列网格”（`@media (max-width: 1044px) .log-grid`），而设备容器是那条规则的
+     后人（同一个类，选择器更具体）—— 不显式写成 flex，容器里的三窗就在窄屏下
+     **塌成两列 116 px 的窄条**（真机实测：4 台设备时布局完全没法读）。 */
+  display: flex;
+  flex-direction: column;
+}
+/* 容器里就是**三子窗**：工具输出与结构化事件窗不进容器（它们属于会话/诊断，见需求 §4）。 */
+.device-stage-body .log-grid > .log-pane[data-source="tool"],
+.device-stage-body .log-grid > .log-pane[data-source="events"] { display: none; }
+.device-stage-body .log-pane[data-collapsed="1"] {
+  flex: 0 0 var(--rail-h);
+  min-width: 0;
+  width: auto;
+}
+.device-stage-body .log-pane[data-collapsed="1"] .pane-row {
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 0 8px;
+}
+.device-stage-body .log-pane[data-collapsed="1"] .pane-title {
+  writing-mode: horizontal-tb;
+  text-orientation: initial;
+  letter-spacing: 0;
+}
+/* 容器里的折叠标题带悬停：**淡底色**即可。
+   ⚠️ 主工作区那条悬停用的是 `--pane-active-head`（深底），在竖排标签上是对的，
+   但放到容器里就成了“鼠标一过就一条黑横条”（用户 2026-11-18 反馈）。 */
+.device-stage-body .log-pane[data-collapsed="1"]:hover .pane-head,
+.device-stage-body .log-pane[data-collapsed="1"]:focus-visible .pane-head {
+  background: rgba(127, 127, 127, 0.16);
+}
+/* 容器高度：**确定一屏、三窗平分**（用户 2026-11-18：“三窗都展开占不下”+“底部留一截没用上”）。
+   ⚠️ 必须是确定 `height`：只给 `max-height` 时子项是按内容高的，三窗加起来就出屏；
+      而只要不把网格的 `min-height` 清 0（上一版这么干过，整个工作区塔成 106 px），
+      给定高度 + 子项 `min-height:0` 就能让展开的窗平分这一屏。
+   ⚠️ 不要把 `padding-bottom` 也留给网格：那会变成窗格与容器底边之间那一截空隙。 */
+.device-stage-body > .log-grid {
+  height: calc(100vh - 150px);
+  min-height: calc(var(--rail-h) * 2 + 160px);
+  padding-bottom: 0;
+}
+.device-stage-body .log-pane { min-height: 0; overflow: hidden; }
+.device-stage-body .log-pane > .log-lines { min-height: 0; overflow: auto; }
+/* 命令底栏在容器里长在「原始串口」窗格底部（需求 §4：原工具栏、正文与输入）。
+   那一窗默认展开 ⇒ 输入与它发出去的字节同屏；收成标题带时底栏跟着收起来，与主工作区同一套语义。 */
+/* ⚠️ 窗头在容器里**不许吸顶**（用户 2026-11-22 反复圈出的那条空白带，真因就是这一条）。
+   页面工作区里 `.pane-head { position: sticky; top: var(--ws-head-h) }` 是为了滚动时
+   把窗头留在页面吸顶栏下面；容器里的“滚动容器”是窗格自己，这一条会把窗头**往下推
+   整整 31 px**，于是窗格顶部空出一条和窗头等宽的带子（实测：窗格 top 63、窗头 top 95）。
+   ⚠️ 必须是 `relative` 而不是 `static`：`.pane-menu`（「选项」面板）是**绝对定位**的，
+      它的包含块就是窗头。改成 `static` 时面板会退到以整个窗格为包含块，`top: 100%`
+      于是落到**窗格底部**—— 用户在 2026-11-22 看到的就是“选项严重错位”（实测：按钮 top 106，
+      面板 top 573，相差 467 px）。`relative` + `top: auto` 不产生任何偏移，两件事一次满足。 */
+.device-stage-body .pane-head {
+  position: relative;
+  top: auto;
+}
+/* 容器里三窗的“空态说明”：空着可以，但要说清为什么空
+   （以前展开后全白，用户 2026-11-22：“这部分空间为什么要留下来？”）。 */
+.device-stage-body .pane-empty {
+  flex: 0 0 auto;
+  padding: 0 10px;
+  font-size: 11px;
+  line-height: 26px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 折叠成标题带时不许它冒出来（那一带只有标题）；有数据时也不显示（`hidden` 由 JS 置）。 */
+.device-stage-body .log-pane[data-collapsed="1"] > .pane-empty { display: none; }
+.device-stage-body .log-pane > .pane-empty[hidden] { display: none; }
+/* 「选项」面板是**绝对定位**的弹出层，而上面这一条 `overflow: hidden` 会把它裁掉：
+   窗格矮的时候实测只剩 35 px 可见（面板 164 px，被裁 130 px）—— 用户看到的就是
+   “选项点了弹出个残块”。窗格本身该裁的是日志，不是弹出层，所以：
+   · 面板打开时这一窗与它所在的网格都放开 `overflow`（行容器 `.log-lines` 自己仍然裁/滚）；
+   · 再给面板一个上限 + 自己的滚动条，免得窗格贴底时把面板顶到屏幕外。 */
+.device-stage-body .log-pane:has(.pane-menu:not([hidden])) { overflow: visible; }
+.device-stage-body > .log-grid:has(.pane-menu:not([hidden])) { overflow: visible; }
+.device-stage-body .pane-menu:not([hidden]) {
+  max-height: min(320px, 60vh);
+  overflow-y: auto;
+}
+/* 竖向堆叠时，分隔条是**横着**的（上下拖）。
+   ⚠️ 同样要盖住窄屏那条 `.log-grid .split-bar { display: none }`：容器里的分隔条
+   是上下拖高度的分隔条，不是页面上“窄屏就不显示”的那几根。 */
+.device-stage-body .log-grid > .split-bar { display: block; cursor: row-resize; }
+.device-stage-body .log-grid > .split-bar[hidden] { display: none; }
+
+/* 诊断窗（需求 §4）：工具输出与结构化事件默认**不在**主工作区里。
+   隐藏时剩下三个子窗把整行均分（宽度由布局算的 5 份在这里不适用）。
+   ⚠️ 只限**主工作区**（`#logGrid`）：克隆出来的工作区也带 `data-diag="0"`，
+   以前这两条一起把它们也“均分”了 —— 折叠成标签的窗被拉成 `flex:1 1 0`，
+   宽度只剩 2 px（既读不到也点不到）。 */
+#logGrid[data-diag="0"] > .log-pane[data-source="tool"],
+#logGrid[data-diag="0"] > .log-pane[data-source="events"] { display: none; }
+#logGrid[data-diag="0"] > .log-pane { flex: 1 1 0; width: auto !important; min-width: 0; }
+
+/* 克隆工作区的“全屏”（已接的那个域）：只在这一份里生效，其他面板让位。 */
+.device-stage-body .log-grid[data-fullscreen="stage"] > .log-pane:not([data-source="stage"]),
+.device-stage-body .log-grid[data-fullscreen="raw"] > .log-pane:not([data-source="raw"]),
+.device-stage-body .log-grid[data-fullscreen="decoded"] > .log-pane:not([data-source="decoded"]) {
+  display: none;
+}

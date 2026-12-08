@@ -65,6 +65,7 @@ try:  # imported as ``webconsole.server``
     from . import platform_info
     from . import runner_registry
     from . import session_review
+    from . import joint_bundle
     from . import web_catalog
     from . import web_assembly
     #  / D1：设备嗅探（core 的形状 + core 的执行器 + core 的占用状态常量）。
@@ -108,6 +109,7 @@ except ImportError:  # executed as a plain script
     import platform_info  # type: ignore[no-redef]
     import runner_registry  # type: ignore[no-redef]
     import session_review  # type: ignore[no-redef]
+    import joint_bundle  # type: ignore[no-redef]
     import web_catalog  # type: ignore[no-redef]
     import web_assembly  # type: ignore[no-redef]
     import device_sniff  # type: ignore[no-redef]
@@ -545,6 +547,14 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 # 实时观察的会话状态与自动验证的状态放在同一个快照里：页面一次轮询
                 # 就能把“谁拿着串口”画全，不需要两个可能对不上的请求。
                 payload = self.pipeline.snapshot()
+                # 磁盘保护线（需求 §8 D2 v1）：低于停止线就**先逐路收尾**再出快照，
+                # 否则页面会显示“已连接”，而采集本来已经该停了。
+                # ⚠️ 监测放在状态轮询上（2 s 一次）：保护要在有人看页面的时候生效，
+                #    不能指望“磁盘写满之后的异常”代替它。
+                try:
+                    self.observe.enforce_disk_guard()
+                except Exception:  # 保护线自己出问题不能把状态页打成 500
+                    pass
                 payload["observe"] = self.server._observe_payload()
                 # 受控测试的**目录**（ / L4）：服务端按这条会话算好的
                 # "哪些用例能跑、为什么不能"。没连接 / 项目包没有协议 / 一条用例都没有
@@ -599,6 +609,39 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                     return self._send_evidence(
                         run_id, segment[4], download="download" in query
                     )
+            if segment[:3] == ["api", "observe", "joints"] and len(segment) == 3:
+                # 联合清单（MULTIOBS-001 / M2）：只读账本，不碰串口、不改任何证据。
+                # `interrupted=True` = 那次联合观察没有收口记录（进程异常退出，或还在进行）。
+                reader = getattr(self.observe, "joint_sessions", None)
+                return self._send_json(
+                    {
+                        "joints": list(reader()) if callable(reader) else [],
+                        "sessions_dir": str(self.sessions_dir),
+                    }
+                )
+            if segment[:3] == ["api", "observe", "joints"] and len(segment) == 5 \
+                    and segment[4] == "bundle":
+                # 联合观察**整包**（需求 §5）：清单 + 逐路证据，一目录一路（不合并字节）。
+                reader = getattr(self.observe, "joint_detail", None)
+                detail = reader(segment[3]) if callable(reader) else None
+                if detail is None:
+                    return self._send_error_json(404, f"没有这次联合观察：{segment[3]}")
+                try:
+                    body = joint_bundle.build_bundle(self.sessions_dir, detail)
+                except joint_bundle.BundleError as error:
+                    return self._send_error_json(409, str(error))
+                return self._send_bytes(
+                    body,
+                    "application/zip",
+                    download_name=f"joint-{segment[3]}.zip",
+                )
+            if segment[:3] == ["api", "observe", "joints"] and len(segment) == 4:
+                # 一份联合观察的详情：成员 + 每路证据是否收口 + **该怎么说中断**（M5 读口）。
+                reader = getattr(self.observe, "joint_detail", None)
+                detail = reader(segment[3]) if callable(reader) else None
+                if detail is None:
+                    return self._send_error_json(404, f"没有这次联合观察：{segment[3]}")
+                return self._send_json({"joint": detail})
             if segment[:3] == ["api", "observe", "sessions"] and len(segment) == 3:
                 # 会话清单（切片 6）：只读目录里的 manifest，不碰串口。
                 # 切片 8 起把**导入的包**也列进来（每行带 origin，界面必须能分辨）。
@@ -734,6 +777,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 # 导入诊断包（切片 8）：请求体是**原样的 zip**，不是 JSON ——
                 # 所以这条路由必须在下面那个 JSON 分支**之前**处理。
                 return self._import_bundle()
+            if path == "/api/observe/joints/import":
+                # 导入联合整包（MULTIOBS-001 / M5）：请求体是**原样的 zip**，不是 JSON。
+                return self._import_joint_bundle()
             if path == "/api/search":
                 # 起一个全文件搜索（L4，需求 PERF-SEARCH-02）：立刻回 202 + task_id，
                 # 进度与命中由 /api/search/<task_id> 查 —— 400 MB 不会让人盯着一个请求等。
@@ -905,6 +951,23 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 500, f"{type(error).__name__}: {error}"
             )
 
+    def _import_joint_bundle(self) -> None:
+        """POST /api/observe/joints/import（zip 包）：逐路证据回目录 + 清单回放回账本。"""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            return self._send_error_json(400, "请求体是空的：这里要的是联合整包的 zip")
+        if length > joint_bundle.MAX_TOTAL_BYTES:
+            return self._send_error_json(413, "这一包超过单个包的上限")
+        body = self.rfile.read(length)
+        try:
+            result = joint_bundle.import_bundle(body, self.sessions_dir)
+        except joint_bundle.BundleError as error:
+            return self._send_error_json(400, str(error))
+        return self._send_json(dict(result), status=201)
+
     def _import_bundle(self) -> None:
         """导入一个诊断包（切片 8 /  P3）。
 
@@ -1057,10 +1120,23 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return self._send_json({"observe": snapshot}, status=202)
         if path == "/api/observe/disconnect":
             reason = str(body.get("reason") or "用户在页面上断开")
-            return self._send_json({"observe": self.observe.disconnect(reason=reason)})
+            # MULTIOBS-001 / M1：多路并行时**必须**带 `instance_id`（不带且只有一路时照旧可用）。
+            return self._send_json(
+                {"observe": self.observe.disconnect(
+                    reason=reason, instance_id=str(body.get("instance_id") or "") or None)}
+            )
         if path == "/api/observe/reconnect":
             return self._send_json(
-                {"observe": self.observe.reconnect(serial=body.get("serial"))}, status=202
+                {"observe": self.observe.reconnect(
+                    serial=body.get("serial"),
+                    instance_id=str(body.get("instance_id") or "") or None)},
+                status=202,
+            )
+        if path == "/api/observe/focus":
+            # 逐路切看（MULTIOBS-001 / M4）：只把页面默认指向换成**另一路已存在的实例**，
+            # 不连、不断、不碰串口。未知 / 空实例号当场 400（不能让页面以为切成功了）。
+            return self._send_json(
+                {"observe": self.observe.focus(str(body.get("instance_id") or ""))}
             )
         if path == "/api/observe/send":
             # 一次发送：文本（正文 + 所选行结束符）或纯十六进制。
@@ -1069,6 +1145,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 mode=str(body.get("mode") or "text"),
                 text=str(body.get("text") or ""),
                 line_ending=body.get("line_ending"),
+                instance_id=str(body.get("instance_id") or "") or None,
             )
             return self._send_json(
                 {"sent": sent, "observe": self.observe.snapshot()}, status=202
@@ -1076,7 +1153,10 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         if path == "/api/observe/keys":
             # 终端直输：一批**按键描述**（不是字节）。按键 → 字节的换算只在服务端做，
             # 页面只说"按了什么"—— 于是映射只有一份实现（需求 §4.2）。
-            sent = self.observe.send_keys(body.get("keys"), body.get("backspace"))
+            sent = self.observe.send_keys(
+                body.get("keys"), body.get("backspace"),
+                instance_id=str(body.get("instance_id") or "") or None,
+            )
             return self._send_json(
                 {"sent": sent, "observe": self.observe.snapshot()}, status=202
             )
@@ -1087,7 +1167,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return self._send_json(self.server._cancel_live_tests(body), status=202)
         if path == "/api/observe/identity":
             # 保留手动补发入口；常规身份握手已在连接/重连成功后自动执行。
-            sent = self.observe.query_identity()
+            sent = self.observe.query_identity(
+                instance_id=str(body.get("instance_id") or "") or None
+            )
             return self._send_json(
                 {"sent": sent, "observe": self.observe.snapshot()}, status=202
             )
@@ -1096,31 +1178,31 @@ class ConsoleHandler(BaseHTTPRequestHandler):
     def _stop_server(self, body: dict) -> None:
         """优雅停服（）：强停会留下陈旧工作区锁，把下一次启动拒掉。
 
-        ⚠️ 正握着串口 / 正跑着 run 时**拒绝**（除非 `force=true`）：停服不该把一次正在进行
-        的采集或一轮自动验证拦腰砍断 —— 那种"半截证据"最难查。拒绝时把**是谁占着**说出来，
-        于是下一步该做什么是明确的（先断开 / 先取消 run / 或者显式 force）。
+        MULTIOBS-001 / M2 口径（需求 §2）：**正常停服要收尾全部会话** —— 每一路观察会话
+        都先被优雅断开（写 `closed_utc` / `totals`），所以这不是“拦腰砍断”，是“收口”；
+        响应里列出收尾了哪几路。
+
+        只在一轮**自动验证正在跑**时拒绝（除非 `force`）：那是另一条写硬件的路，
+        停在中途会留下半截 run 证据，必须先取消。
         """
         force = bool(body.get("force"))
-        snapshot = self.observe.snapshot()
-        state = str(snapshot.get("state") or "")
-        holding = state in HOLDING_STATES
         busy = bool((self.pipeline.snapshot() or {}).get("busy"))
-        blockers: list[str] = []
-        if holding:
-            port = (snapshot.get("device") or {}).get("port") or snapshot.get("port") or "?"
-            blockers.append(f"实时观察正握着 {port}（{snapshot.get('state_label') or state}）")
-        if busy:
-            blockers.append("有一轮自动验证正在跑")
-        if blockers and not force:
+        if busy and not force:
             return self._send_error_json(
                 409,
-                "没有停："
-                + "；".join(blockers)
-                + "。先断开 / 先取消，或者显式 force（`--stop --force`）"
-                + "—— 停服不该把正在进行的采集或验证拦腰砍断。",
+                "没有停：有一轮自动验证正在跑。先取消它，或者显式 force（`--stop --force`）"
+                "—— 停服不该把正在进行的验证拦腰砍断。",
             )
 
         reason = str(body.get("reason") or "用户在页面上停服")
+        # 先收尾再安排退出：收尾要写证据，而 `_stop` 里会先把锁放掉。
+        sealed: list[dict[str, Any]] = []
+        sealer = getattr(self.observe, "disconnect_all", None)
+        if callable(sealer):
+            try:
+                sealed = [dict(row) for row in sealer(reason=f"停服：{reason}")]
+            except Exception:  # noqa: BLE001 - 收尾失败也要能停（下面如实报数量）
+                sealed = []
 
         def _stop() -> None:
             # 先把锁释放掉：锁还在的话，下一次启动会被拒 —— 而进程可能还要几百毫秒才退出。
@@ -1132,7 +1214,13 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         # 在机器忙的时候会变成"还没回答就把自己关了" —— 发起方读到的是一个断掉的连接
         # （宿主回归当场撞到过：`OSError: 您的主机中的软件中止了一个已建立的连接`）。
         self._send_json(
-            {"stopping": True, "force": force, "reason": reason, "released_pid": os.getpid()},
+            {
+                "stopping": True,
+                "force": force,
+                "reason": reason,
+                "sealed": sealed,
+                "released_pid": os.getpid(),
+            },
             status=202,
         )
         threading.Timer(0.1, _stop).start()
@@ -1640,25 +1728,56 @@ class ConsoleServer(ThreadingHTTPServer):
         return False
 
     # ============================  / L4：受控测试的服务端入口
-    def _live_test_context(self, firmware_id: str = "") -> dict:
+    def _live_test_context(self, firmware_id: str = "", instance_id: str = "") -> dict:
         """跑受控测试要的几样东西（会话 + 项目包 + 协议 + 事实），缺什么就说什么。
 
         ⚠️ 事实全部来自**这条会话**（它的设备键、身份自报、能力声明），而不是
         页面交上来的选择。页面交的只有"选了哪些用例、参数是什么"。
+
+        ⚠️ MULTIOBS-001 / M1：多路并行时按 `instance_id` 定位那一**路**；同一份固件的
+        两台设备各有一条会话，受控测试批次也各开各的（不许把 A 的批次当成 B 的）。
         """
         center = getattr(self, "observe", None)
         if center is None:
             return {"reason": "这台服务没有实时观察这条链"}
-        try:
-            selected = self._observe_selected(center)
-        except LiveTestError as error:
-            return {"reason": str(error)}
-        chosen = str(firmware_id or selected or self._live_test_default_firmware(center))
-        session = center.session(chosen) if hasattr(center, "session") else center
+        wanted = str(instance_id or "").strip()
+        if wanted:
+            try:
+                _instance, session = center.resolve(wanted)
+            except ObserveError as error:
+                return {"reason": str(error)}
+            chosen = center.firmware_of(wanted) if hasattr(center, "firmware_of") else ""
+            transparent = (
+                center.transparent_for(wanted) if hasattr(center, "transparent_for")
+                else bool(getattr(center, "transparent", False))
+            )
+        else:
+            try:
+                selected = self._observe_selected(center)
+            except LiveTestError as error:
+                return {"reason": str(error)}
+            # 不带实例号时作用在**默认那一路**（最近连接的那一路）。多路同时连着时
+            # `resolve()` 会如实拒绝 —— 受控测试绝不能“挑一路”跑（那会把 A 的用例
+            # 跑到 B 的设备上）。一路都没连时它退回模板会话，下一条检查就说清原因。
+            try:
+                _instance, session = center.resolve()
+            except ObserveError as error:
+                return {"reason": str(error)}
+            chosen = str(
+                firmware_id
+                or (center.firmware_of(_instance) if hasattr(center, "firmware_of") else "")
+                or selected
+                or self._live_test_default_firmware(center)
+            )
+            transparent = (
+                center.transparent_for(_instance or None)
+                if hasattr(center, "transparent_for")
+                else bool(getattr(center, "transparent", False))
+            )
         snapshot = session.snapshot()
         if str(snapshot.get("state") or "") != OBSERVE_CONNECTED:
             return {"reason": "实时观察还没连接设备：连接之后才能跑受控测试"}
-        if getattr(center, "transparent", False):
+        if transparent:
             # 用户口径（2026-10-13）：身份未识别 ⇒ 这一条会话按**原始串口模式**工作，
             # 用例的能力要求要对着“具体一份固件 + 项目包”判，而这里没有它
             # ⇒ 受控用例在屏幕上显示「不适用」（`applicable=False`），理由进悬停。
@@ -1773,7 +1892,9 @@ class ConsoleServer(ThreadingHTTPServer):
 
     def _start_live_tests(self, body: dict) -> dict:
         """启动一批受控测试：先凑事实、再**逐条再校验一次**、最后才写命令。"""
-        context = self._live_test_context(str(body.get("firmware_id") or ""))
+        context = self._live_test_context(
+            str(body.get("firmware_id") or ""), str(body.get("instance_id") or "")
+        )
         if context.get("reason"):
             raise RequestError(str(context["reason"]), status=409)
         facts = context["facts"]
@@ -1842,7 +1963,9 @@ class ConsoleServer(ThreadingHTTPServer):
 
     def _cancel_live_tests(self, body: dict) -> dict:
         """取消正在跑的那一批（没跑过就 409，不静默成功）。"""
-        context = self._live_test_context(str(body.get("firmware_id") or ""))
+        context = self._live_test_context(
+            str(body.get("firmware_id") or ""), str(body.get("instance_id") or "")
+        )
         if context.get("reason"):
             raise RequestError(str(context["reason"]), status=409)
         session = context["session"]

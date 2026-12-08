@@ -181,7 +181,10 @@ def generic_spec_for_port(port: str) -> Any:
     caps, _notes = generic_capabilities()
     return device_registry.DeviceSpec(
         key=generic_key(name),
-        label=(description or name or "通用串口"),
+        # ⚠️ 名字只写**口**：`description` 是系统报的 **USB 桥型号**（例：
+        #    “Silicon Labs CP210x USB to UART Bridge”），它是适配器不是设备身份。
+        #    拿它当设备名等于“猜一台设备”（身份未知就该写身份未知），用户 2026-11-18 指出。
+        label=(name or "通用串口"),
         port=name,
         role="generic",
         # ⚠️ 通用串口**不能**跑流水线：没有工程、没有工具链（想跑就先适配）。
