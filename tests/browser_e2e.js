@@ -3291,6 +3291,52 @@ async function runNarrow(browser) {
  * 那时 `launch()` 只会说 "Executable doesn't exist"。而 Edge/Chrome 几乎一定在（`channel` 走它）。
  * 证据里必须写出**实际用的是哪一个** —— "跑过浏览器 E2E" 与 "到底在哪个浏览器里跑过" 不是一件事。
  */
+async function checkIndependentDevices(browser) {
+  const ctx = await browser.newContext();
+  try {
+    const a = await ctx.newPage();
+    await a.goto(url);
+    await a.evaluate(async () => {
+      const state = await (await fetch('/api/state')).json();
+      for (const row of state.observe.instances.filter(r => r.holding))
+        await fetch('/api/observe/disconnect', {method:'POST', headers:{'Content-Type':'application/json'},body:JSON.stringify({instance_id:row.instance_id})});
+    });
+    await a.click('.mode-btn[data-mode="live"]');
+    await a.click('#sniffBtn');
+    const boxes = a.locator('#sniffCards input:enabled');
+    await boxes.nth(1).waitFor();
+    await boxes.nth(0).check();
+    await boxes.nth(1).check();
+    const ports = await a.locator('#serialDevice option').evaluateAll(opts => opts.map(o => o.value));
+    for (const [i, baud] of ['9600','115200'].entries()) {
+      await a.selectOption('#serialDevice', ports[i]);
+      await a.selectOption('#serialBaud', baud);
+    }
+    await a.click('#observeConnect');
+    const routes = await a.waitForFunction(async () => {
+      const s = await (await fetch('/api/state')).json();
+      const rows = s.observe.instances.filter(r => r.holding);
+      return rows.length === 2 && rows;
+    });
+    const rows = await routes.jsonValue();
+    for (const [i, port] of ports.entries()) {
+      const row = rows.find(r => r.port === port);
+      const res = await ctx.request.get(url + 'api/state', {headers:{'X-Observe-Instance':row.instance_id}});
+      const obs = (await res.json()).observe;
+      check('每路串口使用其所选参数 '+port, Number(obs.serial.effective.baud) === [9600,115200][i]);
+    }
+    const b = await ctx.newPage();
+    await b.goto(url);
+    await b.click('.mode-btn[data-mode="live"]');
+    const tab = (page,id) => page.locator('#observeInstances .observe-instance[data-instance-id="'+id+'"]');
+    await tab(a,rows[0].instance_id).click();
+    await tab(b,rows[1].instance_id).click();
+    await Promise.all([a,b].map(page => page.waitForResponse(r=>new URL(r.url()).pathname==='/api/state')));
+    check('两个页面独立保持当前设备', await tab(a,rows[0].instance_id).getAttribute('aria-selected') === 'true'
+      && await tab(b,rows[1].instance_id).getAttribute('aria-selected') === 'true');
+  } finally { await ctx.close(); }
+}
+
 async function launchBrowser() {
   const attempts = [
     ['playwright 自带 Chromium', {}],
@@ -3324,6 +3370,7 @@ async function launchBrowser() {
   try {
     await runDesktop(browser);
     await runNarrow(browser);
+    await checkIndependentDevices(browser);
   } finally {
     await browser.close();
   }

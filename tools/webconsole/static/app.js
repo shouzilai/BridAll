@@ -4,8 +4,14 @@
 /* HTTP 与 SSE 只有一个出口：`static/js/transport/client.js`。取名字时沿用页面原来的叫法
  * （`getJson` / `postJson` 就是它的 `jsonGet` / `jsonPost`），调用点一个字都不用改。 */
 const {
-  jsonGet: getJson, jsonPost: postJson, postBlob, textGet, rangeGet, createStream,
+  jsonGet, jsonPost, postBlob, textGet, rangeGet, createStream,
 } = globalThis.PWTransport;
+function viewHeaders() {
+  const id = app.observe && app.observe.instance_id;
+  return id ? { "X-Observe-Instance": id } : {};
+}
+function getJson(url) { return jsonGet(url, viewHeaders()); }
+function postJson(url, body) { return jsonPost(url, body, viewHeaders()); }
 
 /* 功能域：设备嗅探与卡片（实现在 `static/js/features/devices.js`）。 */
 const { createDevicesFeature } = globalThis.PWFeatureDevices;
@@ -2252,22 +2258,29 @@ function boot() {
          失败的那台如实说出来，其他台照旧连）。没勾任何卡时按钮本来就是禁的。
          ⚠️ 连哪一台**只**由卡片决定（`{scan_seq, port}`）—— 由服务端拿那一次嗅探的结果复核，
          再定用哪一条设备登记（页面说了不算）；固件也由服务端按实测身份唯一匹配（不带 firmware_id）。 */
-      const targets = runDeviceSelections();
+      const chosen = runDeviceSelections();
+      const held = new Set((app.observe?.instances || []).filter(r => r.holding).map(r => r.port));
+      const targets = chosen.filter(d => !held.has(d.port));
       if (!targets.length) return;
-      const serial = serialRequest();
+      const settings = targets.map(device => chosen.length > 1
+        ? { ...(app.serialDrafts || {})[device.port] } : serialRequest());
       const done = [];
       const failed = [];
-      for (const device of targets) {
+      for (const [index, device] of targets.entries()) {
         try {
+          app.connectingPort = device.port;
           const payload = await postJson("/api/observe/connect", {
             device,
             client: { id: CLIENT.id, label: CLIENT.label },
-            serial,
+            serial: settings[index],
           });
           if (payload.observe) renderObserve(payload.observe);
-          done.push(String(device.port || ""));
+          if (payload.observe?.holding) done.push(String(device.port || ""));
+          else failed.push(device.port + "（" + (payload.observe?.detail || "未连接") + "）");
         } catch (error) {
           failed.push(`${String(device.port || "")}（${error.message}）`);
+        } finally {
+          app.connectingPort = "";
         }
       }
       if (done.length) {
@@ -2292,7 +2305,7 @@ function boot() {
   if ($("observeReconnect")) {
     $("observeReconnect").addEventListener("click", () => observeAction(
       "/api/observe/reconnect", {
-        serial: serialRequest(),
+        serial: (app.selectedCards || []).length > 1 ? undefined : serialRequest(),
         instance_id: instanceId(app.observe),
       },
     ));

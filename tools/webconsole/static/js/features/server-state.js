@@ -62,7 +62,9 @@ async function refreshState() {
   // the cursor at dispatch, never the newer cursor at response time.
   const requestedSeq = app.lastSeq;
   try {
+    const viewAtRequest = app.observe?.instance_id;
     const state = await getJson("/api/state");
+    if (viewAtRequest !== app.observe?.instance_id) return;
     const buildMovedReason = noteBuild(state.build);
     /* ⚠️ 用户实测（2026-10-17）：服务重启后总线序号**从头开始**，而页面的 `app.lastSeq`
      * 还停着重启前那个大数 ⇒ `handleEvent()` 里 `event.seq <= app.lastSeq` 把之后**每一条**
@@ -244,10 +246,12 @@ function updateButtons() {
     const combo = app.observeCombo || { available: false, note: "", firmware_id: "", usable: false };
     const card = app.selectedCard;
     const portOk = Boolean(card) && card.available !== false;
-    connect.disabled = !live || holding || app.running || !card || !portOk;
+    const activePorts = new Set((observe.instances || []).filter(r => r.holding).map(r => r.port));
+    const allConnected = (app.selectedCards || []).length > 0 && app.selectedCards.every(c => activePorts.has(c.port));
+    connect.disabled = !live || allConnected || app.running || !card || !portOk;
     connect.title = app.running
       ? "自动验证正在占用串口：等它结束或先取消"
-      : holding ? "已经连接：要换设备请先断开"
+      : allConnected ? "所选设备均已连接"
         : !card ? "先在设备卡片里选一个通信口（没检测过就点一次「嗅探」）"
           : !portOk
             ? `${card.port} 现在不能连接：${card.available_reason || "这个口不可用"}`

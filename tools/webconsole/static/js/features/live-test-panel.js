@@ -184,7 +184,23 @@ function renderSerial(serial) {
   const fields = serialFields();
   if (!serial || !fields.baud) return;
   const choices = serial.choices || {};
-  const effective = serial.effective || {};
+  const cards = app.selectedCards || [];
+  const picker = $("serialDevice");
+  const multi = cards.length > 1;
+  const ports = cards.map(card => String(card.port));
+  const drafts = app.serialDrafts || (app.serialDrafts = Object.create(null));
+  if (picker) {
+    $("serialDeviceField").hidden = !multi;
+    if (picker.dataset.ports !== JSON.stringify(ports)) {
+      const old = picker.value;
+      picker.replaceChildren(...ports.map(port => new Option(port, port)));
+      if (ports.includes(old)) picker.value = old;
+      picker.dataset.ports = JSON.stringify(ports);
+    }
+    picker.onchange = () => renderSerial(serial);
+  }
+  const editing = multi && picker ? picker.value : "";
+  const effective = editing ? drafts[editing] || {} : serial.effective || {};
   for (const [name, node] of Object.entries(fields)) {
     if (!node) continue;
     if (!node.dataset.filled) {
@@ -197,6 +213,17 @@ function renderSerial(serial) {
       }
       node.dataset.filled = "1";
     }
+    if (editing) {
+      if (!node.querySelector('option[value=""]')) node.prepend(new Option("设备默认", ""));
+      node.value = effective[name] || "";
+      node.onchange = () => {
+        const draft = drafts[editing] || (drafts[editing] = {});
+        if (node.value) draft[name] = node.value; else delete draft[name];
+      };
+      continue;
+    }
+    node.querySelector('option[value=""]')?.remove();
+    node.onchange = null;
     // 用户正在改这一格时不要动它（轮询会把光标下的选择冲回去）。
     if (document.activeElement !== node && name in effective) node.value = String(effective[name]);
   }

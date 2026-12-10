@@ -151,6 +151,7 @@
           <!-- 需求 §6.10：基础串口参数（波特率 / 数据位 / 校验位 / 停止位）。
                选项与现值**都来自服务端**（`/api/state.observe.serial`）：页面不自己维护
                第二份默认值。连接与重连时随请求发出去，服务端在**打开之前**设上去。 -->
+          <label id="serialDeviceField" hidden>配置设备 <select id="serialDevice"></select></label>
           <div class="serial-row" id="serialRow">
             <label class="field" title="波特率：两边要一致，否则收到的是乱码">波特
               <select id="serialBaud" aria-label="波特率"></select>

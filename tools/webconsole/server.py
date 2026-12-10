@@ -511,6 +511,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
 
     # ----------------------------------------------------------------- routes
     def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+        if hasattr(self.observe, "set_request_view"):
+            self.observe.set_request_view(self.headers.get("X-Observe-Instance", ""))
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         query = urllib.parse.parse_qs(parsed.query)
@@ -560,7 +562,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 # "哪些用例能跑、为什么不能"。没连接 / 项目包没有协议 / 一条用例都没有
                 # 时也给块，但 `available=false` 且写明原因 —— 页面据此决定
                 # "选择受控用例"是可用还是禁用（需求 §8）。
-                payload["observe"]["live_test_catalog"] = self.server._live_test_catalog_block()
+                payload["observe"]["live_test_catalog"] = self.server._live_test_catalog_block(payload["observe"].get("instance_id", ""))
                 payload["server"]["sessions_dir"] = str(self.sessions_dir)
                 # 平台自述（R2d / DEC-010）：这是哪套组合、能力、适配器 ID、按哪个 schema
                 # 写的。⚠️ 只增字段：页面不认识就不读（向后兼容），而诊断包与会话 manifest
@@ -653,7 +655,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                     "sessions": session_review.list_all_sessions(
                         self.sessions_dir,
                         self.imports_dir,
-                        active_session_id=self.observe.active_session_id(),
+                        active_session_ids=tuple(r["session_id"] for r in self.observe.instance_rows()
+                                                 if r["holding"] and r["session_id"])
+                        if hasattr(self.observe, "instance_rows") else (self.observe.active_session_id(),),
                         include=str(query.get("include", [""])[0]).strip() or None,
                     ),
                     "sessions_dir": str(self.sessions_dir),
@@ -769,6 +773,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return self._send_error_json(500, f"{type(error).__name__}: {error}")
 
     def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+        if hasattr(self.observe, "set_request_view"):
+            self.observe.set_request_view(self.headers.get("X-Observe-Instance", ""))
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         try:
@@ -1851,13 +1857,13 @@ class ConsoleServer(ThreadingHTTPServer):
         profile = getattr(row, "profile", None)
         return getattr(profile, "capabilities", None)
 
-    def _live_test_catalog_block(self) -> dict:
+    def _live_test_catalog_block(self, instance_id: str = "") -> dict:
         """`/api/state.observe.live_test_catalog`：这条会话上的用例目录（只读、纯计算）。
 
         ⚠️ 三种"没有"要分开说：没连设备 / 项目包没协议 / 一条用例都没登记。
         页面要的就是这三句话中的一句（需求 §8 第一条：不可用时给出原因）。
         """
-        context = self._live_test_context()
+        context = self._live_test_context(instance_id=instance_id)
         if context.get("reason"):
             # ⚠️ 连不上/没声明协议时也要**点名这一路是哪一份固件**（能点就点）：
             # D9 要的是"目录与 `observe.firmware_id` 同源"，只剩一句原因会让人

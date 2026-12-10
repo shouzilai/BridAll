@@ -12,8 +12,8 @@
 (function (global) {
   "use strict";
 
-  async function jsonGet(url) {
-    const response = await fetch(url, { cache: "no-store" });
+  async function jsonGet(url, headers = {}) {
+    const response = await fetch(url, { cache: "no-store", headers });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
       throw new Error(payload.error || `${url} -> HTTP ${response.status}`);
@@ -21,10 +21,10 @@
     return payload;
   }
 
-  async function jsonPost(url, body) {
+  async function jsonPost(url, body, headers = {}) {
     const response = await fetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
     const payload = await response.json().catch(() => ({}));

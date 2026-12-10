@@ -326,7 +326,12 @@ function applyEvent(event, touched) {
     case "observe_state":
       // 实时观察的状态迁移：连接/断开/重连，以及“被其他模式占用/串口消失”。
       // 状态与计数器都由服务端给，页面不自己推算（“大约连上了”不是一种状态）。
-      if (event.observe) renderObserve(event.observe);
+      if (event.observe && (!app.observe?.instance_id ||
+          (app.connectingPort && app.connectingPort === event.observe.port) ||
+          app.observe.instance_id === (event.instance_id || event.observe.instance_id))) {
+        renderObserve({ ...event.observe, instance_id: event.instance_id || event.observe.instance_id,
+          instances: app.observe?.instances || [] });
+      }
       break;
     case "request_rejected":
       // Another tab (or an agent) tried to take the board and was refused. Say so

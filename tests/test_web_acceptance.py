@@ -448,7 +448,7 @@ def check_live_lifecycle() -> None:
         running.close()
 
 
-def check_multi_device_instances() -> None:
+def check_multi_device_instances(*, recovery=False) -> None:
     """MULTIOBS-001 / M1：多设备并行 = 每一路一份会话实例。
 
     盖住的几条（对应任务 M1 的完成定义）：
@@ -472,7 +472,7 @@ def check_multi_device_instances() -> None:
         ),
         encoding="utf-8",
     )
-    bench_setup.install_from(cli_path=str(bench_file))
+    bench_setup.install_from(cli_path=str(bench_file), environ={})
     # 六个“台架没点名、系统枚举到”的口：它们会登记成同一条链上的通用设备
     # ⇒ 正好是“同一份固件的两台（六台）设备并行”那个场景。
     generics = tuple(f"socket://127.0.0.1:878{index}" for index in range(6))
@@ -549,6 +549,21 @@ def check_multi_device_instances() -> None:
             len(list(observe().get("instances") or [])) == 2,
             json.dumps(observe().get("instances"), ensure_ascii=False)[:200],
         )
+
+        if recovery:
+            live = running.call("GET", "/api/observe/sessions")[1]["sessions"]
+            check("同时采集的两路历史都标实时", sum(bool(r["live"]) for r in live) == 2)
+            running.call("POST", "/api/observe/disconnect", {"instance_id": first_id})
+            status, _ = running.call("POST", "/api/observe/reconnect", {"instance_id": first_id})
+            joints = running.call("GET", "/api/observe/joints")[1]["joints"]
+            check("重连后有一份进行中的联合记录", status == 202 and sum(r["state"] == "open" for r in joints) == 1)
+            running.call("POST", "/api/observe/disconnect", {"instance_id": first_id})
+            _, replacement = running.call("POST", "/api/observe/connect", {"device": ref(generics[0])})
+            old_id, first_id = first_id, replacement["observe"]["instance_id"]
+            status, _ = running.call("POST", "/api/observe/reconnect", {"instance_id": old_id})
+            check("旧实例不能抢回已重新连接的端口", status == 409 and len(center.held_ports()) == 2)
+            running.call("POST", "/api/observe/focus", {"instance_id": second_id})
+            return
 
         # ---- 动作必须指名
         status, payload = running.call("POST", "/api/observe/send", {"mode": "text", "text": "x"})
@@ -859,7 +874,7 @@ def check_joint_sessions_and_graceful_stop() -> None:
         ),
         encoding="utf-8",
     )
-    bench_setup.install_from(cli_path=str(bench_file))
+    bench_setup.install_from(cli_path=str(bench_file), environ={})
     generics = tuple(f"socket://127.0.0.1:877{index}" for index in range(3))
     answers = {port: IDENTITY_LINE for port in (*generics, PORT_ANSWERS)}
     bus = console_server.EventBus()
@@ -1109,7 +1124,7 @@ def check_joint_sessions_and_graceful_stop() -> None:
         json.dumps({"schema": 1, "tools": {}, "projects": {}, "devices": {}}),
         encoding="utf-8",
     )
-    bench_setup.install_from(cli_path=str(stop_bench))
+    bench_setup.install_from(cli_path=str(stop_bench), environ={})
     stop_fake = FakeTransport({port: IDENTITY_LINE for port in generics}, enumerated=generics)
     stop_assembled = console_server.build_live_assembly(
         stop_work / "runs",
@@ -1222,7 +1237,7 @@ def check_disk_guard_lines() -> None:
     bench_file.write_text(
         json.dumps({"schema": 1, "tools": {}, "projects": {}, "devices": {}}), encoding="utf-8"
     )
-    bench_setup.install_from(cli_path=str(bench_file))
+    bench_setup.install_from(cli_path=str(bench_file), environ={})
     ports = tuple(f"socket://127.0.0.1:876{index}" for index in range(2))
     fake = FakeTransport({port: IDENTITY_LINE for port in ports}, enumerated=ports)
     assembled = console_server.build_live_assembly(
@@ -2674,7 +2689,8 @@ def check_transport_is_the_only_way_out() -> None:
     check(
         "页面从 PWTransport 取名字",
         "} = globalThis.PWTransport;" in app_js
-        and "jsonGet: getJson" in app_js and "jsonPost: postJson" in app_js,
+        and "return jsonGet(url, viewHeaders())" in app_js
+        and "return jsonPost(url, body, viewHeaders())" in app_js,
         "",
     )
     check(
@@ -3498,6 +3514,7 @@ def main() -> int:
     check_live_without_bench()
     check_live_lifecycle()
     check_multi_device_instances()
+    check_multi_device_instances(recovery=True)
     check_joint_sessions_and_graceful_stop()
     check_joint_bundle_roundtrip()
     check_disk_guard_lines()
