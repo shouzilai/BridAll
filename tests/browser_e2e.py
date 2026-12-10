@@ -106,6 +106,10 @@ class EchoTransport(fixtures.FakeTransport):
         return handle
 
     def exchange(self, name, baud, payload, max_bytes, wait_s) -> bytes:
+        if name == PORT and not getattr(self, "_slow_port_seen", False):
+            self._slow_port_seen = True
+            # 首轮保留一个慢口，给真页面留出提前选择、连接和收发的窗口。
+            time.sleep(8)
         time.sleep(self.per_port_seconds)
         return super().exchange(name, baud, payload, max_bytes, wait_s)
 

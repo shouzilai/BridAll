@@ -1661,22 +1661,14 @@ class ConsoleServer(ThreadingHTTPServer):
         `observe.firmware_id`、解码能力与 `live_test_catalog` 都按它装配：
         唯一命中自动采用，零/多匹配必须有理由且**不许挑一个**。
         """
-        state = dict(self.sniff.state())
-        result = getattr(self.sniff, "last_result", None)
-        if result is None:
-            return state
-        rows = []
-        for card in result.cards:
+        def decorate(card):
             row = card.to_json()
-            row["firmwares"] = list(
-                self.web_catalog.compatible_firmwares(
-                    card, flasher_bound=self._flasher_bound_for_port(card.port)
-                )
-            )
+            row["firmwares"] = list(self.web_catalog.compatible_firmwares(
+                card, flasher_bound=self._flasher_bound_for_port(card.port)))
             row["match"] = self._match_for_card(card).to_json()
-            rows.append(row)
-        state["last"] = dict(result.to_json(), cards=rows)
-        return state
+            return row
+
+        return self.sniff.state(decorate_card=decorate)
 
     def _match_for_card(self, card: Any) -> Any:
         """一张设备卡片 ⇒ 身份驱动的运行组合（**服务端唯一判定**，需求 §9.1）。
@@ -1696,12 +1688,14 @@ class ConsoleServer(ThreadingHTTPServer):
         口对得上、口可用）；**固件不由页面给**，而是由这张卡片的实测身份唯一匹配。
         """
         executor = getattr(self, "sniff", None)
-        result = getattr(executor, "last_result", None) if executor is not None else None
+        result = executor.ready_result() if executor is not None else None
         card, refusal = sniff_service.requested_card(result, requested)
         if refusal:
             raise RequestError(refusal, status=409)
         if card is None:
             raise RequestError("没有点名设备：实时观察需要一张本次嗅探里的设备卡片", status=400)
+        if not card.available:
+            raise RequestError(card.available_reason or "通信口不可用", status=409)
         return card, self._match_for_card(card)
 
     def _assembly_for(self, firmware_id: str):
@@ -2022,7 +2016,7 @@ class ConsoleServer(ThreadingHTTPServer):
         不再依赖服务端此刻选着哪一份。
         """
         executor = getattr(self, "sniff", None)
-        result = getattr(executor, "last_result", None) if executor is not None else None
+        result = executor.ready_result() if executor is not None else None
         card, refusal = sniff_service.requested_card(result, requested)
         if refusal:
             raise RequestError(refusal, status=409)
@@ -2122,7 +2116,7 @@ class ConsoleServer(ThreadingHTTPServer):
         if not isinstance(requested, dict) or not requested:
             return None
         executor = getattr(self, "sniff", None)
-        result = getattr(executor, "last_result", None) if executor is not None else None
+        result = executor.ready_result() if executor is not None else None
         # “页面点的算不算数”只有一处判断（core 的三态返回）：
         # `(None, "")` = 没点名（走老路径）；`(None, 理由)` = 点名了但站不住；`(卡片, "")` = 通过。
         card, refusal = sniff_service.requested_card(result, requested)

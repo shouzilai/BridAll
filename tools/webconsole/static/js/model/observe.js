@@ -32,7 +32,7 @@
 
   /* 本次嗅探里选中的那一张卡片（2 s 轮询会把 `sniff` 整块换掉，所以每次都按 key 重找）。 */
   function selectedSniffCard() {
-    const last = (app.sniff && app.sniff.last) || null;
+    const last = app.sniff?.progress?.state === "running" ? app.sniff.partial : app.sniff?.last;
     const cards = last && Array.isArray(last.cards) ? last.cards : [];
     const key = app.selectedCard ? app.selectedCard.key : "";
     return cards.find((card) => sniffCardKey(card) === key) || null;
@@ -41,7 +41,7 @@
   /* 本次嗅探里选中的**多张**卡片（用户口径 2026-11-18：单击选中、再单击取消，选完一起连接）。
    * 与 `selectedSniffCard()` 同源：都按 key 去当轮的 `last.cards` 里重找 —— 轮询会整块换掉 `sniff`。 */
   function selectedSniffCards() {
-    const last = (app.sniff && app.sniff.last) || null;
+    const last = app.sniff?.progress?.state === "running" ? app.sniff.partial : app.sniff?.last;
     const cards = last && Array.isArray(last.cards) ? last.cards : [];
     const keys = Array.isArray(app.selectedCards) ? app.selectedCards.map((one) => String(one.key || "")) : [];
     if (!keys.length) return [];

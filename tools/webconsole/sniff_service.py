@@ -40,6 +40,7 @@ sniff_service  怎么按顺序问那几个口 —— 执行，但只通过**注�
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import json
 from pathlib import Path
 import threading
@@ -156,7 +157,8 @@ class SniffProgressBoard:
         #: ⚠️ 它们**不进** `SniffProgress`：那八个字段是与另一仓共用的夹具钉住的契约。
         #: 这一路只服务页面的一件小事 —— 「用户不必盯着一个空窗口等半分钟」：
         #: 每问完一个口就先把它的卡片摆出来，没问到的排成占位。
-        self._cards: list[dict[str, Any]] = []
+        self._cards: list[sniff.DeviceCard] = []
+        self._active: set[str] = set()
         self._pending: list[str] = []
 
     def snapshot(self) -> SniffProgress:
@@ -185,19 +187,22 @@ class SniffProgressBoard:
                 reason="",
             )
             self._cards = []
+            self._active.clear()
             self._pending = [str(port) for port in ports]
             return self._row
 
-    def partial(self) -> dict[str, Any]:
-        """本轮**已经问完**的卡片 + **还没轮到**的口（只复制内存，不碰任何硬件）。
-
-        ⚠️ 与 `snapshot()` 是两类事实：`snapshot()` 说"走到第几个"，这里说"已经问到什么"。
-        页面上前者变成按钮旁那句话，后者变成一张张**当场出现**的卡片。
-        """
+    def view(self):
         with self._lock:
-            return {"cards": [dict(row) for row in self._cards], "pending": list(self._pending)}
+            return (self._row, tuple(self._cards), list(self._pending),
+                    [p for p in self._pending if p in self._active])
 
-    def card_ready(self, port: str, card: Mapping[str, Any] | None = None) -> None:
+    def ready_result(self, last: sniff.SniffResult | None) -> sniff.SniffResult | None:
+        with self._lock:
+            if self._row.state == SNIFF_RUNNING:
+                return sniff.SniffResult(candidates=(), cards=tuple(self._cards), started_utc=self._row.started_utc)
+            return last if self._row.state != SNIFF_FAILED else None
+
+    def card_ready(self, port: str, card: sniff.DeviceCard | None = None) -> None:
         """这个口有结论了：卡片（如果有）进"已问完"，并从"还没轮到"里划掉。
 
         ⚠️ `card is None` 也是合法的一步：不存在的口**不造卡片**（用户口径：不展示
@@ -211,20 +216,17 @@ class SniffProgressBoard:
                     item for item in self._pending if item.upper() != name.upper()
                 ]
             if card is not None:
-                self._cards.append(dict(card))
+                self._cards.append(card)
+            self._active.discard(name)
+            self._write(current_port=next((p for p in self._pending if p in self._active), ""),
+                        completed_ports=min(self._row.total_ports, self._row.completed_ports + 1))
 
 
     def entering(self, port: str) -> None:
         """开始检测这个口：先把**它**显示出来（这时完成数**不动**）。"""
         with self._lock:
+            self._active.add(port)
             self._write(state=SNIFF_RUNNING, current_port=str(port or ""))
-
-    def finished_port(self) -> None:
-        """这个口已经形成确定观测 ⇒ 完成数 +1（**只加一次**，且封顶在总数上）。"""
-        with self._lock:
-            self._write(
-                completed_ports=min(self._row.total_ports, self._row.completed_ports + 1)
-            )
 
     def complete(self, reason: str = "") -> None:
         """正常跑完（零候选口也走这条：确定性完成、不除零）。
@@ -305,7 +307,7 @@ def candidate_ports(ports: Iterable[str], *, limit: int = DEFAULT_MAX_PORTS) -> 
     以前它写死“只来自台架点名”，而需求 §6.11 改成“系统枚举是基础候选源” ——
     策略变化只应改在装配处，不该藏在 core 的这一句话里。
 
-    ⚠️ 保序很重要：候选顺序就是卡片显示顺序（Device Num 的来历），
+    候选顺序决定首问入队顺序；结果卡片在完成时获得本轮编号，
     而"按发现顺序猜设备"是需求 §5 明令禁止的 —— 顺序只影响编号，不影响任何判断。
     """
     rows: list[str] = []
@@ -534,6 +536,8 @@ class SniffExecutor:
         self._evidence = evidence
         #: 这一轮的**逐口进度**（线程安全；读它只复制内存快照）。
         #: ⚠️ 它与 `last_result` 是两类事实：这里说的是**本轮走到哪**，那里是上一轮的完整结果。
+        self._round_lock = threading.Lock()
+        self._count_lock = threading.Lock()
         self._progress = SniffProgressBoard(clock=self._clock)
         #: 证据计数（夹具用它证明"没有用户动作就没有端口访问"）。
         self.port_opens = 0
@@ -563,12 +567,15 @@ class SniffExecutor:
     def probes(self) -> tuple[sniff.IdentityProbe, ...]:
         return self._probes
 
-    def state(self) -> dict[str, Any]:
+    def state(self, decorate_card=None) -> dict[str, Any]:
         """给 `/api/state` 看的那一块（**不触发任何端口访问**）。
 
         ⚠️ `progress` 只复制内存快照：页面每 2 秒读它一次，那一步绝不能探口、不能开口、
         更不能碰 DTR/RTS（需求 §12.2）。
         """
+        progress, cards, pending, active = self._progress.view()
+        encode = decorate_card or (lambda card: card.to_json())
+        last = self.last_result
         return {
             "schema": sniff.SCHEMA,
             "candidates": self._candidates.to_json(),
@@ -578,18 +585,29 @@ class SniffExecutor:
             "max_attempts_per_port": MAX_ATTEMPTS_PER_PORT,
             "scan_seq_persistent": sniff.SCAN_SEQ_PERSISTENT,
             #: 本轮进度（idle/running/completed/failed）—— 与 `last` 分开，互不污染。
-            "progress": self._progress.snapshot().to_json(),
+            "progress": progress.to_json(),
             #: 本轮**已经问完**的卡片 + 还没轮到的口（问完一轮之后是空的）：
             #: 页面靠它在等的过程中先把已知的摆出来，而不是留一个空窗口。
-            "partial": self._progress.partial(),
-            "last": None if self.last_result is None else self.last_result.to_json(),
+            "partial": {"cards": [encode(c) for c in cards], "pending": pending, "active": active},
+            "last": None if last is None else dict(last.to_json(), cards=[encode(c) for c in last.cards]),
             "evidence_dir": (
                 None if self.last_evidence_dir is None else str(self.last_evidence_dir)
             ),
         }
 
     # ----------------------------------------------------------------- 执行
+    def ready_result(self) -> sniff.SniffResult | None:
+        return self._progress.ready_result(self.last_result)
+
     def sniff(self, *, ports=None) -> sniff.SniffResult:
+        if not self._round_lock.acquire(blocking=False):
+            raise SniffBusy("已经有一轮设备嗅探在进行中：同一时刻只允许一轮")
+        try:
+            return self._scan(ports=ports)
+        finally:
+            self._round_lock.release()
+
+    def _scan(self, *, ports=None) -> sniff.SniffResult:
         """跑一轮（**显式动作**）：逐个候选口受控查询，落证据，返回结果。
 
         ⚠️ **并发闸门在第一行**（需求 §12.2）：已经有一轮在跑时抛 `SniffBusy`，
@@ -616,43 +634,43 @@ class SniffExecutor:
             self._progress.settle()
 
     def _run_round(self, ports: tuple[str, ...]) -> sniff.SniffResult:
-        """一轮的正文（闸门与收口在 `sniff()` 里，这里只管把口一个个问过去）。"""
+        """一轮的正文（闸门与收口在 `sniff()` 里，这里调度不同端口的首问与重试）。"""
         started = self._clock()
         self.observations = []
         self.gap_seconds = []
         cards: list[sniff.DeviceCard] = []
         missing: list[str] = []
-        for port in ports:
-            # ① 开始检测这个口：先把**它**显示出来（完成数这时不动）。
+        # 首次查询全部先入队；重试排在尚未开始的首问之后。一个口同时只有一个任务。
+        def advance(port, probe):
             self._progress.entering(port)
             try:
-                # ⚠️ 一个口把整轮打崩是不可接受的：占用探测、资源闸门、传输实现
-                #    都是**注入进来的别人写的代码**，它抛什么异常都不该让“这一轮没有结果”。
-                #    所以逐个口兜住：崩掉的那个口照样出一张卡片，理由写着崩在哪儿。
-                try:
-                    observation = self._probe_port(port)
-                except Exception as error:  # noqa: BLE001 - 见上：不拿一个口换一整轮
-                    observation = self._crashed(port, error)
-            finally:
-                # ② 这个口已经形成确定观测 ⇒ 完成数 +1。可归类的失败（口不在 / 被占 /
-                #    没回答 / 打不开）与崩溃都算，这就是“逐口隔离”在进度上的样子。
-                #    ⚠️ 放在 finally 里：一个口内部问了几条探针、重试几次，都只算**一个口**，
-                #    而且这条提问路径无论怎么出去都只加一次（不会漏加、更不会重复加）。
-                self._progress.finished_port()
-            # ⚠️ 用户口径（2026-10-10）：「系统里不存在的设备就不要展示出来了」。
-            #    台架声明里可能留着已经拔掉的口（换机器之后最常见：声明还在、口不在），
-            #    它不是“一台设备”—— 摆一张卡片只会让人去点一个点不动的口。
-            #    声明的清单（`candidates`）与这个口的观测**照旧留在这一轮证据里**，
-            #    只是不进卡片表；少掉哪几个用 `notes` 如实说出来（不静默丢）。
-            if observation.access == ACCESS_ABSENT:
-                missing.append(str(port))
-                # 这个口问过了、但不造卡片（它不是设备）⇒ 占位要收掉。
-                self._progress.card_ready(port, None)
-                continue
-            # 显示序号按**展示出来的卡片**连续编号（跳过不存在的口之后不留空洞）。
-            cards.append(sniff.card_for(observation, num=len(cards) + 1))
-            # ① 刚问完的这个口**立刻**交给页面（用户不必等整轮跑完才看见任何东西）。
-            self._progress.card_ready(port, cards[-1].to_json())
+                next(probe)
+            except StopIteration as done:
+                return done.value
+            except Exception as error:
+                return self._crashed(port, error)
+            return None
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            pending = {}
+            for port in ports:
+                probe = self._probe_port(port)
+                pending[pool.submit(advance, port, probe)] = (port, probe)
+            while pending:
+                completed, _ = wait(pending, return_when=FIRST_COMPLETED)
+                for task in completed:
+                    port, probe = pending.pop(task)
+                    observation = task.result()
+                    if observation is None:
+                        pending[pool.submit(advance, port, probe)] = (port, probe)
+                        continue
+                    if observation.access == ACCESS_ABSENT:
+                        missing.append(port)
+                        self._progress.card_ready(port)
+                    else:
+                        card = sniff.card_for(observation, num=len(cards) + 1)
+                        cards.append(card)
+                        self._progress.card_ready(port, card)
         extra_note = ""
         if missing:
             extra_note = (
@@ -667,7 +685,6 @@ class SniffExecutor:
             notes=tuple(note for note in (self._candidates.note, extra_note) if note),
             skipped=tuple(missing),
         )
-        self.last_result = result
         evidence_note = ""
         if self._evidence is not None:
             sniff_id = new_sniff_id(started.replace(":", "").replace("-", "")[:15],
@@ -723,7 +740,7 @@ class SniffExecutor:
             return (None, "")
         return (str(utc) if utc else None, str(note or ""))
 
-    def _probe_port(self, port: str) -> sniff.PortObservation:
+    def _probe_port(self, port: str):
         # A port already owned by this platform must not be opened a second time.  Reuse the live
         # session's identity as this scan's observation, so the device remains selectable.
         if self._held_observation is not None:
@@ -800,6 +817,7 @@ class SniffExecutor:
             if probe is None:
                 break
             if last is not None:
+                yield
                 self._wait_between(probe)
             attempt = asked.get(probe.probe_id, 0) + 1
             asked[probe.probe_id] = attempt
@@ -916,8 +934,9 @@ class SniffExecutor:
                 probe=probe, attempt=attempt,
                 tx=payload, started_utc=started_utc, began=began,
             )
-        self.port_opens += 1
-        self.bytes_written += len(payload)
+        with self._count_lock:
+            self.port_opens += 1
+            self.bytes_written += len(payload)
         text = decode_rx(received)
         outcome = sniff.outcome_for_reply(
             text, prefix=probe.prefix, unsupported_markers=tuple(probe.unsupported_markers)

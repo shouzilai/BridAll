@@ -970,6 +970,20 @@ async function runDesktop(browser) {
   });
   await page.click('#sniffBtn');
   await page.waitForSelector('#sniffCards .sniff-card:not(.pending)', { timeout: 90000 });
+  const early = await cardByPort(page, declaredPort);
+  await early.click();
+  await page.click('#observeConnect');
+  await waitForText(page, 'observeState', '已连接', 10000);
+  await page.fill('#observeCmdInput', 'early-probe');
+  await page.press('#observeCmdInput', 'Enter');
+  await waitForText(page, 'lines-raw', '[I][echo] early-probe', 10000);
+  const mid = await (await page.request.get(url + 'api/state')).json();
+  check('慢口仍在探测时，先到的卡片已能连接并收到回显',
+    mid.sniff.progress.state === 'running' && mid.observe.holding);
+  await page.waitForFunction(() => document.getElementById('sniffHint').textContent.includes('嗅探完成'));
+  check('整轮结束仍保留用户刚刚勾选的端口', await early.locator('input').isChecked());
+  await page.click('#observeDisconnect');
+  await page.waitForFunction(() => !document.getElementById('observeState').textContent.includes('已连接'));
   await page.evaluate(() => {
     if (globalThis.__sniffTimer) clearInterval(globalThis.__sniffTimer);
     globalThis.__sniffTimer = 0;
@@ -3140,7 +3154,7 @@ async function runNarrow(browser) {
   await shot(page, 'narrow-01-live.png');
 
   await page.click('#sniffBtn');
-  await page.waitForSelector('#sniffCards .sniff-card', { timeout: 90000 });
+  await page.waitForSelector('#sniffCards .sniff-card:not(.pending) input:enabled', { timeout: 90000 });
   const widths = await page.evaluate(() => {
     const host = document.getElementById('sniffCards');
     const card = host ? host.querySelector('.sniff-card') : null;

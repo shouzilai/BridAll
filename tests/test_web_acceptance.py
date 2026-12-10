@@ -1624,7 +1624,7 @@ def check_sniff_progress_and_the_concurrency_gate() -> None:
     port_second = "socket://127.0.0.1:8798"
     fake = FakeTransport(
         {PORT_GENERIC: IDENTITY_LINE, port_second: IDENTITY_LINE},
-        enumerated=(PORT_GENERIC, port_second),
+        enumerated=(port_second, PORT_GENERIC),
     )
     assembled = console_server.build_live_assembly(
         work / "runs", sessions_dir=work / "ses", imports_dir=work / "imp",
@@ -1684,7 +1684,6 @@ def check_sniff_progress_and_the_concurrency_gate() -> None:
     try:
         check("第一轮真的走进了第二个口（第一个口已问完，正卡在第二个）",
               entered.wait(10), str(fake.exchanges))
-        before = dict(sniff_calls)
         row: dict = {}
         partial: dict = {}
         for _ in range(20):
@@ -1704,6 +1703,9 @@ def check_sniff_progress_and_the_concurrency_gate() -> None:
               [card.get("port") for card in (partial.get("cards") or [])] == [PORT_GENERIC]
               and list(partial.get("pending") or []) == [port_second],
               json.dumps(partial, ensure_ascii=False)[:240])
+        before = dict(sniff_calls)
+        for _ in range(3):
+            running.call("GET", "/api/state")
         check("反复读 /api/state 不产生任何端口动作（进度读的只是内存快照）",
               sniff_calls == before,
               f"嗅探自己的调用 {before} → {dict(sniff_calls)}")
@@ -1716,6 +1718,15 @@ def check_sniff_progress_and_the_concurrency_gate() -> None:
         check("被拒的第二轮没有开第二轮（端口访问没涨）",
               sniff_calls == before,
               f"嗅探自己的调用 {before} → {dict(sniff_calls)}")
+        early = partial["cards"][0]
+        status, reply = running.call("POST", "/api/observe/connect",
+                                     {"device": {"scan_seq": early["scan_seq"], "port": early["port"]}})
+        check("首个候选仍在等待时，后面的设备已允许连接", status == 202 and
+              reply.get("observe", {}).get("holding") and not release.is_set())
+        iid = reply.get("observe", {}).get("instance_id", "")
+        status, _ = running.call("POST", "/api/observe/send",
+                                 {"instance_id": iid, "mode": "text", "text": "early", "line_ending": "lf"})
+        check("本轮尚未结束就能向已确认的设备发送", status == 202 and not release.is_set())
         release.set()
         worker.join(timeout=15)
         row = {}
