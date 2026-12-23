@@ -1,6 +1,6 @@
 """实时观察基线。仅在临时目录装配内存串口，由 Chromium 发起嗅探和连接。
 
-python tests/live_perf.py --ports 1 3 6 --rate 150 --seconds 10
+python tests/live_perf.py --ports 1 3 6 --rate 150 --seconds 45 --profile
 每路每秒 rate 行，每行 72 字节（含 CRLF），以 50 ms 为一批。
 """
 from __future__ import annotations
@@ -16,7 +16,8 @@ import time
 from browser_e2e import bench_setup, console_server, find_playwright, fixtures
 
 
-def measure(work: Path, node: str, modules: str, count: int, rate: int, seconds: int) -> dict:
+def measure(work: Path, node: str, modules: str, count: int, rate: int, seconds: int,
+            profile: bool = False) -> dict:
     ports = tuple(f"socket://127.0.0.1:878{i}" for i in range(count))
     fake = fixtures.FakeTransport({p: fixtures.IDENTITY_LINE for p in ports}, enumerated=ports)
     bench = work / "bench.local.json"
@@ -30,7 +31,7 @@ def measure(work: Path, node: str, modules: str, count: int, rate: int, seconds:
     expected = [bytearray() for _ in ports]
     driver = Path(__file__).with_suffix(".js").resolve()
     config = {"url": f"http://127.0.0.1:{running.port}/", "ports": ports,
-              "lines": rate * seconds, "seconds": seconds}
+              "lines": rate * seconds, "seconds": seconds, "profile": profile}
     try:
         with subprocess.Popen([node, str(driver), json.dumps(config)], cwd=work,
                               env=dict(os.environ, NODE_PATH=modules), stdout=subprocess.PIPE,
@@ -83,6 +84,7 @@ def main() -> int:
     parser.add_argument("--ports", type=int, choices=range(1, 7), nargs="+", default=[1, 3, 6])
     parser.add_argument("--rate", type=int, default=150)
     parser.add_argument("--seconds", type=int, default=10)
+    parser.add_argument("--profile", action="store_true", help="额外记录 Chromium 渲染耗时、JS 堆和各窗日志行数")
     args = parser.parse_args()
     if min(args.seconds, args.rate) < 1 or max(args.ports) * args.seconds * args.rate > 1_000_000:
         parser.error("速率和时长须为正值，每组不超过一百万行")
@@ -92,7 +94,7 @@ def main() -> int:
     failed = False
     for count in args.ports:
         with tempfile.TemporaryDirectory(prefix="live-perf-") as directory:
-            result = measure(Path(directory), node, modules, count, args.rate, args.seconds)
+            result = measure(Path(directory), node, modules, count, args.rate, args.seconds, args.profile)
             print(json.dumps(result, ensure_ascii=False), flush=True)
             if (not all(result["raw_match"]) or result["wrong_route"] or result["page_errors"]
                     or result["reordered"] or max(result["mounted"]) > result["limit"]

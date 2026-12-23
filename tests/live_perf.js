@@ -2,7 +2,29 @@
 'use strict';
 const fs = require('fs');
 const {chromium} = require('playwright');
-const {url, ports, lines, seconds} = JSON.parse(process.argv[2]);
+const {url, ports, lines, seconds, profile} = JSON.parse(process.argv[2]);
+
+// 只在投递前后取样。计时器是渲染进程累计值，堆大小是快照，不能当作进程内存。
+async function startProfile(page) {
+  const session = await page.context().newCDPSession(page);
+  await session.send('Performance.enable');
+  async function sample() {
+    const {metrics} = await session.send('Performance.getMetrics');
+    return Object.fromEntries(metrics.map(({name, value}) => [name, value]));
+  }
+  const start = await sample();
+  return async () => {
+    const end = await sample();
+    const deltaMs = key => Math.round((end[key] - start[key]) * 1000);
+    const logRows = await page.locator('.log-lines').evaluateAll(hosts => hosts
+      .map(host => ({id:host.id, visible:!!host.getClientRects().length,
+        rows:host.querySelectorAll(':scope > .log-line').length})).filter(host => host.rows));
+    await session.detach();
+    return {style_ms:deltaMs('RecalcStyleDuration'), layout_ms:deltaMs('LayoutDuration'),
+      script_ms:deltaMs('ScriptDuration'), layouts:end.LayoutCount - start.LayoutCount,
+      js_heap_bytes:end.JSHeapUsedSize, log_rows:logRows};
+  };
+}
 
 function instrument({routes, lines}) {
   const seen = routes.map(() => new Set());
@@ -99,6 +121,7 @@ async function run() {
     } while (!routes.every(Boolean));
     if (ports.length > 1) await page.locator('#deviceStages .device-stage').nth(ports.length-1).waitFor();
     await page.evaluate(instrument, {routes, lines});
+    const finishProfile = profile ? await startProfile(page) : null;
     fs.writeFileSync('ready', '1');
     try {
       await page.waitForFunction(() => window.loadComplete(), null, {timeout:seconds*1000+10000, polling:100});
@@ -106,6 +129,7 @@ async function run() {
       if (error.name !== 'TimeoutError') throw error; // 超时仍报告缺行和落盘结果
     }
     const metrics = await page.evaluate(() => window.finishLoad());
+    if (finishProfile) metrics.profile = await finishProfile();
     console.log(JSON.stringify({...metrics, page_errors:errors, chromium:browser.version()}));
   } finally {
     await browser.close();
