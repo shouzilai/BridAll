@@ -1085,7 +1085,8 @@ class ObserveSession:
         if changed:
             self._publish()
 
-    def send(self, *, mode: str, text: str, line_ending: object = None) -> dict[str, Any]:
+    def send(self, *, mode: str, text: str, line_ending: object = None,
+             expected_session: str | None = None) -> dict[str, Any]:
         """命令框：把一次输入变成字节写进串口，并记进会话时间线（需求 §4.1 / §5.2）。
 
         职责边界很清楚：`console_input` 负责"人输入 → 字节"（严格、非法就报错），
@@ -1099,9 +1100,10 @@ class ObserveSession:
         except ValueError as error:
             # 非法输入一个字节也不发（需求 §4.1）。
             raise ObserveError(str(error), status=400) from None
-        return self._write_tx(payload, source=source, display=display)
+        return self._write_tx(payload, source=source, display=display, expected_session=expected_session)
 
-    def send_keys(self, keys: object, backspace: object = None) -> dict[str, Any]:
+    def send_keys(self, keys: object, backspace: object = None, *,
+                  expected_session: str | None = None) -> dict[str, Any]:
         """终端直输：一批按键 → 一段字节 → **一次** write（需求 §4.2 / §5.2）。
 
         - 按键 → 字节的映射只有 `console_input.build_keys_payload()` 一份实现：
@@ -1125,7 +1127,8 @@ class ObserveSession:
             )
         except ValueError as error:
             raise ObserveError(str(error), status=400) from None
-        return self._write_tx(payload, source=TERMINAL_SOURCE, display=display, keys=labels)
+        return self._write_tx(payload, source=TERMINAL_SOURCE, display=display, keys=labels,
+                              expected_session=expected_session)
 
     def _write_tx(
         self,
@@ -1134,6 +1137,7 @@ class ObserveSession:
         source: str,
         display: str,
         keys: list[str] | None = None,
+        expected_session: str | None = None,
     ) -> dict[str, Any]:
         """**整个模块唯一写串口的地方**（命令框与终端直输都走这里）。
 
@@ -1148,6 +1152,8 @@ class ObserveSession:
             with self._lock:
                 port = self._port
                 store = self._store
+                if expected_session is not None and expected_session != self._session_id:
+                    raise ObserveError("观察会话已改变，请重新核对设备后再发送", status=409)
                 if port is None or self._state != OBSERVE_CONNECTED:
                     raise ObserveError(
                         f"当前状态是「{STATE_LABELS.get(self._state, self._state)}」："

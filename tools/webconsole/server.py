@@ -1144,6 +1144,15 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return self._send_json(
                 {"observe": self.observe.focus(str(body.get("instance_id") or ""))}
             )
+        if path in ("/api/observe/send", "/api/observe/keys"):
+            # 模式属于页面，不给整个台架设置全局开关。旧客户端可省略整组上下文。
+            # view_mode 仅用于拒绝矛盾意图，真正的会话归属在写锁内复核。
+            expected_session = None
+            if "view_mode" in body or "session_id" in body:
+                expected_session = body.get("session_id")
+                if (body.get("view_mode") != "live" or not isinstance(expected_session, str)
+                        or not expected_session or not body.get("instance_id")):
+                    raise ObserveError("请在实时观察中确认当前设备和会话后再发送", status=409)
         if path == "/api/observe/send":
             # 一次发送：文本（正文 + 所选行结束符）或纯十六进制。
             # 非法输入会以 400 回来，并且**一个字节也不会发出去**。
@@ -1151,6 +1160,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 mode=str(body.get("mode") or "text"),
                 text=str(body.get("text") or ""),
                 line_ending=body.get("line_ending"),
+                expected_session=expected_session,
                 instance_id=str(body.get("instance_id") or "") or None,
             )
             return self._send_json(
@@ -1161,6 +1171,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             # 页面只说"按了什么"—— 于是映射只有一份实现（需求 §4.2）。
             sent = self.observe.send_keys(
                 body.get("keys"), body.get("backspace"),
+                expected_session=expected_session,
                 instance_id=str(body.get("instance_id") or "") or None,
             )
             return self._send_json(

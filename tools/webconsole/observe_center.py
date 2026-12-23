@@ -636,16 +636,19 @@ class ObserveCenter:
         text: str,
         line_ending: object = None,
         instance_id: str | None = None,
+        expected_session: str | None = None,
     ) -> dict[str, Any]:
         """往**指定那一路**发一条（没有实例号时只在只有一路连接时成立）。"""
         _instance, session = self.resolve(instance_id)
-        return session.send(mode=mode, text=text, line_ending=line_ending)
+        return session.send(mode=mode, text=text, line_ending=line_ending,
+                            expected_session=expected_session)
 
     def send_keys(
-        self, keys: object, backspace: object = None, *, instance_id: str | None = None
+        self, keys: object, backspace: object = None, *, instance_id: str | None = None,
+        expected_session: str | None = None,
     ) -> dict[str, Any]:
         _instance, session = self.resolve(instance_id)
-        return session.send_keys(keys, backspace)
+        return session.send_keys(keys, backspace, expected_session=expected_session)
 
     def query_identity(self, instance_id: str | None = None) -> dict[str, Any]:
         _instance, session = self.resolve(instance_id)

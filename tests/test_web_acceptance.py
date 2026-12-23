@@ -566,6 +566,22 @@ def check_multi_device_instances(*, recovery=False) -> None:
             return
 
         # ---- 动作必须指名
+        first_session = next(r["session_id"] for r in rows if r["instance_id"] == first_id)
+        for backspace, expected in (("bs", b"\x08"), ("del", b"\x7f")):
+            status, _ = running.call("POST", "/api/observe/keys", {
+                "instance_id": first_id, "view_mode": "live", "session_id": first_session,
+                "keys": [{"key": "Backspace"}], "backspace": backspace,
+            })
+            check(f"实时会话退格 {backspace} 经过服务和中心层写入指定字节",
+                  status == 202 and fake.handles[generics[0]].writes[-1] == expected, str(status))
+        for action, data in (("send", {"text": "blocked"}), ("keys", {"keys": [{"key": "x"}]})):
+            for view, sid in (("offline", first_session), ("auto", first_session), ("live", "expired"), ("live", "")):
+                before = list(fake.handles[generics[0]].writes)
+                status, _ = running.call("POST", "/api/observe/" + action, {
+                    **data, "instance_id": first_id, "view_mode": view, "session_id": sid,
+                })
+                check(f"{action} 拒绝非实时视图或过期会话 {view}/{sid}",
+                      status == 409 and before == fake.handles[generics[0]].writes, str(status))
         status, payload = running.call("POST", "/api/observe/send", {"mode": "text", "text": "x"})
         check("两路同时连着时不带实例号发送 = 409", status == 409, str(status))
         blob = json.dumps(payload, ensure_ascii=False)
@@ -2914,7 +2930,7 @@ def check_backspace_is_selectable() -> None:
     )
     check(
         "服务端把 backspace 透传给发键",
-        "def send_keys(self, keys: object, backspace: object = None)" in observe_py
+        "def send_keys(self, keys: object, backspace: object = None, *," in observe_py
         and 'body.get("backspace")' in server_py,
         "",
     )
@@ -2925,7 +2941,7 @@ def check_backspace_is_selectable() -> None:
         # 钉形状会让一次合法的签名扩展变成假红。
         "def send_keys(" in center_py
         and "backspace: object = None" in center_py
-        and "send_keys(keys, backspace)" in center_py,
+        and "send_keys(keys, backspace, expected_session=expected_session)" in center_py,
         "",
     )
     sys.path.insert(0, str(CONSOLE_DIR))
