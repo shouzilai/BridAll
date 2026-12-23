@@ -829,7 +829,6 @@ const workspaceWiring = createWorkspaceWiringFeature({
     buildMenu: (...args) => searchFilter.buildMenu(...args),
     clampSelection: (...args) => paneEdges.clampSelection(...args),
     closeMenus: (...args) => searchFilter.closeMenus(...args),
-    edgeWheelTarget: (...args) => paneEdges.edgeWheelTarget(...args),
     endPaneSelection: () => paneEdges.endPaneSelection(),
     gotoHit: (...args) => searchFilter.gotoHit(...args),
     jumpToLatest: (...args) => readingPrefs.jumpToLatest(...args),
@@ -907,6 +906,7 @@ const deviceWorkspace = createDeviceWorkspaceFeature({
     dock: { CMD_H_DEFAULT, CMD_H_MIN, clampCmdHeight },
   },
   hooks: {
+    edgeWheelTarget: (...args) => paneEdges.edgeWheelTarget(...args),
     statParts: (...args) => lineBase.statParts(...args),
     refreshFoldButton: () => paneControls.updateFoldButton(app.log),
   },

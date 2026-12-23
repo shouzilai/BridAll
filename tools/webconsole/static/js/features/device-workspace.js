@@ -237,7 +237,7 @@
             applyEmptyPinning(entry);
             playResize(entry, before);
           },
-          edgeWheelTarget: () => ({}),
+          edgeWheelTarget: deps.hooks.edgeWheelTarget,
           clearReadingHeight: () => {},
           reapplyReadingPosition: () => {},
           savePrefs: () => {},
@@ -426,7 +426,7 @@
               再滚回底部 = 重新开始跟（判定仍是 `setFollowState` 那一份实现）。 */
         if (source.el) {
           source.el.addEventListener("wheel", (event) => {
-            if (!event.deltaY) return;
+            if (event.ctrlKey || !event.deltaY) return;
             const el = source.el;
             if (event.deltaY < 0) setFollowState(store, id, false);
             requestAnimationFrame(() => {

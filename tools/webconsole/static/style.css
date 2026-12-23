@@ -1936,6 +1936,8 @@ body:has(#workbar[data-mode="live"]) #logGrid[data-mode="grid"] {
    收起搜索/筛选行省下的高度就分给日志区，而不是变成窗口底部的空白。
    50 行指屏幕行：长行会折行，所以实际看到的逻辑行可能少于 50 —— 宁可说清楚，
    也不要为了凑数去截断证据。 */
+/* 惯性滚动跨过最后几像素时也不要滚到页面；空窗与边界反馈由 pane-edges 处理。 */
+.log-lines, .log-pane textarea, .log-pane .pane-menu { overscroll-behavior-y: contain; }
 .log-lines {
   flex: 1 1 0px;
   /* ⚠️ 正文高度 = clamp(50 行, 看得见的高度)：

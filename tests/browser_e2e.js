@@ -3304,6 +3304,58 @@ async function runNarrow(browser) {
  * 那时 `launch()` 只会说 "Executable doesn't exist"。而 Edge/Chrome 几乎一定在（`channel` 走它）。
  * 证据里必须写出**实际用的是哪一个** —— "跑过浏览器 E2E" 与 "到底在哪个浏览器里跑过" 不是一件事。
  */
+async function checkWheelBoundary(page, target, label, delta, reduced = false) {
+  const expected = delta < 0 ? 'edge-nudge-up' : 'edge-nudge-down';
+  await target.hover();
+  const before = await target.evaluate((el, down) => {
+    el.scrollTop = down ? el.scrollHeight : 0;
+    const pane = el.closest('.log-pane');
+    const nudges = [];
+    const record = e => { if (e.animationName.startsWith('edge-nudge')) nudges.push(e.animationName); };
+    pane.addEventListener('animationstart', record);
+    window.readWheelProbe = () => {
+      pane.removeEventListener('animationstart', record);
+      return { pageY:scrollY, nudges };
+    };
+    return scrollY;
+  }, delta > 0);
+  await page.mouse.wheel(0, delta);
+  await page.waitForTimeout(260); // 覆盖一次动画和触控板限频间隔
+  const after = await page.evaluate(() => window.readWheelProbe());
+  check(label + '滚到边界不带动页面，反馈符合动效设置',
+    before === after.pageY && after.nudges.join() === (reduced ? '' : expected),
+    JSON.stringify({before,after}));
+  await page.evaluate(y => window.scrollTo(0, y), before);
+}
+
+async function checkPaneWheels(page, grid) {
+  const raw = grid.locator('[id^="lines-raw"]');
+  await checkWheelBoundary(page, raw, '原始串口顶部', -240);
+  await checkWheelBoundary(page, raw, '原始串口底部', 240);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await checkWheelBoundary(page, raw, '减少动态效果时', -240, true);
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  // 仅撑高测试页滚动区，模拟长日志，避免为滚轮测试向设备追加写入。
+  const spacer = await page.addStyleTag({content:'.log-pane[data-source="raw"] .log-lines::after {content:"";display:block;height:200vh}'});
+  await raw.hover();
+  const start = await raw.evaluate(el => { el.scrollTop = el.scrollHeight; return [scrollY,el.scrollTop]; });
+  await page.mouse.wheel(0, -180);
+  await page.waitForTimeout(150);
+  const end = await raw.evaluate(el => [scrollY,el.scrollTop]);
+  check('长日志可正常往上翻且页面原地不动', start[0] === end[0] && end[1] > 0 && end[1] < start[1],
+    JSON.stringify({start,end}));
+  await spacer.evaluate(el => el.remove());
+  if (await grid.getAttribute('id') === 'logGrid') return;
+  for (const id of ['stage','decoded']) {
+    const pane = grid.locator('.log-pane[data-source="' + id + '"]');
+    await checkWheelBoundary(page, pane.locator('.pane-head'), id + ' 窗头', -240);
+    if (await pane.getAttribute('data-collapsed') === '1') await pane.locator('.pane-title').click();
+    const hint = pane.locator('.pane-empty');
+    await hint.waitFor({timeout:3000});
+    await checkWheelBoundary(page, hint, id + ' 空窗', 240);
+  }
+}
+
 async function checkReading(page, grid) {
   const measure = () => grid.evaluate(el => {
     const rect = el.getBoundingClientRect();
@@ -3320,6 +3372,7 @@ async function checkReading(page, grid) {
   check('阅读位实际扩大日志区，重复点击和刷新保持对齐',
     Math.abs(aligned[0]) <= 2 && Math.abs(aligned[1] - 4) <= 2 && aligned[2] > before[2]
     && aligned.every((n,i) => Math.abs(n-again[i]) <= 1), JSON.stringify({before,aligned,again}));
+  await checkPaneWheels(page, grid);
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.waitForResponse(r => new URL(r.url()).pathname === '/api/state');
   check('读完滚回连接区后轮询不抢位置', await page.evaluate(() => scrollY === 0));
@@ -3353,6 +3406,7 @@ async function checkTimestamp(pane, marker) {
   check('终端也按开关显示回放行的时间', hidden === 'none' && on[0] && time.includes(on[0].trim()),
     JSON.stringify({hidden,time}));
   await menu.click();
+  await checkWheelBoundary(pane.page(), pane.locator('.term-lines'), '终端顶部', -240);
   await pane.locator('[id^="terminal-raw"]').click();
 }
 

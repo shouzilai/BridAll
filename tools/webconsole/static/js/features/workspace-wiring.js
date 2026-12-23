@@ -16,7 +16,7 @@
     const { SOURCE_IDS, SOURCES, setFollowState } = models;
     const {
       altClickExpand, applyLayout, beginPaneSelection, buildMenu, clampSelection, closeMenus,
-      edgeWheelTarget, endPaneSelection, gotoHit, jumpToLatest, loadOlderWindow,
+      endPaneSelection, gotoHit, jumpToLatest, loadOlderWindow,
       refreshModuleOptions, refreshView, setFindFolded, setFocus, setLastPane, shareDomRefs,
       toggleExclude, togglePause, updateLogIndicators, wireStagePane,
     } = hooks;
@@ -149,9 +149,6 @@ function buildWorkspace(store) {
       source.el.addEventListener("click", (event) => {
         if (event.altKey) altClickExpand(store, meta.id, event);
       });
-      // 滚轮到此为止：到边界就拦下来并晃一下，不把滚动链给主页面。
-      // （同一个接线也用在结果列表与历史运行那一窗上，见 `edgeWheelTarget`。）
-      edgeWheelTarget(source.el);
       // 鼠标拖动选择时，只在正在拖的这个窗口里能选到文本。
       source.el.addEventListener("mousedown", (event) => {
         if (event.button === 0) beginPaneSelection(meta.id);

@@ -569,6 +569,7 @@ function wirePaneRails(store) {
     const source = store.sources[id];
     if (!source || !source.pane) continue;
     const pane = source.pane;
+    edgeWheelTarget(pane);
     const isRail = () => pane.dataset.collapsed === "1";
     pane.addEventListener("click", (event) => {
       if (!isRail()) return;
