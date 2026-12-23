@@ -3561,6 +3561,86 @@ def flash_fixture(work: Path):
     return assembled, row
 
 
+def check_live_identity_continuity() -> None:
+    import identity
+
+    for bad in (-1, "4294967296", "0x11234abcd", False, "0x_1234abcd"):
+        check(f"无效构建号不能截断匹配 {bad}", identity.build_id32({"build_id": bad}) is None)
+    for value in (0, "0x00000000", 4294967295, "0xFFFFFFFF"):
+        check(f"保留有效构建号边界 {value}", identity.build_id32({"build_id": value}) is not None)
+
+    with tempfile.TemporaryDirectory() as folder:
+        work = Path(folder)
+        bench_file = work / "bench.local.json"
+        bench_file.write_text(json.dumps({"schema": 1, "tools": {}, "projects": {},
+                                          "devices": {"stm32a": {"port": PORT_GENERIC}}}), encoding="utf8")
+        bench_setup.install_from(cli_path=str(bench_file), environ={})
+        fake = FakeTransport({PORT_GENERIC: IDENTITY_LINE})
+        assembly = console_server.build_live_assembly(
+            work / "runs", sessions_dir=work / "sessions", imports_dir=work / "imports",
+            transport=fake.as_transport(), sniff_dir=work / "sniff")
+        running = Running(assembly)
+        try:
+            _, response = running.call("POST", "/api/sniff", {"ports": [PORT_GENERIC]})
+            card = response["sniff"]["cards"][0]
+            device = {"port": card["port"], "scan_seq": card["scan_seq"]}
+
+            def observed():
+                return running.call("GET", "/api/state")[1]["observe"]
+
+            for reply, expected in (
+                (IDENTITY_LINE, "matched"),
+                (b'@PWINFO {"project":"other","build_id":"0x1234abcd"}\r\n', "conflict"),
+                (b'@PWINFO {"build_id":"0x1234abcd"}\r\n', "incomplete"),
+                (b'@PWINFO {"project":"stm32f103-demo"}\r\n', "incomplete"),
+                (IDENTITY_LINE.replace(b"1234abcd", b"1234abce"), "conflict"),
+                (IDENTITY_LINE, "matched"),
+            ):
+                fake.answers[PORT_GENERIC] = reply
+                status, payload = running.call("POST", "/api/observe/connect", {"device": device})
+                if not check("实时连接成功", status == 202, str(payload)[:200]):
+                    return
+                check("本次连接实际收到回答", wait_for(lambda: observed()["identity"].get("responded_utc")))
+                obs = observed()
+                ident = obs["identity"]
+                comparison = ident.get("comparison") or {}
+                check(f"连接后复核项目和构建号 {expected}", comparison.get("status") == expected,
+                      str(comparison))
+                check("未声明解码时不报告字典缺失", not obs["decode"]["ready"]
+                      and "没有解码能力" in obs["decode"]["reason"], obs["decode"]["reason"])
+                if expected != "matched":
+                    ctx = running.server._live_test_context(instance_id=obs["instance_id"])
+                    check("复核未通过不装配受控用例", ctx.get("applicable") is False, ctx.get("reason", ""))
+                running.call("POST", "/api/observe/disconnect", {"instance_id": obs["instance_id"]})
+                evidence = work / "sessions" / obs["session"]["session_id"]
+                stored = json.loads((evidence / "manifest.json").read_text(encoding="utf-8"))["identity"]
+                check("保存原始回答和逐次核对依据", reply in (evidence / "raw.bin").read_bytes()
+                      and stored.get("comparison") == comparison
+                      and comparison.get("sniff_build_id") == "0x1234abcd")
+
+            # 保留会话重开串口。新口先静默，再返回不同的构建号。
+            running.call("POST", "/api/observe/connect", {"device": device})
+            check("重连前已核对", wait_for(lambda: observed()["identity"]["comparison"].get("status") == "matched"))
+            before = observed()
+            fake.answers[PORT_GENERIC] = b""
+            instance = {"instance_id": before["instance_id"]}
+            status, _ = running.call("POST", "/api/observe/reconnect", instance)
+            check("同会话重连也要重新询问", status == 202 and wait_for(lambda: fake.handles[PORT_GENERIC].writes))
+            pending = observed()
+            check("静默期间不借用旧身份", not pending["identity"]["fields"]
+                  and pending["identity"]["comparison"].get("status") == "pending"
+                  and not pending["identity"]["responded_utc"])
+            fake.handles[PORT_GENERIC].feed(IDENTITY_LINE.replace(b"1234abcd", b"1234abce"))
+            check("重连后按新回答判冲突", wait_for(lambda: observed()["identity"]["comparison"].get("status") == "conflict"))
+            running.call("POST", "/api/observe/disconnect", instance)
+            timeline = work / "sessions" / before["session"]["session_id"] / "io_events.jsonl"
+            events = [json.loads(line) for line in timeline.read_text(encoding="utf8").splitlines()]
+            check("同一会话保留两次复核依据", [e["comparison"]["status"] for e in events
+                  if e.get("kind") == "identity" and e.get("source") == "device"] == ["matched", "conflict"])
+        finally:
+            running.close()
+
+
 def check_flash_consent() -> None:
     from dataclasses import replace
     from unittest.mock import patch
@@ -3619,6 +3699,7 @@ def check_flash_consent() -> None:
 def main() -> int:
     print("Web 验收（无硬件、无 pyserial）")
     check_demo_pages()
+    check_live_identity_continuity()
     check_flash_consent()
     check_live_without_bench()
     check_live_lifecycle()

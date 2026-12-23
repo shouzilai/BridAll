@@ -1100,10 +1100,21 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 #    （`firmware_match`），页面只展示。
                 card, match = self.server._observe_combination(requested)
                 transparent = not match.usable
+                # 只冻结服务端的声明和本轮嗅探回答，连接后另取新回答核对。
+                reference = None
+                if match.usable:
+                    row = self.server._assembly_for(match.firmware_id)
+                    fields = card.observation.identity_fields or {}
+                    reference = expected_identity_facts(
+                        firmware_id=match.firmware_id, project=getattr(row, "project", None),
+                        plugins=getattr(row, "plugins", None),
+                    )
+                    reference.update(sniff_project=fields.get("project"), sniff_build_id=fields.get("build_id"))
                 self.observe.connect(
                     self.server._observe_device_key(requested, match.firmware_id),
                     firmware_id=(match.firmware_id or None),
                     transparent=transparent,
+                    identity_reference=reference,
                     # 需求 §6.10：本次连接的串口参数（波特率 / 数据位 / 校验位 / 停止位）。
                     # 不传 = 沿用上一次；非法值当场 400，不会“默默用默认值”。
                     serial=body.get("serial"),
@@ -1796,6 +1807,12 @@ class ConsoleServer(ThreadingHTTPServer):
             # ⚠️ 这个标志住在**中心**上（`ObserveCenter.transparent`），会话快照里没有它。
             return {"firmware_id": "", "applicable": False,
                     "reason": TRANSPARENT_LIVE_TEST_REASON}
+        comparison = (snapshot.get("identity") or {}).get("comparison") or {}
+        if comparison and comparison["status"] != "matched":
+            return {"firmware_id": chosen, "applicable": False, "reason": comparison["reason"]}
+        actual = center.firmware_of(_instance) if _instance and hasattr(center, "firmware_of") else ""
+        if actual and (actual != chosen or (firmware_id and firmware_id != actual)):
+            return {"firmware_id": actual, "applicable": False, "reason": "固件与本次观察实例不一致"}
         row = self._assembly_for(chosen)
         if row is None:
             return {"firmware_id": chosen, "reason": f"没找到 {chosen or '当前'} 这一路的装配"}

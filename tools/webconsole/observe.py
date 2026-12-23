@@ -618,11 +618,14 @@ class ObserveSession:
         self._tx_bytes = 0
         self._rx_chunks = 0
         self._tx_messages = 0
+        self._identity_tx_start = 0
         self._last_rx_utc: str | None = None
         self._last_tx_utc: str | None = None
         self._rx_error: str | None = None
         self._identity = IDENTITY_UNKNOWN
         self._identity_fields: dict[str, Any] = {}
+        self._identity_reference: dict[str, Any] = {}
+        self._identity_comparison: dict[str, Any] = {}
         self._last: dict[str, Any] | None = None
         # 身份（需求 §6）：来源要分开记（device = 设备自报；banner = 主机看到的启动横幅）
         self._identity_source: str = IDENTITY_SOURCE_NONE
@@ -687,9 +690,15 @@ class ObserveSession:
         """
         return ObserveSession(**self._clone_kwargs)
 
-    def attach_instance(self, instance_id: str) -> None:
+    def attach_instance(self, instance_id: str, *,
+                        identity_reference: Mapping[str, Any] | None = None) -> None:
         """把这一份会话挂到某一路实例上（之后的实时事件都会带上这个实例号）。"""
         self._instance_id = str(instance_id or "") or None
+        if identity_reference:
+            self._identity_reference = dict(identity_reference)
+            # 受控用例的期望值只来自声明，绝不能混入被核对的嗅探回答。
+            declared = {k: v for k, v in identity_reference.items() if not k.startswith("sniff_")}
+            self._expected_identity = lambda: dict(declared)
 
     # ============================================================= public API
     def snapshot(self) -> dict[str, Any]:
@@ -840,6 +849,8 @@ class ObserveSession:
                         status=409,
                     )
                 existing = self._live_tests
+                if self._identity_reference and self._identity_comparison.get("status") != "matched":
+                    raise ObserveError("设备身份尚未复核通过，不能启动受控测试", status=409)
                 session_id = self._session_id or ""
             if existing is not None and existing.batch.running is not None:
                 raise ObserveError(
@@ -1212,27 +1223,54 @@ class ObserveSession:
             text=self.identity_query_text,
             line_ending=getattr(target, "line_ending", None),
         )
-        sent = self._write_tx(payload, source="identity_query", display=display)
-        now = time.perf_counter()
-        with self._lock:
-            self._identity = IDENTITY_QUERYING
-            self._identity_source = IDENTITY_SOURCE_DEVICE
-            self._identity_query_at = now
-            self._identity_detail = (
-                f"已发出 {display}，等 @PWINFO 回应（{self.identity_wait_s:g} s 超时）"
-            )
-        self._publish()
-        return sent
+        return self._send_identity_query(payload, display, source="identity_query")
+
+    def _send_identity_query(self, payload: bytes, display: str, *, source: str) -> dict[str, Any]:
+        with self._op_lock:
+            with self._lock:
+                if self._state != OBSERVE_CONNECTED:
+                    raise ObserveError("身份查询需要已连接的设备", status=409)
+                # 快速回答可能在 write 返回前就被读线程处理。
+                self._begin_identity_query()
+                self._identity_detail = f"等待 {display} 回应（{self.identity_wait_s:g} s 超时）"
+            try:
+                return self._write_tx(payload, source=source, display=display)
+            except ObserveError:
+                with self._lock:
+                    if self._identity == IDENTITY_QUERYING:
+                        self._identity = IDENTITY_UNKNOWN
+                        self._identity_query_at = None
+                        self._identity_detail = "身份查询发送失败"
+                        self._mark_unverified(self._identity_detail)
+                        self._decoder_reason = self._no_dictionary_reason()
+                self._publish()
+                raise
+
+    def _begin_identity_query(self) -> None:
+        """持锁调用。新连接和每次重新查询都不能借用上一次的身份或解码器。"""
+        self._identity = IDENTITY_QUERYING
+        self._identity_source = IDENTITY_SOURCE_NONE
+        self._identity_query_at = time.perf_counter()
+        self._identity_fields = {}
+        self._mark_unverified("等待本次设备身份回答", status="pending")
+        self._identity_build_id32 = None
+        self._identity_answered_at = None
+        self._identity_archive = None
+        self._identity_archive_tried = False
+        self._decoder = None
+        self._decoder_reason = "等待本次身份回答"
+
+    def _mark_unverified(self, reason: str, *, status: str = "unverified") -> None:
+        self._identity_comparison = (
+            {**self._identity_reference, "status": status, "reason": reason}
+            if self._identity_reference else {}
+        )
 
     def probe_identity(self) -> dict[str, Any]:
         """受控用例要求**重新**问一次身份（ / L8）：既有查询、同一个写口。
 
-        与 `query_identity()` 的三点区别，每一点都是需求决定的：
-
-        1. 来源标 `live_test` —— 这条命令属于那一次执行（它自己会在证据里）；
-        2. **把上一次的结论作废**（清字段）—— 不然"重新核对"会拿连接时那一份旧自报
-           当成本次的结果，PASS 就成了空话；
-        3. 不启动自动重试那条链路：受控用例自己声明等待时间与超时（需求 §6.1）。
+        与手动查询一样先清掉上一次的结论。来源标 `live_test`，由受控用例
+        自己声明等待时间与超时（需求 §6.1），不启动自动重试。
         """
         with self._lock:
             target = self._device or self._target
@@ -1244,14 +1282,7 @@ class ObserveSession:
             text=self.identity_query_text,
             line_ending=getattr(target, "line_ending", None),
         )
-        with self._lock:
-            self._identity = IDENTITY_QUERYING
-            self._identity_source = IDENTITY_SOURCE_DEVICE
-            self._identity_fields = {}
-            self._identity_detail = f"受控用例正在问身份：已发出 {display}"
-            self._identity_query_at = time.perf_counter()
-        sent = self._write_tx(payload, source=LIVE_TEST_SOURCE, display=display)
-        self._publish()
+        sent = self._send_identity_query(payload, display, source=LIVE_TEST_SOURCE)
         return {**dict(sent), "display": display, "query_text": self.identity_query_text}
 
     def _identity_view(self) -> dict[str, Any]:
@@ -1269,7 +1300,7 @@ class ObserveSession:
             source = self._identity_source
         return {
             "state": state,
-            "ok": state == IDENTITY_OK and bool(fields),
+            "ok": state == IDENTITY_OK and bool(identity.fields_with_values(fields)),
             "fields": fields,
             "source": source,
             "detail": detail,
@@ -1365,27 +1396,28 @@ class ObserveSession:
         if delay and stop.wait(delay):
             return
         with self._lock:
-            baseline = self._tx_messages   # 自动查询自己发的也算 tx，别把自己挡在外面
-            if baseline > 0:
-                return
+            baseline = self._identity_tx_start  # 重连沿用会话计数，仅比较本次打开后的发送
         for attempt in range(1, IDENTITY_MAX_ATTEMPTS + 1):
             if stop.is_set():
                 return
-            with self._lock:
-                if self._state != OBSERVE_CONNECTED or self._identity in {
-                    IDENTITY_OK, IDENTITY_UNSUPPORTED
-                }:
-                    return
-                if self._tx_messages > baseline:   # 用户插话了：别再往他那一行里塞字
-                    return
             with self._op_lock:
                 if stop.is_set():
                     return
+                with self._lock:
+                    if self._state != OBSERVE_CONNECTED or self._identity in {
+                        IDENTITY_OK, IDENTITY_UNSUPPORTED
+                    }:
+                        return
+                    if self._tx_messages > baseline:   # 用户插话了：别再往他那一行里塞字
+                        return
                 try:
                     self.query_identity()
                 except ObserveError:
                     return
             with self._lock:
+                if self._identity != IDENTITY_QUERYING:
+                    return
+                baseline += 1
                 self._identity_detail = (
                     f"自动身份查询第 {attempt}/{IDENTITY_MAX_ATTEMPTS} 次已发送；"
                     f"{self.identity_wait_s:g} s 内无响应将重试"
@@ -1401,6 +1433,7 @@ class ObserveSession:
                     f"自动身份查询已发送 {IDENTITY_MAX_ATTEMPTS} 次，设备均未在 "
                     f"{self.identity_wait_s:g} s 内回应：身份未知，继续采集 raw.bin"
                 )
+                self._mark_unverified(self._identity_detail)
                 self._decoder_reason = self._no_dictionary_reason()
         self._record_identity()
         self._publish()
@@ -1417,20 +1450,23 @@ class ObserveSession:
             "身份未知，继续采集 raw.bin（不猜字典、不复位设备）"
         )
         self._identity_query_at = None
+        self._mark_unverified(self._identity_detail)
         self._decoder_reason = self._no_dictionary_reason()
 
     def _accept_identity(self, fields: dict[str, Any]) -> None:
         """收到 `@PWINFO`：记下**设备自报**的字段，并试着按 build id 选库。"""
         normalized = identity.normalize(fields)
+        comparison = identity.compare_live(normalized, self._identity_reference)
         with self._lock:
             self._identity = IDENTITY_OK
+            self._identity_comparison = comparison
             self._identity_source = IDENTITY_SOURCE_DEVICE
             self._identity_fields = normalized
             self._identity_query_at = None
             self._identity_answered_at = utc_now()
             build = identity.build_id32(normalized)
             self._identity_build_id32 = build
-            self._identity_detail = "设备自报身份（@PWINFO）"
+            self._identity_detail = comparison["reason"]
         self._resolve_archive(build, source=IDENTITY_SOURCE_DEVICE)
         self._record_identity()
         self._say(
@@ -1452,6 +1488,7 @@ class ObserveSession:
             self._identity_detail = (
                 f"设备没有自报身份，用启动横幅里的 build=0x{build_id32:08x}（旧设备回退）"
             )
+            self._mark_unverified(self._identity_detail)
         self._resolve_archive(build_id32, source=IDENTITY_SOURCE_BANNER)
         self._record_identity()
         self._say(f"身份来自启动横幅：build=0x{build_id32:08x}", kind="identity")
@@ -1467,12 +1504,15 @@ class ObserveSession:
             self._identity_detail = (
                 f"设备回答不认识 {self.identity_query_text}：本机不做身份握手，继续采集 raw.bin"
             )
+            self._mark_unverified(self._identity_detail)
             self._decoder_reason = self._no_dictionary_reason()
         self._record_identity()
         self._publish()
 
     def _no_dictionary_reason(self) -> str:
         """为什么现在没有字典 —— 分清"没有可查的目标"与"查了没命中"（两者不能混为一谈）。"""
+        if not self.capabilities().get("decode"):
+            return "这一路没有解码能力，字典不适用"
         with self._lock:
             build = self._identity_build_id32
             state = self._identity
@@ -1489,6 +1529,7 @@ class ObserveSession:
             store = self._store
             payload = {
                 "state": self._identity,
+                "comparison": dict(self._identity_comparison),
                 "source": self._identity_source,
                 "fields": dict(self._identity_fields),
                 "archive": self._identity_archive,
@@ -1503,8 +1544,24 @@ class ObserveSession:
 
     def _resolve_archive(self, build_id32: int | None, *, source: str) -> None:
         """把 build id 换成"主机这边的字典"，并把结果写进会话 manifest（§6.2）。"""
+        with self._lock:
+            if not self.capabilities().get("decode") or build_id32 is None:
+                self._decoder_reason = self._no_dictionary_reason()
+            elif self._identity_reference and self._identity_comparison.get("status") != "matched":
+                self._decoder_reason = self._identity_comparison.get("reason") or "身份未复核"
+            else:
+                self._decoder_reason = ""
+            if self._decoder_reason:
+                self._identity_archive = None
+                self._identity_archive_tried = False
+                self._decoder = None
+                return
         selection = self._archive.match(build_id32)
         with self._lock:
+            if self._identity_build_id32 != build_id32:
+                return
+            if self._identity_archive != selection:
+                self._decoder = None
             self._identity_archive = selection
             self._identity_archive_tried = True
             store = self._store
@@ -1563,6 +1620,9 @@ class ObserveSession:
             self._say(self._decoder_reason)
             return
         with self._lock:
+            # 加载字典期间，新的查询或重连可能已作废这次选择。
+            if self._identity_archive is not selection or self._store is None:
+                return
             self._decoder = decoder
             self._decoder_reason = ""
         self._say(
@@ -1711,20 +1771,11 @@ class ObserveSession:
             self._last_rx_utc = None
             self._last_tx_utc = None
             self._rx_error = None
+            self._identity_tx_start = self._tx_messages
+            self._begin_identity_query()
             self._identity = IDENTITY_UNKNOWN
-            self._identity_fields = {}
-            if not reuse_session:
-                # 新会话 = 重新认识这台设备：身份、字典匹配、解码器全部重来。
-                # （重连留在同一会话里，所以设备侧那份身份也继续有效。）
-                self._identity_source = IDENTITY_SOURCE_NONE
-                self._identity_detail = ""
-                self._identity_build_id32 = None
-                self._identity_query_at = None
-                self._identity_answered_at = None
-                self._identity_archive = None
-                self._identity_archive_tried = False
-                self._decoder = None
-                self._decoder_reason = "还没查身份：不知道设备是哪个构建"
+            self._identity_query_at = None
+            self._identity_detail = ""
             self._connected_utc = utc_now()
             self._closed_utc = None
             self._state = OBSERVE_CONNECTED
@@ -2259,6 +2310,7 @@ class ObserveSession:
             identity_state = self._identity
             identity_source = self._identity_source
             identity_fields = dict(self._identity_fields)
+            identity_comparison = dict(self._identity_comparison)
             identity_archive = self._identity_archive
             identity_detail = self._identity_detail
         if store is None:
@@ -2269,6 +2321,7 @@ class ObserveSession:
                 state=identity_state,
                 source=identity_source,
                 fields=identity_fields,
+                comparison=identity_comparison,
                 archive=identity_archive,
                 detail=identity_detail,
                 announce=False,   # 时间线上那条已经在身份确定时记过了
@@ -2455,12 +2508,14 @@ class ObserveSession:
             # 分成两个键，谁也不冒充谁。
             "identity": {
                 "state": self._identity,
+                "comparison": dict(self._identity_comparison),
                 "detail": self._identity_detail,
                 "source": self._identity_source,
                 "fields": dict(self._identity_fields),
                 "build_id32": self._identity_build_id32,
                 "responded_utc": self._identity_answered_at,
                 "archive": self._identity_archive,
+                "archive_tried": self._identity_archive_tried,
                 "matched": bool((self._identity_archive or {}).get("path")),
             },
             # 实时解码（切片 5）：`ready` 才是"这一刻真的在解"，`reason` 说明为什么没有。

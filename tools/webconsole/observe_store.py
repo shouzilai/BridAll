@@ -213,6 +213,7 @@ class ObserveSessionStore:
     def note_identity(
         self, *, state: str, source: str, fields: dict[str, Any] | None,
         archive: dict[str, Any] | None, detail: str = "", announce: bool = True,
+        comparison: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """把身份结论记进 manifest（与 TX/RX 分开：它不是字节，是一个**声明**）。
 
@@ -223,6 +224,7 @@ class ObserveSessionStore:
         with self._lock:
             self.manifest["identity"] = {
                 "state": state,
+                "comparison": dict(comparison or {}),
                 "source": source,
                 "detail": detail,
                 "fields": dict(fields or {}),
@@ -235,6 +237,8 @@ class ObserveSessionStore:
             "identity",
             state=state,
             source=source,
+            comparison=dict(comparison or {}),
+            project=(fields or {}).get("project"),
             build_id=(fields or {}).get("build_id"),
             dictionary=(archive or {}).get("origin") if archive else None,
         )

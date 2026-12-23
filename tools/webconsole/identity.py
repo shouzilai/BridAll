@@ -109,12 +109,43 @@ def build_id32(fields: dict[str, Any] | None) -> int | None:
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
-        return value & 0xFFFFFFFF
+        return value if 0 <= value <= 0xFFFFFFFF else None
     text = str(value).strip()
+    if not re.fullmatch(r"0[xX][0-9a-fA-F]+|[0-9]+", text):
+        return None
     try:
-        return int(text, 16) & 0xFFFFFFFF if text.lower().startswith("0x") else int(text, 10) & 0xFFFFFFFF
+        number = int(text, 16 if text.lower().startswith("0x") else 10)
+        return number if number <= 0xFFFFFFFF else None
     except ValueError:
         return None
+
+
+def compare_live(fields: dict[str, Any], reference: dict[str, Any]) -> dict[str, Any]:
+    """本次回答与所选组合、嗅探回答对表。两次自报不能代替构建产物。"""
+    project = str(fields.get("project") or "").strip()
+    names = list(reference.get("project_names") or ())
+    prior = reference.get("sniff_build_id")
+    build = build_id32(fields)
+    previous = build_id32({"build_id": prior})
+    result = {"firmware_id": reference.get("firmware_id"), "project_names": names,
+              "sniff_project": reference.get("sniff_project"), "sniff_build_id": prior}
+    if not names:
+        status, reason = "unverified", "未绑定项目，仅记录设备自报"
+    elif project and project not in names:
+        status, reason = "conflict", "自报项目与所选固件不符"
+    elif previous is not None and build is not None and previous != build:
+        status, reason = "conflict", "构建号与嗅探时不同"
+    elif not project:
+        status, reason = "incomplete", "缺少自报项目"
+    elif prior is not None and previous is None:
+        status, reason = "incomplete", "嗅探构建号无效"
+    elif build is None:
+        status, reason = "incomplete", "缺少有效的 32 位构建号"
+    elif previous is None:
+        status, reason = "incomplete", "嗅探时未取得构建号"
+    else:
+        status, reason = "matched", "项目符合声明，构建号与嗅探一致，未核验构建产物"
+    return {**result, "status": status, "reason": reason}
 
 
 def banner_build_id(text: str) -> int | None:

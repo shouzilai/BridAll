@@ -462,6 +462,7 @@ class ObserveCenter:
         *,
         transparent: bool = False,
         serial: Mapping[str, Any] | None = None,
+        identity_reference: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """连接所选设备；给了 `firmware_id` 就先切到那一路（切换规则同上）。
 
@@ -500,7 +501,7 @@ class ObserveCenter:
         # ② 端口独占：任意一路（包括其它实例）握着这个口都不行。
         port = self._port_of(host, key)
         self._check_open(host, key, port)
-        instance_id = self._new_instance(host, transparent=transparent)
+        instance_id = self._new_instance(host, transparent=transparent, identity_reference=identity_reference)
         try:
             self._instances[instance_id].connect(key, serial=serial)
         except Exception:
@@ -843,7 +844,8 @@ class ObserveCenter:
             )
         return ""
 
-    def _new_instance(self, firmware_id: str, *, transparent: bool) -> str:
+    def _new_instance(self, firmware_id: str, *, transparent: bool,
+                      identity_reference: Mapping[str, Any] | None = None) -> str:
         """按这一条链的会话再造一份空实例。
 
         装不下时只腾**已经断开的空容器**（证据在磁盘上，不丢）；正在跑的那几路
@@ -862,7 +864,7 @@ class ObserveCenter:
             instance_id = f"{INSTANCE_PREFIX}{self._instance_seq}"
             self._instances[instance_id] = self._sessions[firmware_id].clone()
             # 事件带实例号（M2）：同一份固件的两台设备靠它分清楚“哪一路”。
-            self._instances[instance_id].attach_instance(instance_id)
+            self._instances[instance_id].attach_instance(instance_id, identity_reference=identity_reference)
             self._instance_firmware[instance_id] = firmware_id
             self._instance_transparent[instance_id] = bool(transparent)
             self._instance_device[instance_id] = ""
