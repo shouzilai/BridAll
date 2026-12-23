@@ -545,7 +545,7 @@ const attachedLog = { sources: viewFor(app.mode).sources };
 const sourceIsolation = createSourceIsolationFeature({
   state: app,
   models: {
-    SHED_QUEUED_KINDS, SOURCE_IDS,
+    SHED_QUEUED_KINDS, SOURCE_IDS, createLogStore,
     /* 工作台那一份 log store 是组合根里的常量（`.sources` 会被 `attachView()` 换掉）⇒ 现取现用。 */
     logStore: () => attachedLog,
   },
@@ -556,6 +556,7 @@ const sourceIsolation = createSourceIsolationFeature({
     renderView: (...args) => storeDom.renderView(...args),
     /* 实时流域与全文件搜索域装配在后 ⇒ 延迟取。 */
     applyEvent: (...args) => liveStream.applyEvent(...args),
+    cancelWindow: (...args) => rangeWindow.cancelWindow(...args),
     updateShedIndicator: (...args) => liveStream.updateShedIndicator(...args),
     renderFullSearchChoices: () => fullSearch.renderFullSearchChoices(),
   },
@@ -1014,9 +1015,7 @@ const observeScreen = createObserveScreenFeature({
   },
   api: { postJson },
   hooks: {
-    receivingStore: (...args) => logViews.receivingStore(...args), showMessage: (...args) => toast.showMessage(...args), updateLogIndicators: (...args) => paneControls.updateLogIndicators(...args),
-    /* 行号基准域装配在后 ⇒ 延迟取。 */
-    resetSources: (...args) => lineBase.resetSources(...args),
+    showMessage: (...args) => toast.showMessage(...args), updateLogIndicators: (...args) => paneControls.updateLogIndicators(...args),
     /* 这三样住在布局形态域的 const 里 ⇒ 延迟取。 */
     applyRowLayout: (...args) => layoutForms.applyRowLayout(...args),
     collapsePane: (...args) => layoutForms.collapsePane(...args),
@@ -1053,6 +1052,7 @@ const liveTestPanel = createLiveTestPanelFeature({
     refreshState: (...args) => serverState.refreshState(...args), updateButtons: (...args) => serverState.updateButtons(...args), updateLogIndicators: (...args) => paneControls.updateLogIndicators(...args),
     /* 契约层域与阶段域装配在后 ⇒ 延迟取。 */
     flushHeldReplayLines: (...args) => sourceIsolation.flushHeldReplayLines(...args),
+    syncLiveStores: (...args) => sourceIsolation.syncLiveStores(...args),
     renderStepCards: (...args) => stagePane.renderStepCards(...args),
     restoreLiveStagesFromState: () => stagePane.restoreLiveStagesFromState(),
     syncLiveStageConclusion: (...args) => stagePane.syncLiveStageConclusion(...args),
@@ -1621,6 +1621,7 @@ const terminalView = createTerminalViewFeature({
     savePrefs: () => readingPrefs.savePrefs(),
     /* 结果层域装配在后面 ⇒ 延迟取。 */
     renderRawResults: (...args) => rawResults.renderRawResults(...args),
+    rawSource: () => attachedLog.sources.raw,
   },
 });
 const {

@@ -2184,7 +2184,8 @@ def check_raw_terminal_view() -> None:
     )
     check(
         "终端只是显示层：行模型与证据一字未改",
-        "termFeedEvent(event);" in app_js
+        "termFeedEvent(event, store);" in app_js
+        and "const source = store?.sources.raw || rawSource();" in app_js
         and 'add("raw", feed(store, "raw", event.line, event.ts, { defer, lineNo: event.line_no }));' in app_js,
         "",
     )

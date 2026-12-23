@@ -280,7 +280,7 @@ function applyEvent(event, touched) {
       break;
     case "term":
       // 终端视图的**实时字节块**（与 raw.bin 同源）：敲字符、退格、回车到了就画。
-      termFeedEvent(event);
+      termFeedEvent(event, store);
       break;
     case "decoded":
       add("decoded", feed(store, "decoded", event.line, event.ts, { defer, lineNo: event.line_no }));

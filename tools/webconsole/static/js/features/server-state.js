@@ -247,7 +247,10 @@ function updateButtons() {
     const card = app.selectedCard;
     const portOk = Boolean(card) && card.available !== false;
     const activePorts = new Set((observe.instances || []).filter(r => r.holding).map(r => r.port));
-    const allConnected = (app.selectedCards || []).length > 0 && app.selectedCards.every(c => activePorts.has(c.port));
+    const selected = app.selectedCards || [];
+    const pending = selected.filter(c => !activePorts.has(c.port));
+    const allConnected = selected.length > 0 && !pending.length;
+    connect.textContent = selected.length > 1 && pending.length ? `连接 ${pending.length} 台` : "连接";
     connect.disabled = !live || allConnected || app.running || !card || !portOk;
     connect.title = app.running
       ? "自动验证正在占用串口：等它结束或先取消"
@@ -255,10 +258,15 @@ function updateButtons() {
         : !card ? "先在设备卡片里选一个通信口（没检测过就点一次「嗅探」）"
           : !portOk
             ? `${card.port} 现在不能连接：${card.available_reason || "这个口不可用"}`
+            : selected.length > 1 ? `将连接：${pending.map(c => c.port).join("、")}`
             : `连到 #${card.num} ${card.port}`
               + (combo.firmware_id ? `（按实测身份：${combo.firmware_id}）` : "");
   }
-  if ($("observeDisconnect")) $("observeDisconnect").disabled = !live || !holding;
+  const disconnect = $("observeDisconnect");
+  if (disconnect) {
+    disconnect.disabled = !live || !holding;
+    disconnect.title = holding ? `只断开当前设备 ${observe.device?.port || observe.port || ""}` : "当前没有连接";
+  }
   const again = $("observeReconnect");
   if (again) {
     again.disabled = !live || app.running || !(observe.target || observe.device);

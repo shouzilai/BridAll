@@ -255,6 +255,7 @@ function renderObserve(observe) {
   const previousState = previous ? previous.state : null;
   app.observe = observe;
   app.observeSeen = true;
+  hooks.syncLiveStores(observe);
   // 状态一到就把"存着的那批实时行"按会话号判一遍（）。
   flushHeldReplayLines();
   if ($("observeState")) {
@@ -334,7 +335,7 @@ function renderObserve(observe) {
   else renderCapture();
   // 解码窗口里那条"为什么现在没有内容"的常驻说明：来源是服务端自己写的 decode.reason。
   renderDecodeWhy(observe);
-  // 会话换了（或第一次看到）→ 四个窗口清空成这一次会话的。
+  // 四窗已在重放之前按会话切换，这里只重置本次交互状态。
   // 会话结束时不需要做什么：服务端会在事件流里报“会话 … 结束”，工具窗口自己会说。
   const session = evidenceSession(observe);
   const previousSession = evidenceSession(previous);

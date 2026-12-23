@@ -3309,7 +3309,13 @@ async function checkIndependentDevices(browser) {
   const ctx = await browser.newContext();
   try {
     const a = await ctx.newPage();
-    await a.goto(url);
+    // 前面窄屏用例可以留下实时会话。这时首页按契约不会自动加载历史 run。
+    await a.goto(url + '#run=20260101-120000-demo-demo');
+    // 参考链没有演示项目的指标解析器，历史文件存在也不能跨项目重算。
+    await waitForText(a, 'lines-raw', 'demo run finished', 5000);
+    const note = await a.innerText('#metricsNote');
+    check('演示 run 装载成功并说明指标不可重算', /无法重算/.test(note)
+      && !await a.isVisible('#runMessage'), note + await a.innerText('#runMessage'));
     await a.evaluate(async () => {
       const state = await (await fetch('/api/state')).json();
       for (const row of state.observe.instances.filter(r => r.holding))
@@ -3322,17 +3328,18 @@ async function checkIndependentDevices(browser) {
     await boxes.nth(0).check();
     await boxes.nth(1).check();
     const ports = await a.locator('#serialDevice option').evaluateAll(opts => opts.map(o => o.value));
+    const prompt = await a.getAttribute('#observeConnect', 'title');
+    check('批量连接前能核对两个目标', ports.length === 2 && ports.every(p => prompt.includes(p)), prompt);
+    check('实时观察不残留自动验证摘要与错误', !await a.isVisible('#runPreview') && !await a.isVisible('#runMessage'));
     for (const [i, baud] of ['9600','115200'].entries()) {
       await a.selectOption('#serialDevice', ports[i]);
       await a.selectOption('#serialBaud', baud);
     }
     await a.click('#observeConnect');
-    const routes = await a.waitForFunction(async () => {
-      const s = await (await fetch('/api/state')).json();
-      const rows = s.observe.instances.filter(r => r.holding);
-      return rows.length === 2 && rows;
-    });
-    const rows = await routes.jsonValue();
+    await a.locator('#observeInstances .observe-instance').nth(1).waitFor();
+    const state = await (await ctx.request.get(url + 'api/state')).json();
+    const rows = state.observe.instances.filter(r => r.holding);
+    check('服务器确认两路持有', rows.length === 2);
     for (const [i, port] of ports.entries()) {
       const row = rows.find(r => r.port === port);
       const res = await ctx.request.get(url + 'api/state', {headers:{'X-Observe-Instance':row.instance_id}});
@@ -3348,7 +3355,99 @@ async function checkIndependentDevices(browser) {
     await Promise.all([a,b].map(page => page.waitForResponse(r=>new URL(r.url()).pathname==='/api/state')));
     check('两个页面独立保持当前设备', await tab(a,rows[0].instance_id).getAttribute('aria-selected') === 'true'
       && await tab(b,rows[1].instance_id).getAttribute('aria-selected') === 'true');
+    await checkModeIsolation(a, b, rows);
   } finally { await ctx.close(); }
+}
+
+async function checkModeIsolation(a, b, rows) {
+  const mode = name => a.click('.mode-btn[data-mode="' + name + '"]');
+  const poll = page => page.waitForResponse(r => new URL(r.url()).pathname === '/api/state');
+  const pane = (page, i) => page.locator('#deviceStages [data-instance-id="' + rows[i].instance_id + '"]');
+  // 首路请求仍在途时在另一路敲键。只延迟转发，最终两批都由真实服务处理。
+  const raw = i => pane(a, i).locator('[id^="lines-raw--"]');
+  const keyUrl = '**/api/observe/keys';
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  await a.route(keyUrl, async route => { await gate; await route.continue(); }, {times:1});
+  const first = a.waitForRequest(keyUrl, {timeout:5000});
+  const second = a.waitForRequest(r => r.url().endsWith('/api/observe/keys')
+    && r.postDataJSON().keys.some(k => k.key === 'y'), {timeout:8000});
+  try {
+    await raw(0).click();
+    await a.keyboard.press('x');
+    await first;
+    await raw(1).click();
+    await a.keyboard.press('y');
+  } finally { release(); }
+  const secondBody = (await second).postDataJSON();
+  check('首路按键在途时次路按键仍送往次路', secondBody.instance_id === rows[1].instance_id,
+    JSON.stringify(secondBody));
+  check('按键请求绑定次路实时会话', secondBody.view_mode === 'live' && secondBody.session_id === rows[1].session_id);
+  const drafts = rows.map((_, i) => pane(a, i).locator('textarea[id^="observeCmdInput"]'));
+  for (const [i, box] of drafts.entries()) await box.fill('draft-' + i);
+  const writes = [];
+  a.on('request', r => { if (/\/api\/observe\/(send|keys)$/.test(r.url())) writes.push(r.url()); });
+  const refreshed = a.waitForResponse(r => new URL(r.url()).pathname === '/api/observe/sessions');
+  await mode('offline');
+  await refreshed;
+  const history = '20260101-120500-live-fake';
+  // 切屏后清单会从服务器更新，等两条刚创建的会话可见再选择。
+  for (const row of rows) {
+    await a.locator('#sessionPick option[value="' + row.session_id + '"]').waitFor({state:'attached'});
+  }
+  const option = a.locator('#sessionPick option[value="' + history + '"]');
+  await option.waitFor({state:'attached'});
+  check('旧会话缺行数不能当成未解码或未结束', !/没有解码|还没结束/.test(await option.textContent()));
+  await a.selectOption('#sessionPick', history);
+  await a.click('#sessionLoad');
+  await a.locator('#offlineState').filter({hasText:history}).waitFor({timeout:5000});
+  const markers = ['first-during-review', 'live-during-review'];
+  for (const [i, marker] of markers.entries()) {
+    const other = pane(b, i).locator('textarea[id^="observeCmdInput"]');
+    await other.fill(marker);
+    await other.press('Enter');
+    await pane(b, i).getByText(new RegExp('echo.*' + marker)).first().waitFor({timeout:5000});
+  }
+  await poll(a);
+  check('离线只显示历史正文与对应下载', await a.isVisible('#logGrid')
+    && !await a.isVisible('#deviceStages') && (await a.innerText('#lines-raw')).includes('demo run finished')
+    && (await a.getAttribute('#download-raw', 'href')).includes(history));
+  check('离线不能操作实时命令框', !await a.locator('#deviceStages textarea:enabled:visible').count());
+  // 即使旧输入框收到了延迟的按键事件，也不能向后台设备发送。
+  await drafts[0].dispatchEvent('keydown', {key:'Enter', bubbles:true});
+  await poll(a);
+  check('离线延迟回车零请求', writes.length === 0, writes);
+  await mode('auto');
+  await poll(a);
+  check('自动验证不混入设备容器', await a.isVisible('#logGrid') && !await a.isVisible('#deviceStages'));
+  await mode('live');
+  await poll(a);
+  check('回到实时保留独立草稿与后台回显', await drafts[0].inputValue() === 'draft-0'
+    && await drafts[1].inputValue() === 'draft-1' && (await pane(a, 1).innerText()).includes('live-during-review'));
+  for (const remaining of [1, 0]) {
+    const [response] = await Promise.all([a.waitForResponse(r => r.url().endsWith('/api/observe/disconnect')), a.click('#observeDisconnect')]);
+    const held = (await response.json()).observe.instances.filter(r => r.holding);
+    check('断开后服务端持有 ' + remaining + ' 路', held.length === remaining);
+    await Promise.all([poll(a), poll(b)]);
+    for (const page of [a,b]) {
+      check('剩余 ' + remaining + ' 路时恢复主窗口并同步发送权限 ' + (page === a ? 'A' : 'B'),
+        !await page.isVisible('#deviceStages') && await page.isVisible('#logGrid')
+        && await page.isEnabled('#observeCmdSend') === Boolean(remaining));
+      if (remaining) {
+        const index = rows.findIndex(r => r.session_id === held[0].session_id);
+        const text = await page.innerText('#lines-raw');
+        check('收起并排窗口后正文和下载都属于剩余会话 ' + (page === a ? 'A' : 'B'),
+          index >= 0 && text.includes(markers[index]) && !text.includes(markers[1-index])
+          && (await page.getAttribute('#download-raw', 'href')).includes(held[0].session_id), text);
+        await page.click('#terminal-raw');
+        const terminal = await page.innerText('#term-raw');
+        await page.click('#terminal-raw');
+        check('终端只投影剩余会话且不改行视图 ' + (page === a ? 'A' : 'B'),
+          terminal.includes(markers[index]) && !terminal.includes(markers[1-index])
+          && await page.innerText('#lines-raw') === text, terminal);
+      }
+    }
+  }
 }
 
 async function launchBrowser() {
@@ -3397,7 +3496,7 @@ async function launchBrowser() {
     + '断开重连 / 三种模式 / 布局不溢出）');
   process.exit(0);
 })().catch((error) => {
-  console.log('FAIL 浏览器 E2E 抛出异常：' + (error && error.message));
+  console.log('FAIL 浏览器 E2E 抛出异常：' + (error && error.stack));
   console.log('RESULT: 1 条失败 —— 浏览器 E2E 抛出异常');
   process.exit(1);
 });

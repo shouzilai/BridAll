@@ -297,6 +297,8 @@ h1, h2 { margin: 0; font-weight: 600; }
 #workbar[data-mode="auto"] #deviceBar { grid-column: 1; grid-row: 1; }
 #workbar[data-mode="auto"] #autoPanel { grid-column: 1; grid-row: 2; }
 #workbar[data-mode="live"] #deviceBar { grid-column: 1; grid-row: 1; }
+#workbar[data-mode="live"] :is(#runPreview, #runMessage),
+#workbar[data-mode="auto"] #observeMessage { display: none; }
 #workbar[data-mode="offline"] #offlinePanel { grid-column: 1; grid-row: 1; }
 
 /* 用户口径（2026-10-10）：顶栏那排“板 A / 板 B / STM32F103C8 …”设备芯片整块删掉（含 `.chip` 与

@@ -125,22 +125,23 @@ function applyLineEndingDefault(observe) {
 }
 
 async function consoleSend() {
+  if (!captureConnected()) {
+    if (app.mode === "live" && app.observe?.state !== "connected") {
+      showMessage("没有连接设备：先选定设备并连接，再发字节", "warn", "observe");
+      refreshCmdHint();
+    }
+    return;
+  }
   const mode = currentCmdMode();
   const text = $("observeCmdInput") ? $("observeCmdInput").value : "";
   if (!text.trim()) {
     // 空回车 = **只把行结束符发下去**（与在窗口里直接敲回车同一个效果）。
     // 以前这里直接 `return`：用户按了回车，屏幕上什么都不会发生，也没有一句说明。
-    if (!captureConnected()) {
-      showMessage("没有连接设备：先选定设备并连接，再发字节", "warn", "observe");
-      refreshCmdHint();
-      return;
-    }
     try {
       const payload = await postJson("/api/observe/keys", {
         keys: [{ key: "Enter", ctrl: false, alt: false, shift: false, meta: false }],
         backspace: currentBackspace(),
-        // MULTIOBS-001 / M3：动作指名**哪一路**（服务端没给号时是空串 ⇒ 不带这个字段）。
-        instance_id: instanceId(app.observe),
+        instance_id: instanceId(app.observe), ...sendContext(),
       });
       if (payload.observe) renderObserve(payload.observe);
       const sent = payload.sent || {};
@@ -163,7 +164,7 @@ async function consoleSend() {
   try {
     const payload = await postJson(
       "/api/observe/send",
-      { ...cmdRequest(mode, text, currentLineEnding()), instance_id: instanceId(app.observe) },
+      { ...cmdRequest(mode, text, currentLineEnding()), instance_id: instanceId(app.observe), ...sendContext() },
     );
     if (payload.observe) renderObserve(payload.observe);
     const sent = payload.sent || {};
@@ -256,7 +257,17 @@ function terminalState() {
 /* 现在哪个窗口拿着键盘（一次只允许一个；不是两个直敲窗口的号就是空）。 */
 
 function captureConnected() {
-  return (app.observe || {}).state === "connected";
+  const grid = $("logGrid");
+  return app.mode === "live" && app.observe?.state === "connected"
+    && Boolean(app.observe.session?.session_id && instanceId(app.observe))
+    && Boolean(grid?.isConnected && !grid.hidden && !grid.closest("[hidden]"));
+}
+
+function sendContext() {
+  return {
+    view_mode: app.mode,
+    session_id: app.observe.session.session_id,
+  };
 }
 
 /* 把一个窗口的捕获状态画出来（窗口属性 + 正文边框 + 那一小条状态）。 */
@@ -342,6 +353,11 @@ function resetTerminal() {
 
 async function flushTerminal() {
   const state = terminalState();
+  if (!captureConnected()) {
+    state.dropped += state.queue.length;
+    state.queue.length = 0;
+    return;
+  }
   if (!shouldFlushTerminal(state)) return;
   const batch = takeTerminalBatch(state);
   state.inFlight = true;
@@ -349,7 +365,7 @@ async function flushTerminal() {
       const payload = await postJson("/api/observe/keys", {
         keys: batch,
         backspace: currentBackspace(),
-        instance_id: instanceId(app.observe),
+        instance_id: instanceId(app.observe), ...sendContext(),
       });
     if (payload.observe) renderObserve(payload.observe);
     const sent = payload.sent || {};
@@ -406,7 +422,7 @@ function wirePaneCapture() {
       if (hasSelection && capturingId() === paneId) releaseCapture();
     });
     host.addEventListener("keydown", (event) => {
-      if (capturingId() !== paneId) return;   // 没拿到键盘：一个键也不吞，页面快捷键照常
+      if (capturingId() !== paneId || !captureConnected()) return;
       if (event.key === "Escape") {
         // Esc = 放开键盘：Tab / 方向键都是要发给设备的字节，页面里需要一个不产生字节的"离开"入口。
         // （要往设备发 0x1B 的话用命令输入行的 HEX 格式，那是另一个入口。）

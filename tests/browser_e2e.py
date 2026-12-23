@@ -191,6 +191,9 @@ def main() -> int:
         {PORT: fixtures.IDENTITY_LINE, PORT_DECLARED: fixtures.IDENTITY_LINE},
         enumerated=(PORT,),
     )
+    # 已结束的第三方会话与历史 run，复制到临时目录，演示原件保持只读。
+    shutil.copytree(ROOT / "demo" / "runs", work / "runs")
+    shutil.copytree(ROOT / "demo" / "observe-sessions", work / "ses")
     assembled = console_server.build_live_assembly(
         work / "runs",
         sessions_dir=work / "ses",

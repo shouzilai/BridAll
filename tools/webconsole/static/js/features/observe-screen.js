@@ -27,7 +27,7 @@
     } = models;
     const {
       applyRowLayout, collapsePane, evidenceRouteWorkspace, expandPane, mountRouteWorkspace,
-      paneTouched, receivingStore, renderObserve, resetSources, routeWorkspace, showMessage,
+      paneTouched, renderObserve, routeWorkspace, showMessage,
       syncRouteLines, updateLogIndicators,
     } = hooks;
 
@@ -325,7 +325,6 @@ function startLiveWindows() {
    * “一边把实时观察存下来、一边分析离线包”就是这一条。 */
   app.receivingMode = "live";
   const view = app.views.live;
-  resetSources(receivingStore());
   resetTerminal();      // 按键队列与“哪个窗口拿着键盘”都属于“这一次会话”，不混上一轮
   view.viewing = null;  // 下载链接改指向会话证据（见 updateLogIndicators）
   view.review = null;   // 这一屏是**这次会话**的，不再是在回看某一次历史会话
@@ -466,6 +465,9 @@ function renderInstanceList(observe) {
   const host = $("observeInstances");
   if (!host) return;
   const rows = instanceList(observe);
+  const focused = instanceId(observe);
+  // 标签和正文都要处理 2→1→0。即使隐藏标签也不能跳过工作区切换。
+  renderDeviceStages(rows, focused);
   if (rows.length < 2) {
     host.hidden = true;
     host.replaceChildren();
@@ -476,7 +478,6 @@ function renderInstanceList(observe) {
   const keepTab = active && active.closest && active.closest(".observe-instance")
     ? String(active.dataset.instanceId || "")
     : "";
-  const focused = instanceId(observe);
   const fragment = document.createDocumentFragment();
   for (const row of rows) {
     const item = document.createElement("span");
@@ -523,7 +524,6 @@ function renderInstanceList(observe) {
     if (again) again.focus({ preventScroll: true });
   }
   wireInstanceList(host);
-  renderDeviceStages(rows, focused);
 }
 
 /* 设备容器的列数：每台至少 `STAGE_MIN_W` 宽才放得下一个能读的三窗容器。
@@ -549,20 +549,21 @@ function renderDeviceStages(rows, focused) {
   const host = $("deviceStages");
   const grid = $("logGrid");
   if (!host || !grid) return;
+  // 轮询与模式切换共用这条路径。后台保留各路日志和草稿，主窗口展示当前历史证据。
+  const parallel = app.mode === "live" && rows.length >= 2;
+  host.hidden = !parallel;
+  grid.hidden = parallel;
   if (rows.length < 2) {
-    host.hidden = true;
     host.replaceChildren();
     host.removeAttribute("data-signature");
-    grid.hidden = false;
     if (grid.parentElement !== host.parentElement) host.insertAdjacentElement("afterend", grid);
     return;
   }
-  host.hidden = false;
+  if (!parallel) return;
   /* 等宽铺网格（用户 2026-11-18：「第 4 台比谁都宽」）：列数由“每台至少能读多窄”算，
      且**不留横单**—— 4 台排 2×2 而不是 3+1。窗口宽度变了下一轮刷新（2 s）就会跟上。 */
   host.style.setProperty("--stage-cols", String(stageColumnCount(host, rows.length)));
   /* ⚠️ 多设备时主工作区只是**收起来**：DOM 父子关系保持不变（判据就盯这一条）。 */
-  grid.hidden = true;
   const signature = rows.map((row) => `${row.id}:${row.label}:${row.state}`).join("|");
   if (host.dataset.signature !== signature) {
     host.textContent = "";
@@ -623,6 +624,7 @@ function renderDeviceStages(rows, focused) {
       );
       routeWorkspace(`inst-${routeId}`, {
         instance_id: routeId,
+        session: row && row.session ? { session_id: row.session, port: row.port } : null,
         state: row ? String(row.stateCode || "") : "",
         port: row ? String(row.port || "") : "",
       });
