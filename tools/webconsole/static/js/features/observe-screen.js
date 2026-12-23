@@ -501,7 +501,13 @@ function renderInstanceList(observe) {
     line.tabIndex = current ? 0 : -1;
     // 只知道页面保留的最近一段，不能把缓存长度说成整个会话的总行数。
     const mine = (app.instanceLines && app.instanceLines[row.id]) || [];
-    line.textContent = row.label + (mine.length ? ` · 近 ${mine.length} 行` : "");
+    line.textContent = row.label;
+    if (mine.length) {
+      const count = document.createElement("span");
+      count.className = "observe-instance-count";
+      count.textContent = ` · 近 ${mine.length} 行`;
+      line.appendChild(count);
+    }
     line.setAttribute("aria-label", `${line.textContent} · ${row.state || "未知"}`);
     line.title = [
       row.label,

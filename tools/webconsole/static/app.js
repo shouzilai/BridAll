@@ -952,7 +952,6 @@ const {
   select: selectSniffCard,
   toggle: toggleSniffCard,
   sniff: sniffDevices,
-  cardStep: sniffCardStep,
   wireWheel: wireSniffCardsWheel,
   showProgress: showSniffProgress,
   clearSelection: clearSniffSelection,

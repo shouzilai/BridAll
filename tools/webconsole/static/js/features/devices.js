@@ -86,7 +86,7 @@ function renderSniffCards() {
       ? [
         `最近一次检测：${sniffedAt ? shortTime(sniffedAt) : "刚刚"}`,
         sniffSkippedLine(last),
-        "一屏最多完整显示 3 张，更多时把鼠标放在这里滚滚轮（逐卡移动）",
+        "滚轮横向浏览更多端口",
       ].filter(Boolean).join("\n")
       : "");
   /* 选中集合：多选（用户口径 2026-11-18）。旧路径只看 `app.selectedCard`（最后一个选的）。 */
@@ -96,22 +96,23 @@ function renderSniffCards() {
       : (app.selectedCard ? [app.selectedCard] : []))
       .map((one) => String((one && one.key) || "")),
   );
+  const live = app.mode === "live";
   for (const card of cards) {
     const key = sniffCardKey(card);
     const selected = selectedKeys.has(key);
     const unusable = !card.available;
-    const firmwares = sniffCardFirmwares(card);
-    const noFirmware = firmwares.length === 0;
-    const stateLabel = app.mode === "live" && card.identity_state === "confirmed"
+    const state = card.identity_state || "unknown";
+    const stateLabel = live && state === "confirmed"
       ? "嗅探已回应"
-      : SNIFF_IDENTITY_LABEL[card.identity_state] || String(card.identity_state || "未知");
-    /* D8-R（§11.1）：卡片常驻**只有两层** ——
-     *   ① `通信口 + 设备名称`：名称就是设备自报的两项（芯片 + 项目），一个字都没改造；
-     *   ② `身份状态 + 软件版本`。
-     * 序号/最近活动与历史会话/收到字节/可用固件清单/拒绝原因/硬件版本 → 悬停 `title`。
-     * ⚠️ 名称缺失时不编名字（卡片就只写口），未自报由第二行的状态词负责说。 */
+      : SNIFF_IDENTITY_LABEL[state] || "身份未知";
+    // 实时只常驻端口、自报名称与异常。自动验证保留身份状态和版本行。
     const fields = (card.observation && card.observation.identity_fields) || {};
     const name = [fields.mcu, fields.project].filter(Boolean).join(" · ");
+    let compact = "?";
+    if (state === "confirmed") compact = name ? "" : "已回应";
+    if (state === "unqueryable") compact = "不可查";
+    if (unusable) compact = "不可用";
+    if (state === "conflict") compact = unusable ? "冲突 · 不可用" : "冲突";
     const line2 = [
       stateLabel,
       card.software_version ? String(card.software_version) : "",
@@ -130,13 +131,14 @@ function renderSniffCards() {
      * “只观察、不发运构建链”的目标永远选不中卡片（实测踩到）。
      * 没有匹配固件这件事**没删**：它仍然写在卡片悬停的 `why` 里。 */
     label.className = `sniff-card${selected ? " selected" : ""}${unusable ? " unusable" : ""}`;
-    label.dataset.state = String(card.identity_state || "unknown");
+    label.dataset.state = state;
     label.dataset.key = key;
     /* 悬停里把**被卡片省掉的那些事实**给出来（一个都没删）：硬件版本、可用固件清单。
      * ⚠️ 用户口径 2026-10-12：序号的含义与“逐份固件判定”这类开发信息不再进悬停 ——
      * 屏幕上那个 `#N` 就是卡片自己的显示编号，不需要解释一句原理。 */
     label.title = [
       `#${Number(card.num) || 0} ${String(card.port || "")}`.trim(),
+      live ? [name, stateLabel].filter(Boolean).join(" · ") : "",
       card.hardware_version ? `硬件 ${card.hardware_version}` : "",
       card.software_version ? `版本 ${card.software_version}` : "",
       activity,
@@ -151,7 +153,11 @@ function renderSniffCards() {
         <span class="sniff-port">${escapeHtml(String(card.port || ""))}</span>
         <span class="sniff-name">${escapeHtml(name)}</span>
       </span>
-      <span class="sniff-state">${escapeHtml(line2)}</span>`;
+      <span class="sniff-state">${escapeHtml(live ? compact : line2)}</span>`;
+    if (live) {
+      label.querySelector("input").setAttribute("aria-label",
+        [card.port, name, stateLabel, card.software_version, unusable ? why : ""].filter(Boolean).join(" · "));
+    }
     host.appendChild(label);
   }
   /* 还没轮到的口：占位卡（不可选、不进选择）。正在问的那一个写“正在问…”，
@@ -397,32 +403,26 @@ async function sniffDevices() {
 }
 
 /*  / D8：卡片区的“逐卡滚动”。
- * 一屏最多完整展示 3 张（CSS 定），更多的靠**滚轮**一张一张地移，到位后自动吸附；
+ * 端口放不下时靠滚轮逐个移动，到位后自动吸附；
  * 滚轮在这一格里不再带动页面（鼠标停在这里就是想看下一张卡）。
  * ⚠️ 只有在**真的滚得动**（卡片多于能完整展示的张数）时才接手：否则用户会被困在这一格
  *    （页面滚不动、里面也没得滚）。
  * ⚠️ 不提供左右移动按钮：用户明确说不要。 */
-function sniffCardStep(host) {
-  if (!host) return 0;
-  const card = host.querySelector(".sniff-card");
-  if (!card) return 0;
-  const gap = parseFloat(getComputedStyle(host).columnGap) || 0;
-  const width = card.getBoundingClientRect().width;
-  return (width + gap) || (host.clientWidth / 3);
-}
-
 function wireSniffCardsWheel() {
   const host = $("sniffCards");
   if (!host) return;
   host.addEventListener("wheel", (event) => {
+    if (event.ctrlKey) return;
     const max = host.scrollWidth - host.clientWidth;
     if (max <= 1) return;                       // 装得下：滚轮照旧滚页面
     const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
     if (!delta) return;
-    const step = sniffCardStep(host);
-    if (!step) return;                           // 没有卡片时不抢滚轮
+    // 实时选项随名称变宽，按实际起点走一个端口，不能再用第一张的宽度估算。
+    const left = host.getBoundingClientRect().left;
+    const starts = Array.from(host.children, el => el.getBoundingClientRect().left - left);
+    const step = delta > 0 ? starts.find(x => x > 1) : starts.reverse().find(x => x < -1);
     event.preventDefault();                      // 页面本身不跟着滚
-    const next = host.scrollLeft + (delta > 0 ? step : -step);
+    const next = step === undefined ? (delta > 0 ? max : 0) : host.scrollLeft + step;
     host.scrollTo({ left: Math.max(0, Math.min(max, next)), behavior: "smooth" });
   }, { passive: false });
 }
@@ -512,7 +512,6 @@ function renderPortStatus() {
       select: selectSniffCard,
       toggle: toggleSniffCard,
       sniff: sniffDevices,
-      cardStep: sniffCardStep,
       wireWheel: wireSniffCardsWheel,
       showProgress,
       applySnapshot,

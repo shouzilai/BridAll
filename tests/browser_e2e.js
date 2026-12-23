@@ -996,8 +996,13 @@ async function runDesktop(browser) {
   }
   if (expectedPort) check('系统枚举到的通用口在卡片里', ports.includes(expectedPort), JSON.stringify(ports));
   if (declaredPort) check('台架点名的口也在卡片里', ports.includes(declaredPort), JSON.stringify(ports));
-  const stateText = String(await page.locator('#sniffCards .sniff-card .sniff-state').first().textContent() || '').trim();
-  check('卡片上有身份状态那一行', stateText.length > 0, stateText);
+  const cardStates = await page.locator('#sniffCards .sniff-card:not(.pending)').evaluateAll(cards =>
+    cards.map(card => ({state:card.dataset.state, title:card.title, disabled:card.querySelector('input').disabled,
+      text:card.querySelector('.sniff-state').innerText, name:card.querySelector('.sniff-name').innerText})));
+  check('实时端口保留身份依据，具名正常设备不重复标注',
+    cardStates.length > 0 && cardStates.every(c => c.state === 'confirmed' && c.name && !c.disabled
+      ? c.title.includes('嗅探已回应') && !c.text : Boolean(c.text)),
+    JSON.stringify(cardStates));
   await shot(page, 'desktop-02-sniffed.png');
 
   // ---- 需求 §12.3：进度只写在按钮旁那行提示 + 逐口出卡片
@@ -3162,8 +3167,8 @@ async function runNarrow(browser) {
       card: card ? card.getBoundingClientRect().width : 0,
     };
   });
-  check('窄屏下卡片占满一行（≤640px 的布局规则生效）',
-    widths.host > 0 && widths.card > widths.host * 0.9, JSON.stringify(widths));
+  check('窄屏端口选项限制在容器内',
+    widths.host > 0 && widths.card > 0 && widths.card <= widths.host, JSON.stringify(widths));
   const overflowAfter = await page.evaluate(
     () => document.documentElement.scrollWidth - window.innerWidth);
   check('嗅探之后仍然没有横向溢出', overflowAfter <= 2, String(overflowAfter));
@@ -3647,7 +3652,29 @@ async function checkLiveIdentity(browser, width = 1280) {
     await page.click('#sniffBtn');
     await page.locator('#sniffCards .sniff-card:not(.pending) input:enabled').nth(1).waitFor();
     const card = await cardByPort(page, declaredPort);
-    check('设备卡标明身份来自嗅探', (await card.innerText()).includes('嗅探已回应'));
+    check('端口选择区保留嗅探依据且不重复常驻状态',
+      !(await card.innerText()).includes('嗅探已回应') && (await card.getAttribute('title')).includes('嗅探已回应'));
+    const chips = await page.evaluate(() => {
+      const api = globalThis.PWLogWorkspace.observe;
+      const saved = api.sniffBlock();
+      const cards = ['confirmed','confirmed','confirmed','unknown','unknown','conflict','unqueryable']
+        .map((state,i) => ({port:'P'+i, num:i+1, available:i!==6, identity_state:state,
+          observation:{identity_fields:i<3 ? {project:'module-demo'} : {}}}));
+      try {
+        api.showSniffProgress({progress:{state:'running'}, partial:{cards,pending:[]}}, true);
+        const host = document.getElementById('sniffCards');
+        const rows = [...host.querySelectorAll('.sniff-card')];
+        return {visible:rows.filter(r => r.getBoundingClientRect().right <= host.getBoundingClientRect().right+1).length,
+          top:Math.round(document.getElementById('logWorkspace').getBoundingClientRect().top+scrollY),
+          widths:rows.map(r=>r.offsetWidth), heights:rows.map(r=>r.offsetHeight),
+          names:rows.map(r=>r.innerText), disabled:rows.map(r=>r.querySelector('input').disabled)};
+      } finally { api.showSniffProgress(saved, false); }
+    });
+    check('单行端口紧凑排列且不移动日志 ' + width, chips.heights.every(h=>h>0 && h<=34)
+      && chips.widths.every(w=>w<190) && chips.visible >= (width>=1200 ? 5 : 2)
+      && chips.top===initial.logs, JSON.stringify(chips));
+    check('无身份可选，冲突和不可用仍清晰', chips.names[3].includes('?') && !chips.disabled[3]
+      && chips.names[5].includes('冲突') && chips.names[6].includes('不可用') && chips.disabled[6], JSON.stringify(chips));
     await pickCard(page, card, '复核身份');
     const picked = await position();
     await page.click('#observeConnect');

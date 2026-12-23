@@ -967,30 +967,49 @@ body.dock-resizing * { cursor: row-resize !important; }
 }
 .segment-line[data-last="failed"] { color: var(--fail); }
 
-/* 实时观察只在既有行内更新状态。左侧保留一行设备卡，右侧三行分别负责
-   当前连接、操作和串口参数。详情与测试是用户主动打开的浮层。 */
+/* 实时操作区高度不随端口、勾选或反馈变化。 */
 #workbar[data-mode="live"] .cp-top {
-  grid-template-columns: minmax(0, 1fr) clamp(450px, 36%, 600px);
+  grid-template-columns: minmax(0, 1fr) clamp(500px, 36%, 600px);
 }
 #workbar[data-mode="live"] .cp-head { flex-wrap: nowrap; height: 30px; }
 #workbar[data-mode="live"] .cp-title { flex: none; }
-#workbar[data-mode="live"] .cp-pick { min-height: 101px; }
-#workbar[data-mode="live"] .sniff-cards { height: 67px; padding: 2px 0; }
+#workbar[data-mode="live"] .cp-pick { min-height: 74px; }
+#workbar[data-mode="live"] .sniff-cards {
+  height: 40px;
+  padding: 1px 0;
+  gap: 5px;
+  scrollbar-width: thin;
+}
 #workbar[data-mode="live"] .sniff-card {
-  justify-content: center;
-  padding: 0 9px 0 32px;
-  border-radius: 6px;
+  flex: 0 0 auto;
+  max-width: min(100%, 260px);
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 5px;
 }
 #workbar[data-mode="live"] .sniff-card input[type="checkbox"] {
-  position: absolute;
-  left: 10px;
-  top: 50%;
-  transform: translateY(-50%);
+  flex: none;
   accent-color: var(--accent);
   margin: 0;
 }
+#workbar[data-mode="live"] .sniff-num,
+#workbar[data-mode="live"] .pending .sniff-state,
+#workbar[data-mode="live"] .sniff-state:empty,
+#workbar[data-mode="live"] .sniff-name:empty { display: none; }
+#workbar[data-mode="live"] .sniff-port {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#workbar[data-mode="live"] .sniff-name { color: var(--muted); }
+#workbar[data-mode="live"] .selected .sniff-port { color: var(--accent); }
 #workbar[data-mode="live"] .sniff-card.selected::after { content: none; }
 #workbar[data-mode="live"] .sniff-state {
+  flex: none;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1010,6 +1029,7 @@ body.dock-resizing * { cursor: row-resize !important; }
 }
 #observeInstances:not([hidden]) {
   display: flex;
+  container-type: inline-size;
   flex: 1;
   flex-wrap: nowrap;
   margin: 0;
@@ -1018,6 +1038,11 @@ body.dock-resizing * { cursor: row-resize !important; }
 }
 #observeInstances .observe-instance-row { flex: 0 1 auto; min-width: 78px; align-items: center; }
 #observeInstances .observe-instance { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 空间紧张时保留端口和断开入口，缓存行数仍在悬停提示与读屏名称中。 */
+@container (max-width: 360px) {
+  .observe-instance-count { display: none; }
+}
+#observeInstances:has(.observe-instance-row:nth-child(4)) .observe-instance-count { display: none; }
 #liveStatus .actions {
   display: grid;
   grid-template-columns: max-content max-content max-content minmax(0, 1fr);
@@ -1031,6 +1056,21 @@ body.dock-resizing * { cursor: row-resize !important; }
 }
 #serialRow .field { flex-wrap: nowrap; white-space: nowrap; gap: 4px; }
 #serialRow .field select { min-width: 0; }
+@media (min-width: 901px) {
+  #liveStatus {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) repeat(3, max-content);
+    grid-template-rows: 32px 32px;
+    align-items: center;
+    gap: 4px 6px;
+  }
+  #liveStatus .actions { display: contents; }
+  #serialDeviceField { grid-area: 2 / 2 / 3 / -1; justify-self: end; }
+  #serialRow { grid-row: 2; }
+  #liveStatus:has(#serialDeviceField:not([hidden])) #serialRow { grid-column: 1; }
+  #serialRow .field { min-width: 0; }
+  #serialDevice { max-width: 9em; }
+}
 #workbar[data-mode="live"] .cp-bottom { margin-top: 4px; padding-top: 4px; }
 #liveRow {
   height: 27px;
