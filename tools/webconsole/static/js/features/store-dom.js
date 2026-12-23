@@ -96,6 +96,9 @@ function buildLineNode(source, item) {
 
 /* 只推模型、不建 DOM：宿主回归用它驱动与浏览器完全相同的判定。 */
 
+// 完整块才用此行数估算初始高度。首尾两块会被裁剪、续写，始终由浏览器实排。
+const BLOCK_ROWS = 96;
+
 /* 只追加：既有节点（连同其中的选区）一个都不碰。
  * 过滤与折叠也走这条路 —— 被过滤掉的行根本不生成节点。 */
 function renderPending(store, id) {
@@ -104,6 +107,9 @@ function renderPending(store, id) {
   if (!host || source.rendered >= source.lines.length) return 0;
   const view = source.view;
   const fragment = document.createDocumentFragment();
+  // 并排串口按块参与布局。保留原行节点、选区和证据行号，搜索或横向滚动用完整布局。
+  const grouped = deps.groupRaw && id === "raw" && view.wrap && !view.query;
+  let block = grouped ? host.lastElementChild : null;
   let appended = 0;
   for (let index = source.rendered; index < source.lines.length; index += 1) {
     const item = visibleItem(source, index, view.tail);
@@ -114,7 +120,13 @@ function renderPending(store, id) {
       continue;
     }
     item.node = buildLineNode(source, item);
-    fragment.appendChild(item.node);
+    if (grouped && (!block || !block.classList.contains("log-block") || block.childElementCount >= BLOCK_ROWS)) {
+      block = document.createElement("div");
+      block.className = "log-block";
+      block.style.setProperty("--block-rows", String(BLOCK_ROWS));
+      fragment.appendChild(block);
+    }
+    (block || fragment).appendChild(item.node);
     if (acceptItem(view, item, source.baseIndex + index)) appended += 1;
   }
   host.appendChild(fragment);
@@ -191,8 +203,13 @@ function dropOldestNodes(source) {
   const host = source.el;
   if (!host) return 0;
   let removed = 0;
-  while (host.firstChild && Number(host.firstChild.dataset.src) < source.baseIndex) {
-    host.removeChild(host.firstChild);
+  while (host.firstChild) {
+    const first = host.firstChild;
+    const parent = first.classList?.contains("log-block") ? first : host;
+    const index = Number(parent.firstChild.dataset.src);
+    if (!Number.isFinite(index) || index >= source.baseIndex) break;
+    parent.removeChild(parent.firstChild);
+    if (parent !== host && !parent.firstChild) parent.remove();
     removed += 1;
   }
   return removed;

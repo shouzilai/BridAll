@@ -190,6 +190,7 @@
       entry.schedule = scheduleRefresh;
       entry.domFeature = createStoreDomFeature({
         dom,
+        groupRaw: name.startsWith("inst-"),
         models: {
           SOURCE_BY_ID, acceptItem, beijingClock, isWatched, lineTime, markRendered, resetView,
           trimSource, visibleItem, visibleLineText,
@@ -799,7 +800,8 @@
         if (!source.paused) {
           setFollowState(entry.store, sourceId, follow);
           const el = source.el;
-          const lastNode = el ? el.lastElementChild : null;
+          const last = el?.lastElementChild;
+          const lastNode = last?.classList.contains("log-block") ? last.lastElementChild : last;
           const plainView = !source.view.query && !source.view.exclude && !source.view.errorsOnly
             && source.view.level === "all" && source.view.module === "all";
           const nodeIsThisLine = Boolean(lastNode)
@@ -853,7 +855,7 @@
     function lineCount(key, sourceId) {
       const entry = mounted.get(String(key || "").trim());
       const source = entry ? entry.store.sources[sourceId] : null;
-      return source && source.el ? source.el.children.length : 0;
+      return source?.el?.querySelectorAll(".log-line").length || 0;
     }
 
     /** 拆掉一份工作区（切走设备时用；不碰主工作区）。 */

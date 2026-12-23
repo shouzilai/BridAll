@@ -1599,23 +1599,23 @@ async function runDesktop(browser) {
     const id = String(other.dataset.instanceId || '');
     for (let attempt = 0; attempt < 20; attempt += 1) {
       const own = other.querySelector('[id^="lines-raw--"]');
-      if (own && own.children.length > 0) {
+      if (own?.querySelector('.log-line')) {
         const main = document.getElementById('lines-raw');
         return {
           ok: true,
           id,
           ownId: own.id,
-          ownLines: own.children.length,
+          ownLines: own.querySelectorAll('.log-line').length,
           mainLines: main ? main.children.length : 0,
           mainInsideFocused: Boolean(main && main.closest('.device-stage[data-focused="1"]')),
-          firstText: String((own.children[0] || {}).textContent || '').slice(0, 60),
+          firstText: own.querySelector('.log-line').textContent.slice(0, 60),
         };
       }
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
     const own = other.querySelector('[id^="lines-raw--"]');
     return {
-      ok: false, id, hasWindow: Boolean(own), lines: own ? own.children.length : 0,
+      ok: false, id, hasWindow: Boolean(own), lines: own ? own.querySelectorAll('.log-line').length : 0,
       text: String(other.textContent || '').replace(/\s+/g, ' ').slice(0, 200),
     };
   });
@@ -1973,12 +1973,13 @@ async function runDesktop(browser) {
       .find((row) => row.dataset.instanceId === wanted);
     const el = stage ? stage.querySelector('.log-pane[data-source="raw"] .log-lines') : null;
     if (!el) return { missing: true };
+    const rows = el.querySelectorAll('.log-line');
     return {
-      rows: el.children.length,
+      rows: rows.length,
       top: Math.round(el.scrollTop),
       h: el.scrollHeight,
       atBottom: el.scrollTop + el.clientHeight >= el.scrollHeight - 8,
-      last: String((el.children[el.children.length - 1] || {}).textContent || ''),
+      last: String(rows[rows.length - 1]?.textContent || ''),
       gap: Math.round(el.scrollHeight - el.scrollTop - el.clientHeight),
     };
   }, second.instanceId);
@@ -2089,7 +2090,7 @@ async function runDesktop(browser) {
       };
     }
     pause.click();
-    const frozen = lines.children.length;
+    const frozen = lines.querySelectorAll('.log-line').length;
     const afterPause = {
       label: String(pause.textContent || '').trim(),
       pressed: pause.getAttribute('aria-pressed'),
@@ -2115,12 +2116,12 @@ async function runDesktop(browser) {
     }
     /* 等它自己的 2 s 重画跑过一拍（那一拍会同步新行，也会重写按钮与药丸）。 */
     await new Promise((resolve) => setTimeout(resolve, 2400));
-    const frozenNow = lines.children.length;
+    const frozenNow = lines.querySelectorAll('.log-line').length;
     const pillShown = pill.hidden === false;
     const pillCount = Number(String((pill.querySelector('span') || {}).textContent || '0'));
     tail.click();
     await new Promise((resolve) => setTimeout(resolve, 200));
-    const afterTail = lines.children.length;
+    const afterTail = lines.querySelectorAll('.log-line').length;
     const pillAfterTail = pill.hidden;
     const stillPaused = String(pause.textContent || '').trim();
     pause.click();   // 复原：继续（后面的判据不指望它停在冻结态）
