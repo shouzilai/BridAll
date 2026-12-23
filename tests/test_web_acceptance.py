@@ -2855,10 +2855,10 @@ def check_dangerous_actions_confirm_in_page() -> None:
     )
     check(
         "确认只说四类事实，不列项目包/探针命令",
-        'dangers.push("覆盖设备 Flash")' in app_js
+        'dangers.push("烧录固件并覆盖设备 Flash")' in app_js
         and 'dangers.push("显式复位设备")' in app_js
         and "危险动作：" in app_js and "后果：" in app_js
-        and "项目包：" not in app_js.split("async function startRun()", 1)[1].split("try {", 1)[0],
+        and "项目包：" not in app_js.split("async function requestRun()", 1)[1].split("async function cancelRun()", 1)[0],
         "",
     )
     check(

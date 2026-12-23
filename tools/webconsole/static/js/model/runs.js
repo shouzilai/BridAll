@@ -48,10 +48,10 @@
       }
       return { blocked: true, hint: "", reason: "先选好目标 / 固件 / 套件" };
     }
-    if (spec.firmware.requires_flash_confirmation && !state.confirmFlash) {
+    if ((spec.requiresFlash ?? spec.firmware.requires_flash_confirmation) && !state.confirmFlash) {
       return {
         blocked: false,
-        hint: "还差一步：勾选“我确认覆盖设备 Flash”（就在上面那个选项里）",
+        hint: "请在“更多设置”中勾选“我确认覆盖设备 Flash”",
         reason: "所选固件会覆盖设备 Flash：每次运行都要重新确认",
       };
     }

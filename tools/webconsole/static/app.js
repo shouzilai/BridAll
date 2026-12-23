@@ -1513,6 +1513,7 @@ const runActions = createRunActionsFeature({
     /* `CLIENT` 是本文件后面的 const ⇒ 延迟取。 */
     client: () => CLIENT,
     projectOptionValues: (...args) => runs.projectValues(...args),
+    selectedTests: (...args) => runs.selectedTests(...args),
     refuseStart: (...args) => serverState.refuseStart(...args),
     selectedRunFacts: (...args) => runs.selectedFacts(...args),
     updateButtons: (...args) => serverState.updateButtons(...args),

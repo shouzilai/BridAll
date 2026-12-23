@@ -201,6 +201,8 @@ def main() -> int:
         transport=fake.as_transport(),
         sniff_dir=work / "sniff",
     )
+    flash_assembly, _ = fixtures.flash_fixture(work / "flash")
+    flash = fixtures.Running(flash_assembly)
     running = fixtures.Running(assembled)
     url = f"http://127.0.0.1:{running.port}/"
     print(f"     服务：{url}（装配自检：{assembled.problems() or '空'}）")
@@ -208,6 +210,7 @@ def main() -> int:
         environment = dict(os.environ)
         environment["NODE_PATH"] = module_root
         environment["PW_E2E_PORT"] = PORT
+        environment["PW_E2E_FLASH_URL"] = f"http://127.0.0.1:{flash.port}/"
         environment["PW_E2E_DECLARED_PORT"] = PORT_DECLARED
         environment["PYTHONIOENCODING"] = "utf-8"
         completed = subprocess.run(
@@ -228,6 +231,7 @@ def main() -> int:
         return 1
     finally:
         running.close()
+        flash.close()
 
 
 if __name__ == "__main__":

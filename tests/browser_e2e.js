@@ -3450,6 +3450,45 @@ async function checkModeIsolation(a, b, rows) {
   }
 }
 
+async function checkFlashConsent(browser) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5500);
+  const requests = [];
+  page.on('pageerror', e => console.log('自动验证页面异常', e.message));
+  page.on('request', r => {
+    if (new URL(r.url()).pathname === '/api/run') requests.push(r.postDataJSON());
+  });
+  try {
+    await page.goto(process.env.PW_E2E_FLASH_URL);
+    await page.click('.mode-btn[data-mode="auto"]');
+    await page.click('#moreToggle');
+    await page.check('#flashConfirm');
+    await page.waitForResponse(r => new URL(r.url()).pathname === '/api/state');
+    check('等待状态刷新不消耗本次覆盖授权', await page.isChecked('#flashConfirm'));
+    await page.click('#startRun');
+    await page.locator('#riskDialog[open]').waitFor();
+    await page.click('#riskCancel');
+    check('取消本次烧录后零请求且需重新勾选', !requests.length && !await page.isChecked('#flashConfirm'));
+    await page.click('#startRun');
+    check('不重新勾选不能再次进入烧录确认', !requests.length && !await page.isVisible('#riskDialog'));
+    await page.check('#flashConfirm');
+    await page.click('#startRun');
+    await page.locator('#riskDialog[open]').waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('#riskDialog').waitFor({state:'hidden'});
+    check('Esc 取消也不发送或保留授权', !requests.length && !await page.isChecked('#flashConfirm'));
+    await page.check('#flashConfirm');
+    await page.click('#startRun');
+    const [response] = await Promise.all([
+      page.waitForResponse(r => new URL(r.url()).pathname === '/api/run'),
+      page.click('#riskOk'),
+    ]);
+    check('真实 Web 入口只提交一次双确认且不复用勾选', response.status() === 202
+      && requests.length === 1 && requests[0].confirm_flash === true && requests[0].allow_overwrite === true
+      && !await page.isChecked('#flashConfirm'), String(response.status()));
+  } finally { await page.close(); }
+}
+
 async function launchBrowser() {
   const attempts = [
     ['playwright 自带 Chromium', {}],
@@ -3484,6 +3523,7 @@ async function launchBrowser() {
     await runDesktop(browser);
     await runNarrow(browser);
     await checkIndependentDevices(browser);
+    await checkFlashConsent(browser);
   } finally {
     await browser.close();
   }
