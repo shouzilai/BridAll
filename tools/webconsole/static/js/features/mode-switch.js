@@ -73,6 +73,10 @@ function loadPaneChoice(saved, choices, fallback) {
 
 function applyMode() {
   const mode = st().mode;
+  // 只在切换模式时移动原节点，保留草稿与绑定，不复制输入框。
+  const foot = $(mode === "live" ? "paneFootRaw" : "paneFootDecoded");
+  const dock = $("cmdDock");
+  if (dock && foot && dock.parentElement !== foot) foot.appendChild(dock);
   // 先把四个窗口接到**这个模式那一份**上（换一屏内容；别的模式那一份留在内存里）。
   attachView(mode);
   for (const button of document.querySelectorAll(".mode-btn")) {

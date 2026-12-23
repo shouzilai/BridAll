@@ -244,16 +244,8 @@ function noteSkippedReplay(event) {
    *    （头部写着「未连接」，也没有什么可对照的）—— 原来的实现会因此弹一条常驻红字，
    *    每次刷新都出现，对使用没有任何影响。**正在跑着的那一次**才需要这句提醒。 */
   if (!currentLiveSessionId()) return;
+  // 旧会话被正常隔离，详情可查，不覆盖真正需要用户处理的错误。
   app.replaySkip.session = its;
-  if (app.replaySkip.reported) return;
-  app.replaySkip.reported = true;
-  showMessage(
-    `上一次会话（${its}）的积压正在被跳过：实时那一屏只显示`
-    + "\u201c正在跑的那次会话\u201d的行。要看这次录像请打开会话回看 / 离线诊断"
-    + "（证据文件是完整的）。",
-    "warn",
-    "observe"
-  );
 }
 
 /* 这一份此刻是不是贴在窗口上 —— **只有它允许碰 DOM**。 */

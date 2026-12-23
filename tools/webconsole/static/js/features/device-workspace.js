@@ -142,15 +142,10 @@
          节点、行、控件全在，但尺寸是 0）。这一份必须自己露出来。 */
       root.hidden = false;
       if (container) container.appendChild(root);
-      /* 命令输入行在模板里长在**「解码日志」窗格的底部**；容器里那一窗默认是收起的
-         （需求 §4），于是这一路的命令框看不见也敲不到 —— 用户 2026-11-22 报的
-         “原始串口无法敲回车回显”就是这个。
-         ✅ 按需求 §4 的布局契约（“原始串口：原工具栏、正文与输入”），容器里把它挪到
-            **「原始串口」窗格底部**：那一窗默认展开，输入与它发出去的字节同屏。
-         ⚠️ 不是挪到整份工作区底部 —— 那是我第一版的错读，把三窗契约改成了四块，属于改需求。 */
-      const foot = root.querySelector(".pane-foot");
-      const rawPane = root.querySelector('.log-pane[data-source="raw"]');
-      if (foot && rawPane && foot.parentElement !== rawPane) rawPane.appendChild(foot);
+      // 也兼容从其他模式取得的模板。只移动这一路自己的命令框。
+      const rawFoot = root.querySelector('[id^="paneFootRaw"]');
+      const dock = root.querySelector(".cmd-dock");
+      if (rawFoot && dock && dock.parentElement !== rawFoot) rawFoot.appendChild(dock);
       const store = createLogStore();
       const dom = domFor(name);
       for (const id of SOURCE_IDS) {
@@ -549,10 +544,10 @@
 
     /** 底栏占多高：只量、只写**承载它的那一窗**的 `--pane-foot-h`（与阅读偏好域同一口径）。 */
     function syncFootHeight(lookup) {
-      const foot = lookup("paneFootDecoded");
+      const foot = lookup("paneFootRaw");
       /* ⚠️ 按**实际承载底栏的窗格**写变量：容器里底栏挪到了「原始串口」（需求 §4），
          还往「解码日志」上写的话，真正需要避让它高度的 `.log-lines` 一点也拿不到这个数。 */
-      const pane = (foot && foot.closest && foot.closest(".log-pane")) || lookup("pane-decoded");
+      const pane = lookup("pane-raw");
       if (!pane || !foot) return 0;
       const height = Math.round(foot.offsetHeight);
       const current = parseFloat(pane.style.getPropertyValue("--pane-foot-h"));

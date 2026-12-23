@@ -123,17 +123,11 @@
     <div class="cp-side">
       <div class="port-status" id="portStatus" role="status" aria-live="polite"></div>
       <div class="cp-side-live" id="liveStatus" hidden>
-        <div class="run-id" id="observeState" data-state="idle">未连接</div>
-        <!-- 多设备（MULTIOBS）：两路以上同时观察时逐路列出（实例号 → 口/状态）；
-             只有一台设备时整块隐藏 —— 单设备的界面与以前逐像素相同。 -->
-        <div class="observe-instances" id="observeInstances" role="tablist"
-             aria-label="正在同时观察的设备（方向键切换看哪一路）" aria-orientation="horizontal" hidden></div>
-        <!-- 磁盘保护线（需求 §8 D2）：本次联合会话的证据占用 + 采集卷剩余空间。
-             读不到剩余空间时如实写“读不到”，不写成充足。 -->
-        <div class="disk-line" id="diskLine" hidden></div>
-        <!-- 连接段（需求 §8 D1 v1）：最近几次打开串口的结果，含被拒绝的那几次。
-             一段都没有时整行 `hidden`（首次打开的界面不变）。 -->
-        <div class="segment-line" id="segmentLine" hidden></div>
+        <div class="live-connections">
+          <div class="run-id" id="observeState" data-state="idle">未连接</div>
+          <div class="observe-instances" id="observeInstances" role="tablist"
+               aria-label="正在同时观察的设备（方向键切换看哪一路）" aria-orientation="horizontal" hidden></div>
+        </div>
         <div class="actions">
           <!-- ⚠️ 用户口径（2026-10-12）：**这一项不再显示**（HTML 里就 `hidden`，JS 也只会按住它）。
                口由设备卡片定，观察哪一份固件由卡片推（设备登记 / 字典 / 解码能力都随它）；
@@ -166,8 +160,6 @@
               <select id="serialStopbits" aria-label="停止位"></select>
             </label>
           </div>
-          <!-- 只用来说一句实话：所选卡片上一条观察链都没有（连接按钮因此是灰的）。 -->
-          <span class="hint" id="observeTargetNote" hidden></span>
         </div>
       </div>
     </div>
@@ -211,45 +203,41 @@
       </label>
     </div>
     <div class="cp-row cp-live" id="liveRow" hidden>
-      <!-- D8：实时计数曾经就在这一行；用户口径（2026-10-12）把它搬到工作台那一栏
-           （“分栏 N 栏”旁边）—— 它说的是**日志工作台自己**收了多少字节，
-           跟底部的连接状态/身份 chip 不是一回事。详细那一行（会话号/证据目录/最近收发…）
-           依旧挂在 `#observeStat` 的 title 上，不占屏幕。 -->
-      <span class="observe-stat" id="observeStat">—</span>
-      <!-- 身份/字典/解码**只给结论**（用户口径 2026-10-11 验收 P1）；
-           依据（自报字段、字典来源与条数、拒绝解码的原因与字典清单）在「详情」与悬停里。 -->
-      <span class="observe-ident" id="observeIdent">
+      <div class="live-feedback">
+        <span class="hint" id="observeTargetNote" hidden></span>
+        <span id="observeMessage" role="status" aria-live="polite" hidden></span>
         <span class="ident-chip" id="identSwitch" data-kind="warn" hidden></span>
-        <span class="ident-chip" id="identChip" data-kind="">—</span>
-        <span class="ident-chip" id="identDict" data-kind="" hidden></span>
-        <span class="ident-chip" id="identDecode" data-kind="" hidden></span>
-        <button type="button" id="identDetailBtn" class="ident-more" aria-expanded="false"
-                aria-controls="identDetail"
-                title="展开完整身份与字典细节（也是悬停里那一份）：设备自报的字段、字典来源与条数、拒绝解码的原因与可用字典清单、平台还不能做什么" hidden>详情</button>
-      </span>
-    </div>
-    <!--  / L4b：受控用例目录（只在实时观察这一屏显示）。
-         ⚠️ 页面在这条路上只做三件事：把**服务端给的目录**画出来、把选中的用例交上去、
-         显示这一批跑到哪了。能不能跑、为什么不能，全在服务端（`live_test_catalog`）
-         —— 页面照拄那句话，不自己判兼容性、也不自己拼命令（需求 §8）。
-         刷新不重复执行：页面从不自动启动，状态全部来自 `/api/state`。 -->
-    <div class="cp-row cp-live live-tests" id="liveTestPanel" hidden>
-      <div class="live-tests-head">
-        <span class="live-tests-title">受控用例</span>
-        <span class="hint" id="liveTestReason" hidden></span>
-        <button id="startLiveTests" disabled>启动</button>
-        <button id="cancelLiveTests" disabled>取消</button>
-        <span class="hint" id="liveTestStatus" hidden></span>
+        <span id="identChip" data-kind="">—</span>
       </div>
-      <ul class="live-tests-list" id="liveTestCases"></ul>
+      <span id="diskWarning" role="status" hidden></span>
+      <button type="button" id="identDetailBtn" class="ident-more" aria-expanded="false"
+              aria-controls="identDetail" hidden>详情</button>
+      <details id="liveTestsMenu">
+        <summary>受控用例<span id="liveTestStatus" hidden></span></summary>
+        <div class="cp-row cp-live live-tests" id="liveTestPanel" hidden>
+          <div class="live-tests-head">
+            <span class="hint" id="liveTestReason" hidden></span>
+            <button id="startLiveTests" disabled>启动</button>
+            <button id="cancelLiveTests" disabled>取消</button>
+          </div>
+          <ul class="live-tests-list" id="liveTestCases"></ul>
+        </div>
+      </details>
+      <div class="observe-note ident-detail" id="identDetail" role="note" hidden>
+        <div id="liveFeedbackDetail"></div>
+        <span class="observe-stat" id="observeStat">—</span>
+        <div id="identityExplanation"></div>
+        <div class="observe-ident" id="observeIdent">
+          <span class="ident-chip" id="identDict" data-kind="" hidden></span>
+          <span class="ident-chip" id="identDecode" data-kind="" hidden></span>
+        </div>
+        <div class="disk-line" id="diskLine" hidden></div>
+        <div class="segment-line" id="segmentLine" hidden></div>
+      </div>
     </div>
-    <!-- 「详情」是浮层：默认 hidden，展开**不推动**这个面板的布局。 -->
-    <div class="observe-note ident-detail" id="identDetail" role="note" hidden></div>
   </div>
-  <!-- 本次将执行：稳定摘要，始终占一行（只在内容变了才写 DOM，见 renderRunPreview）。 -->
   <div class="run-preview" id="runPreview" role="status" aria-live="polite"></div>
   <div class="message" id="runMessage" hidden></div>
-  <div class="message" id="observeMessage" hidden></div>
 </section>
 
 <section class="panel runbar" id="autoPanel" hidden>
@@ -384,10 +372,10 @@
         <option value="bytes">字节（\n \xNN）</option>
         <option value="hex">十六进制</option>
       </select>
-      <input type="search" id="fullSearchQuery" class="find-input" placeholder="关键词（本版不做正则）" aria-label="全文件搜索关键词" autocomplete="off" spellcheck="false">
+      <input type="search" id="fullSearchQuery" class="find-input" placeholder="关键词" title="全文件搜索不支持正则表达式" aria-label="全文件搜索关键词" autocomplete="off" spellcheck="false">
       <button type="button" id="fullSearchStart" class="tool-ico">开始</button>
       <button type="button" id="fullSearchCancel" class="tool-ico" hidden>取消</button>
-      <span class="ws-stat ws-fs-status" id="fullSearchStatus" role="status" aria-live="polite">搜整个文件（不只已加载的那一段）</span>
+      <span class="ws-stat ws-fs-status" id="fullSearchStatus" role="status" aria-live="polite"></span>
       <div class="ws-fs-results" id="fullSearchResults" hidden></div>
     </div>
     <!-- 每设备一个容器（MULTIOBS-001 / M3b）：两路以上时，不在聚焦的那几路就摆成小卡片
@@ -507,6 +495,7 @@
         <div class="term-lines" id="termLines" role="region" aria-label="原始串口的终端视图" tabindex="0"></div>
         </div>
         <div class="log-lines" id="lines-raw" role="region" aria-label="原始串口日志" tabindex="0"></div>
+        <div class="pane-foot" id="paneFootRaw"></div>
         <div class="pane-notice" id="notice-raw" role="status" aria-live="polite" hidden></div>
         <button type="button" class="pending-pill" id="pending-raw" hidden>
           ▼ 新内容 <span id="pendingCount-raw" aria-live="polite">0</span> 行
@@ -545,7 +534,7 @@
              正文靠它把高度让出来；否则整个网格行会被撑高，同行那个窗口底下留一块空白）。 -->
         <div class="pane-foot" id="paneFootDecoded">
           <div class="pane-why" id="why-decoded" role="note" hidden></div>
-          <!-- 命令输入行就长在解码窗口的最底下：输入与输出同屏。
+          <!-- 实时观察将同一个输入行放进原始串口底部。其他模式保持原位。
                上沿可上下拖动改高度（键盘 ↑/↓ 也能微调），拖到最小收成一个 ▲ 按钮，
                点它回到默认大小。高度与折叠状态记在本机浏览器里（prefs）。 -->
           <div class="cmd-dock" id="cmdDock" data-collapsed="0">
@@ -563,7 +552,7 @@
             </label>
             <textarea id="observeCmdInput" class="cmd-input" rows="1" autocomplete="off"
                       spellcheck="false" aria-label="要发送的命令"
-                      placeholder="输入后回车发送（Shift+回车换行；↑/↓ 取本机历史，文本模式下生效）"></textarea>
+                      placeholder="输入命令，回车发送" title="Shift+回车换行，文本模式下按 ↑ / ↓ 查看历史命令"></textarea>
             <label class="field" id="observeEndingField" title="文本模式追加的行结束符。实际发出去的那个结束符会写进 io_events.jsonl（0D / 0A / 0D 0A）">结束符
               <select id="observeLineEnding" aria-label="行结束符">
                 <option value="cr">CR</option>

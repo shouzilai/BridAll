@@ -159,7 +159,7 @@ function paneChromeHeight(pane) {
  * ⚠️ 2026-10-10：阶段卡不再夹在中间了 —— 它成了工作台里的第 5 格（自己就是一个窗口、
  *    自己吸顶、自己在网格里），所以从这张表里**去掉**了 `stageCards`（它已不存在）。
  * 新增这类夹在中间的行要一起登记进来。 */
-const PANE_GAP_NODES = ["sniffCards", "fullSearch", "staleBanner", "liveTestPanel"];
+const PANE_GAP_NODES = ["sniffCards", "fullSearch", "staleBanner"];
 
 /* 这份清单的取值口：吸顶高度（布局形态域）也要按它减。 */
 function paneGapNodes() {
@@ -189,6 +189,17 @@ function paneGapParts() {
 function syncPaneViewportBudget() {
   const root = document.documentElement;
   if (!viewportIsLaidOut()) return 0;      // 同一个道理：视口没成形时量到的“中间那几行”也不算数
+  // 取文档位置，不随页面滚动改动日志高度。并排时量第一台设备的窗格起点。
+  if (app.mode === "live") {
+    const grid = $("logGrid").hidden ? $("deviceStages").querySelector(".log-grid") : $("logGrid");
+    if (grid && grid.getClientRects().length) {
+      const top = Math.ceil(grid.getBoundingClientRect().top + window.scrollY);
+      const workspace = $("logWorkspace");
+      if (workspace.style.getPropertyValue("--live-grid-top") !== `${top}px`) {
+        workspace.style.setProperty("--live-grid-top", `${top}px`);
+      }
+    }
+  }
   const gap = paneChromeGap(paneGapParts());
   const current = parseFloat(root.style.getPropertyValue("--pane-chrome-gap"));
   if (!Number.isFinite(current) || Math.abs(current - gap) >= 1) {
@@ -205,8 +216,13 @@ function syncPaneViewportBudget() {
  *   （2026-10-06 实测：底栏 182 px、变量还写着 139 px，四窗底边 891 / 视口 860）。
  * 所以 `applyDock()`（命令行高度/折叠变了）与看着底栏的 ResizeObserver 都走这一个函数。 */
 function syncPaneFootHeight() {
-  const pane = $("pane-decoded");
-  const foot = $("paneFootDecoded");
+  syncFoot("pane-raw", "paneFootRaw");
+  return syncFoot("pane-decoded", "paneFootDecoded");
+}
+
+function syncFoot(paneId, footId) {
+  const pane = $(paneId);
+  const foot = $(footId);
   if (!pane || !foot) return 0;
   const height = Math.round(foot.offsetHeight);
   const current = parseFloat(pane.style.getPropertyValue("--pane-foot-h"));

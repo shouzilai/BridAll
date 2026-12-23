@@ -139,7 +139,7 @@ async function startLiveTests() {
     .filter((row) => row.selectable && picked.has(row.id))
     .map((row) => ({ case_id: row.id, version: row.version, parameters: {} }));
   if (!cases.length) {
-    showMessage("先选一条可执行的用例", "warn");
+    showMessage("先选一条可执行的用例", "warn", "observe");
     return;
   }
   if ($("startLiveTests")) $("startLiveTests").disabled = true;
@@ -147,7 +147,7 @@ async function startLiveTests() {
     // MULTIOBS-001 / M3：受控用例也要指名**哪一路**（两台同型号时各跑各的批次）。
     await postJson("/api/observe/tests/start", { cases, instance_id: instanceId(app.observe) });
   } catch (error) {
-    showMessage(`受控测试没能启动：${error.message}`, "error");
+    showMessage(`受控测试没能启动：${error.message}`, "fail", "observe");
   }
   await refreshState();
 }
@@ -160,7 +160,7 @@ async function cancelLiveTests() {
       instance_id: instanceId(app.observe),
     });
   } catch (error) {
-    showMessage(`取消失败：${error.message}`, "error");
+    showMessage(`取消失败：${error.message}`, "fail", "observe");
   }
   await refreshState();
 }
@@ -319,7 +319,7 @@ function renderObserve(observe) {
       app.identDetailOpen = false;
     }
     app.identDetailSay = detail;
-    if ($("identChip")) $("identChip").title = identityHoverTitle(detail);
+    if ($("identChip")) $("identChip").title = summary.label;
     renderIdentDetail();
   }
   renderObserveTargets(observe);
@@ -369,6 +369,7 @@ async function observeAction(path, body) {
      * 组合根只调这一个动作 —— 状态写口留在这里。 */
     function toggleDetail() {
       app.identDetailOpen = !app.identDetailOpen;
+      if (app.identDetailOpen) $("liveTestsMenu").open = false;
       renderIdentDetail();
     }
 

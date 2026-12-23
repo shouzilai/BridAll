@@ -2190,6 +2190,24 @@ function boot() {
   // 「详情」入口（P1）：只改本屏的显示（把已经算好的那段原文摊开/收起），不发任何请求。
   if ($("identDetailBtn")) {
     $("identDetailBtn").addEventListener("click", () => toggleIdentDetail());
+    const tests = $("liveTestsMenu");
+    tests.addEventListener("toggle", () => {
+      if (tests.open && app.identDetailOpen) toggleIdentDetail();
+    });
+    document.addEventListener("click", event => {
+      if (!event.target.closest("#liveRow")) {
+        if (app.identDetailOpen) toggleIdentDetail();
+        tests.open = false;
+      }
+    });
+    document.addEventListener("keydown", event => {
+      if (event.key !== "Escape") return;
+      if (app.identDetailOpen) toggleIdentDetail();
+      if (tests.open) {
+        tests.open = false;
+        tests.querySelector("summary").focus({preventScroll:true});
+      }
+    });
   }
   // 「更多设置」（§11.1）：低频选项默认收起，这是它唯一的开关。
   if ($("moreToggle")) {
@@ -2401,7 +2419,7 @@ function boot() {
     // 离线诊断模式下也不自动装 run：那个模式在看**会话**，塞一份 run 的证据进去会让
     // 面板上写的和窗口里显示的变成两件事（用户点会话或点历史 run 就会装载）。
     const live = evidenceSession();
-    const autoRun = live || app.mode === "offline"
+    const autoRun = live || app.mode !== "auto"
       ? null
       : (payload.runs[0]?.run_id || null);
     const requestedId = requested ? decodeURIComponent(requested[1]) : null;

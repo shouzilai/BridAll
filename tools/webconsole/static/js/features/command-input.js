@@ -95,6 +95,7 @@ function refreshCmdHint() {
   const text = $("observeCmdInput") ? $("observeCmdInput").value : "";
   const info = cmdHint(currentCmdMode(), text, currentLineEnding());
   hint.textContent = info.text;
+  hint.title = info.text;
   hint.dataset.kind = info.kind;
 }
 

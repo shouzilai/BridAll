@@ -355,9 +355,9 @@
     const connected = (observe && observe.device && observe.device.port) || null;
     const selected = selectedPort || null;
     if (!connected) return "";
-    if (!selected) return `下面这些说的是${connected}（当前没在卡片里选设备）`;
-    if (selected === connected) return "";
-    return `连的是 ${connected}（不是你刚选的 ${selected}）：要换设备先断开`;
+    if (!selected || selected === connected) return "";
+    if (instanceList(observe).some(row => row.port === selected)) return "";
+    return `当前 ${connected} · 待连接 ${selected}`;
   }
 
   /* 设备/项目配置里的默认行结束符（需求 §8）：只在**换设备**时套用一次，

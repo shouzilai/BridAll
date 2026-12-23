@@ -3335,8 +3335,17 @@ async function checkIndependentDevices(browser) {
       await a.selectOption('#serialDevice', ports[i]);
       await a.selectOption('#serialBaud', baud);
     }
+    const workspaceTop = () => a.locator('#logWorkspace').evaluate(el => Math.round(el.getBoundingClientRect().top + scrollY));
+    const beforeConnect = await workspaceTop();
     await a.click('#observeConnect');
     await a.locator('#observeInstances .observe-instance').nth(1).waitFor();
+    await a.locator('#deviceStages .device-stage').nth(1).waitFor();
+    check('多路连接不移动工作台', beforeConnect === await workspaceTop());
+    const commands = await a.locator('#deviceStages [id^="observeCmdInput"]').evaluateAll(
+      els => els.map(el => [el.getBoundingClientRect().bottom + scrollY, innerHeight, el.offsetHeight]));
+    check('桌面并排命令框首屏可见', commands.length === 2
+      && commands.every(([bottom,h,size]) => size && bottom <= h), JSON.stringify(commands));
+    await shot(a, 'live-multiple.png');
     const state = await (await ctx.request.get(url + 'api/state')).json();
     const rows = state.observe.instances.filter(r => r.holding);
     check('服务器确认两路持有', rows.length === 2);
@@ -3348,6 +3357,10 @@ async function checkIndependentDevices(browser) {
     }
     const b = await ctx.newPage();
     await b.goto(url);
+    await b.waitForResponse(r => new URL(r.url()).pathname === '/api/state');
+    check('新页面保留实时观察且不把未勾选和历史隔离当作告警',
+      await b.isVisible('#liveStatus') && !await b.isVisible('#identSwitch')
+      && !await b.isVisible('#observeMessage'));
     await b.click('.mode-btn[data-mode="live"]');
     const tab = (page,id) => page.locator('#observeInstances .observe-instance[data-instance-id="'+id+'"]');
     await tab(a,rows[0].instance_id).click();
@@ -3450,25 +3463,77 @@ async function checkModeIsolation(a, b, rows) {
   }
 }
 
-async function checkLiveIdentity(browser) {
-  const page = await browser.newPage();
+async function checkLiveIdentity(browser, width = 1280) {
+  const page = await browser.newPage({ viewport: { width, height: 900 } });
   page.setDefaultTimeout(12000);
+  const position = () => page.evaluate(() => {
+    const top = id => Math.round(document.getElementById(id).getBoundingClientRect().top + scrollY);
+    return { logs: top('logWorkspace'), input: top('observeCmdInput'),
+      overflow: document.documentElement.scrollWidth - innerWidth };
+  });
   try {
     await page.goto(url);
+    await page.waitForResponse(r => new URL(r.url()).pathname === '/api/state');
     await page.click('.mode-btn[data-mode="live"]');
+    const initial = await position();
     await page.click('#sniffBtn');
     await page.locator('#sniffCards .sniff-card:not(.pending) input:enabled').nth(1).waitFor();
     const card = await cardByPort(page, declaredPort);
     check('设备卡标明身份来自嗅探', (await card.innerText()).includes('嗅探已回应'));
     await pickCard(page, card, '复核身份');
+    const picked = await position();
     await page.click('#observeConnect');
-    await waitForText(page, 'identChip', '项目与构建号一致', 6000);
+    await page.waitForFunction(() => document.getElementById('observeState').dataset.state === 'connected'
+      && document.getElementById('identChip').textContent === '项目与构建号一致', null, {timeout:6000});
+    check('单设备默认直接在原始串口输入', await page.isVisible('#pane-raw #observeCmdInput'));
+    await page.locator('#observeCmdInput').waitFor();
+    const online = await position();
+    if (width >= 1280) {
+      const rails = await page.locator('#logGrid .log-pane[data-collapsed="1"]:visible')
+        .evaluateAll(nodes => nodes.map(el => el.offsetWidth));
+      check('折叠标签留足标题宽度', rails.every(w => w >= 24), JSON.stringify(rails));
+      const sendBottom = await page.locator('#observeCmdSend').evaluate(el => el.getBoundingClientRect().bottom + scrollY);
+      check('桌面首屏可直接发送', sendBottom <= page.viewportSize().height, String(sendBottom));
+    }
+    await page.click('#liveTestsMenu summary');
+    check('主动打开受控用例不挤动工作台', await page.isVisible('#liveTestPanel')
+      && await page.locator('#liveTestPanel').evaluate(el => el.offsetWidth > 240)
+      && (await position()).logs === online.logs);
+    await page.keyboard.press('Escape');
+    await shot(page, 'live-stable-' + width + '.png');
+    check('连接后不自动展开诊断、测试和成功消息', !await page.isVisible('#diskLine')
+      && !await page.isVisible('#liveTestCases') && !await page.isVisible('#observeMessage'));
+    await page.click('#identDetailBtn');
     check('无解码能力不会误报字典不匹配', !await page.isVisible('#identDict')
       && await page.innerText('#identDecode') === '解码不适用');
-    await page.click('#identDetailBtn');
     check('详情披露复核范围', (await page.innerText('#identDetail')).includes('未核验构建产物'));
+    const detail = await position();
+    await page.click('#identDetailBtn');
+    await page.route('**/api/observe/send', route => route.fulfill({status:409,
+      json:{error:'模拟串口写入失败' + '很长的诊断说明'.repeat(65)}}), {times:1});
+    await page.fill('#observeCmdInput', 'test');
+    await page.press('#observeCmdInput', 'Enter');
+    await waitForText(page, 'observeMessage', '发送失败', 4000);
+    const error = await position();
+    check('发送失败仍有可见原因', await page.isVisible('#observeMessage'));
+    await page.fill('#observeCmdInput', 'try-again');
+    await page.press('#observeCmdInput', 'Enter');
+    await waitForText(page, 'lines-raw', 'try-again', 5000);
+    const sent = await position();
+    check('成功后保留日志并撤销上次发送错误', !await page.isVisible('#observeMessage'));
+    check('发送与失败不挤动输入框', online.input === error.input && online.input === sent.input,
+      JSON.stringify({online,error,sent}));
+    await page.fill('#observeCmdInput', 'draft');
+    await page.waitForResponse(r => new URL(r.url()).pathname === '/api/state');
+    check('轮询保持草稿和输入焦点', await page.inputValue('#observeCmdInput') === 'draft'
+      && await page.locator('#observeCmdInput').evaluate(el => document.activeElement === el));
     await page.click('#observeDisconnect');
     await waitForText(page, 'identChip', '上次连接', 5000);
+    const offline = await position();
+    const stages = {initial,picked,online,detail,error,sent,offline};
+    console.log('实时观察布局', width, JSON.stringify(stages));
+    check('各状态保持工作台顶边且页面无横向溢出 ' + width,
+      Object.values(stages).every(s => s.logs === picked.logs && s.overflow <= 1), JSON.stringify(stages));
     check('断开后计数悬停保留上次会话来源',
       /上次会话.*TX [1-9]\d* B.*RX [1-9]\d* B/.test(await page.getAttribute('#observeCounters', 'title')));
   } finally { await page.close(); }
@@ -3548,6 +3613,7 @@ async function launchBrowser() {
     await runNarrow(browser);
     await checkIndependentDevices(browser);
     await checkLiveIdentity(browser);
+    await checkLiveIdentity(browser, 390);
     await checkFlashConsent(browser);
   } finally {
     await browser.close();

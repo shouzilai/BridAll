@@ -734,7 +734,8 @@ h1, h2 { margin: 0; font-weight: 600; }
    底下留一块空白 —— 看起来像日志丢了。所以 min/max 两边都要减（只减 max 没用：
    CSS 里 min-height 优先，50 行那个下限会把上限顶破），并且留一个绝对下限 120 px，
    免得把输入行拉到很高时正文被压成一条缝。 */
-#pane-decoded .log-lines {
+#pane-decoded .log-lines,
+#pane-raw :is(.log-lines, .term-view) {
   min-height: max(120px, calc(var(--pane-body-min) - var(--pane-foot-h, 0px)));
   max-height: calc(var(--pane-body-max) - var(--pane-foot-h, 0px));
 }
@@ -760,7 +761,17 @@ h1, h2 { margin: 0; font-weight: 600; }
 .cmd-input:focus { outline: none; border-color: var(--accent); }
 .cmd-input:disabled { opacity: .5; }
 
-.cmd-hint { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.cmd-hint {
+  flex: 1 1 10em;
+  min-width: 0;
+  height: 18px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
 .cmd-hint[data-kind="fail"] { color: var(--fail); }
 .cmd-hint[data-kind="ok"] { color: var(--pass); }
 
@@ -955,6 +966,133 @@ body.dock-resizing * { cursor: row-resize !important; }
   overflow-wrap: anywhere;
 }
 .segment-line[data-last="failed"] { color: var(--fail); }
+
+/* 实时观察只在既有行内更新状态。左侧保留一行设备卡，右侧三行分别负责
+   当前连接、操作和串口参数。详情与测试是用户主动打开的浮层。 */
+#workbar[data-mode="live"] .cp-top {
+  grid-template-columns: minmax(0, 1fr) clamp(450px, 36%, 600px);
+}
+#workbar[data-mode="live"] .cp-head { flex-wrap: nowrap; height: 30px; }
+#workbar[data-mode="live"] .cp-title { flex: none; }
+#workbar[data-mode="live"] .cp-pick { min-height: 101px; }
+#workbar[data-mode="live"] .sniff-cards { height: 67px; padding: 2px 0; }
+#workbar[data-mode="live"] .sniff-card {
+  justify-content: center;
+  padding: 0 9px 0 32px;
+  border-radius: 6px;
+}
+#workbar[data-mode="live"] .sniff-card input[type="checkbox"] {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  accent-color: var(--accent);
+  margin: 0;
+}
+#workbar[data-mode="live"] .sniff-card.selected::after { content: none; }
+#workbar[data-mode="live"] .sniff-state {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.live-connections {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 32px;
+  min-width: 0;
+}
+#observeState {
+  max-width: 48%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#observeInstances:not([hidden]) {
+  display: flex;
+  flex: 1;
+  flex-wrap: nowrap;
+  margin: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+#observeInstances .observe-instance-row { flex: 0 1 auto; min-width: 78px; align-items: center; }
+#observeInstances .observe-instance { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#liveStatus .actions {
+  display: grid;
+  grid-template-columns: max-content max-content max-content minmax(0, 1fr);
+  grid-template-rows: 30px 29px;
+}
+#serialDeviceField:not([hidden]) { display: flex; align-items: center; gap: 4px; min-width: 0; white-space: nowrap; }
+#serialRow {
+  grid-column: 1 / -1;
+  flex-wrap: nowrap;
+  font-size: 12px;
+}
+#serialRow .field { flex-wrap: nowrap; white-space: nowrap; gap: 4px; }
+#serialRow .field select { min-width: 0; }
+#workbar[data-mode="live"] .cp-bottom { margin-top: 4px; padding-top: 4px; }
+#liveRow {
+  height: 27px;
+  flex-wrap: nowrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+.live-feedback {
+  flex: 1;
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+}
+.live-feedback > *, #diskWarning, #liveTestsMenu summary {
+  white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#liveRow [data-kind="warn"] { color: var(--warn); }
+#liveRow [data-kind="fail"] { color: var(--fail); }
+#liveRow #identDetailBtn { flex: none; border-radius: 5px; }
+#identDetailBtn[aria-expanded="true"], #liveTestsMenu[open] summary { color: var(--accent); }
+#liveTestsMenu { max-width: 32%; }
+#liveTestsMenu summary { cursor: pointer; padding: 3px 1px; }
+#liveTestStatus:not([hidden]) { margin-left: 8px; color: var(--accent); }
+#liveTestPanel, #identDetail {
+  position: absolute;
+  inset: 100% 0 auto auto;
+  z-index: 10;
+  width: min(540px, 100%);
+  max-height: min(42vh, 340px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 14px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 25%);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.65;
+}
+#liveTestPanel { flex-wrap: nowrap; }
+#liveTestCases { flex-direction: column; }
+#liveFeedbackDetail:not(:empty) { margin-bottom: 6px; }
+@media (max-width: 900px) {
+  #workbar[data-mode="live"] .cp-top { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  #liveStatus .live-connections { height: 30px; }
+  #liveStatus .actions { column-gap: 4px; }
+  #liveStatus .actions button { padding-inline: 6px; }
+  #serialDeviceField { font-size: 11px; }
+  #serialRow { gap: 4px; }
+  #serialRow .field { flex: 1; font-size: 11px; gap: 2px; }
+  #serialRow .field:first-child { flex: 1.45; }
+  #serialRow select { width: 100%; }
+  #liveRow { gap: 6px; }
+}
+@media (max-width: 640px) {
+  body:has(#workbar[data-mode="live"]) #logGrid[data-mode="grid"] #pane-raw { order: -1; }
+}
 /* 自动验证那一屏的**主状态行**（“结果 PASS · 断言 … · 耗时 …”）：结果本身按语义上色 ——
    成功就是**那个绿**（与阶段卡、断言卡同一个 `--ok`），失败红、取消/未完成用 warn。
    ⚠️ 只上色，一个字都没改（`#runSub` 的正文与悬停事实保持原样）。 */
@@ -1399,6 +1537,15 @@ button.danger:hover:not(:disabled) { border-color: #a34b4b; color: #ffd0d0; }
   );
 }
 .log-grid .log-pane { flex: 1 1 0; min-width: 0; }
+/* 单路和并排都为输入行留出首屏空间。用户主动设置的阅读位仍优先。 */
+body:has(#workbar[data-mode="live"]) #logGrid[data-mode="grid"] {
+  --pane-body-max: var(--pane-reading-h, max(250px, calc(100vh - var(--live-grid-top, 0px) - var(--pane-head-h) - 18px)));
+  --pane-body-min: min(calc(var(--log-lines) * var(--log-line-h)), var(--pane-body-max));
+}
+#deviceStages .device-stage-body > .log-grid {
+  height: max(330px, calc(100vh - var(--live-grid-top, 150px) - 18px));
+}
+#deviceStages .term-view { min-height: 0; }
 @media (max-width: 1044px) {
   .log-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .log-grid .split-bar { display: none; }
@@ -2450,7 +2597,7 @@ label { user-select: none; }
    宽度只剩 2 px（既读不到也点不到）。 */
 #logGrid[data-diag="0"] > .log-pane[data-source="tool"],
 #logGrid[data-diag="0"] > .log-pane[data-source="events"] { display: none; }
-#logGrid[data-diag="0"] > .log-pane { flex: 1 1 0; width: auto !important; min-width: 0; }
+#logGrid[data-diag="0"] > .log-pane:not([data-collapsed="1"]) { flex: 1 1 0; width: auto !important; min-width: 0; }
 
 /* 克隆工作区的“全屏”（已接的那个域）：只在这一份里生效，其他面板让位。 */
 .device-stage-body .log-grid[data-fullscreen="stage"] > .log-pane:not([data-source="stage"]),

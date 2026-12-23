@@ -162,19 +162,18 @@ function renderIdentDetail() {
   const button = $("identDetailBtn");
   if (!host || !button) return;
   const said = app.identDetailSay;
-  const hasDetail = Boolean(said && said.text);
+  const hasDetail = Boolean(said);
   const open = Boolean(app.identDetailOpen && hasDetail);
   button.hidden = !hasDetail;
   button.setAttribute("aria-expanded", open ? "true" : "false");
-  button.textContent = open ? "收起详情" : "详情";
+  button.textContent = "详情";
   host.hidden = !open;
-  if (open) {
-    host.textContent = said.text;
-    host.title = identityHoverTitle(said);
-  } else {
-    host.textContent = "";
-    host.removeAttribute("title");
-  }
+  const skipped = app.replaySkip?.session;
+  if (open && skipped) app.replaySkip.reported = true;
+  $("identityExplanation").textContent = open
+    ? [said.full, skipped && `本页已隔离旧会话 ${skipped} 的回放，可在离线诊断查看。`]
+      .filter(Boolean).join(" · ")
+    : "";
 }
 
 /* ：**这一屏**看的对象声明了“能不能解码”吗？
@@ -384,6 +383,12 @@ function renderDiskLine(observe) {
   if (observe && observe.disk) app.disk = observe.disk;
   const disk = (observe && observe.disk) || app.disk || null;
   const text = diskSay(disk);
+  const warning = $("diskWarning");
+  const diskAlert = { warn: "磁盘空间不足", stop: "磁盘已达停采阈值", unknown: "磁盘余量未知" }[disk?.level];
+  warning.hidden = !diskAlert;
+  warning.textContent = diskAlert || "";
+  warning.title = text || "";
+  warning.dataset.kind = disk?.level === "stop" ? "fail" : "warn";
   if (!text) {
     host.hidden = true;
     host.textContent = "";
@@ -497,11 +502,12 @@ function renderInstanceList(observe) {
     /* 这一路**自己**收了多少行（页面按 SSE 的实例号分路留下来的那份缓冲）。
        还没有行时不写“0 行”：标签上挂一个 0 会让人以为“这一路什么也没收到”。 */
     const mine = (app.instanceLines && app.instanceLines[row.id]) || [];
-    line.textContent = [`${row.label} · ${row.state || "未知"}`, mine.length ? `${mine.length} 行` : ""]
-      .filter(Boolean).join(" · ");
+    line.textContent = (row.port || row.label) + (mine.length ? ` · ${mine.length} 行` : "");
+    line.setAttribute("aria-label", `${line.textContent} · ${row.state || "未知"}`);
     line.title = [
-      row.id,
-      row.port,
+      row.label,
+      row.state,
+      mine.length ? `${mine.length} 行` : "",
       `RX ${row.rx} B / TX ${row.tx} B`,
       current ? "页面正在看这一路" : "点一下（或方向键）：页面改看这一路",
     ]
@@ -726,6 +732,7 @@ function renderObserveTargets(observe) {
   if (note) {
     note.hidden = !combo.note;
     note.textContent = combo.note || "";
+    note.title = note.textContent;
     note.dataset.kind = combo.note ? "fail" : "";
   }
   const signature = `${combo.state}|${rows.map((row) => `${row.firmware_id}:${row.label}`).join("|")}`;
