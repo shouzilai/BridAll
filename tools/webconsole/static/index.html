@@ -338,7 +338,7 @@
           <span class="observe-count" id="observeRx">RX —</span>
         </span>
         <button type="button" id="alignWorkspace" class="tool-ico" title="最佳阅读位置：把工作区底部对齐浏览器底部" aria-label="调整到最佳阅读位置">阅读位</button>
-        <button type="button" id="foldAll" class="tool-ico" aria-pressed="false" title="把五个窗口的搜索/筛选行一起收起或展开（也可以逐窗点文件名旁的 ▾，或按 Alt+F）" aria-label="收起或展开五个窗口的搜索与筛选行">收起筛选行</button>
+        <button type="button" id="foldAll" class="tool-ico" aria-pressed="false" title="展开或收起所有筛选行" aria-label="展开或收起所有筛选行">收起筛选行</button>
         <!--  收口（RUNTIME_MODES §9.4，2026-10-11）：这一栏被三种模式复用，
              **不再常驻诊断包按钮** —— 常驻会让人以为三种模式都在负责会话包导出。
              导出口只属于离线诊断（`#sessionBundle`）。 -->
@@ -467,7 +467,9 @@
               <a id="download-raw" class="pane-link" aria-label="下载完整证据 raw.bin" download>下载</a>
               <span class="pane-stat" id="stat-raw">0 行</span>
             </div>
+            <button type="button" id="menu-raw" class="tool-ico" aria-expanded="false" title="更多阅读选项：级别/模块过滤、行号、时间戳、重复折叠、换行、复制、全选" aria-label="更多阅读选项">选项</button>
           </div>
+          <div class="pane-menu" id="panel-raw" hidden></div>
           <div class="pane-find" id="find-raw">
             <input type="search" id="search-raw" class="find-input" placeholder="搜索…" aria-label="在原始串口里搜索" autocomplete="off" spellcheck="false">
             <button type="button" id="regex-raw" class="tool-ico" aria-pressed="false" title="把搜索内容当正则表达式（无效正则立刻提示，不会卡住）" aria-label="正则搜索">.*</button>
@@ -476,8 +478,6 @@
             <span class="find-hits" id="hits-raw" aria-live="polite">0/0</span>
             <button type="button" id="exclude-raw" class="tool-ico excl-ico" aria-pressed="false" title="文本排除：匹配的行从这个窗口的显示里去掉（不删证据、不改文件，下载始终是完整文件）。条件在「选项」里填；已经填过时点一下 = 停用，再点一下 = 恢复" aria-label="文本排除，停用或启用">排除 <span class="excl-count" id="excludeCount-raw">0</span></button>
             <button type="button" id="errorsonly-raw" class="tool-ico" aria-pressed="false" title="只看错误：级别 [E] 以及未解析的结构化记录" aria-label="只看错误">错误</button>
-            <button type="button" id="menu-raw" class="tool-ico" aria-expanded="false" title="更多阅读选项：级别/模块过滤、行号、时间戳、重复折叠、换行、复制、全选" aria-label="更多阅读选项">选项</button>
-            <div class="pane-menu" id="panel-raw" hidden></div>
           </div>
         </div>
         <div class="term-view" id="term-raw">
@@ -515,7 +515,9 @@
               <a id="download-decoded" class="pane-link" aria-label="下载完整证据 decoded.log" download>下载</a>
               <span class="pane-stat" id="stat-decoded">0 行</span>
             </div>
+            <button type="button" id="menu-decoded" class="tool-ico" aria-expanded="false" title="更多阅读选项：级别/模块过滤、行号、时间戳、重复折叠、换行、复制、全选" aria-label="更多阅读选项">选项</button>
           </div>
+          <div class="pane-menu" id="panel-decoded" hidden></div>
           <div class="pane-find" id="find-decoded">
             <input type="search" id="search-decoded" class="find-input" placeholder="搜索…" aria-label="在解码日志里搜索" autocomplete="off" spellcheck="false">
             <button type="button" id="regex-decoded" class="tool-ico" aria-pressed="false" title="把搜索内容当正则表达式（无效正则立刻提示，不会卡住）" aria-label="正则搜索">.*</button>
@@ -524,8 +526,6 @@
             <span class="find-hits" id="hits-decoded" aria-live="polite">0/0</span>
             <button type="button" id="exclude-decoded" class="tool-ico excl-ico" aria-pressed="false" title="文本排除：匹配的行从这个窗口的显示里去掉（不删证据、不改文件，下载始终是完整文件）。条件在「选项」里填；已经填过时点一下 = 停用，再点一下 = 恢复" aria-label="文本排除，停用或启用">排除 <span class="excl-count" id="excludeCount-decoded">0</span></button>
             <button type="button" id="errorsonly-decoded" class="tool-ico" aria-pressed="false" title="只看错误：级别 [E] 以及未解析的结构化记录" aria-label="只看错误">错误</button>
-            <button type="button" id="menu-decoded" class="tool-ico" aria-expanded="false" title="更多阅读选项：级别/模块过滤、行号、时间戳、重复折叠、换行、复制、全选" aria-label="更多阅读选项">选项</button>
-            <div class="pane-menu" id="panel-decoded" hidden></div>
           </div>
         </div>
         <div class="log-lines" id="lines-decoded" role="region" aria-label="解码日志" tabindex="0"></div>

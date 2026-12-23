@@ -92,7 +92,14 @@ function backfillTerminalRows() {
   const source = app.log && app.log.sources ? app.log.sources.raw : null;
   const lines = source ? source.lines : [];
   if (!lines.length) return 0;
-  termApplyBytesInto(state, new TextEncoder().encode(`${lines.join("\n")}\n`));
+  // 按行交给同一个终端解释器。先拼成一块会丢掉每一行在证据里的到达时间。
+  const encoder = new TextEncoder();
+  for (const [index, text] of lines.entries()) {
+    const absolute = source.baseIndex + index;
+    state.nextTs = source.times.get(absolute) || "";
+    state.nextLn = absolute + 1;
+    termApplyBytesInto(state, encoder.encode(`${text}\n`));
+  }
   renderTerminalNow();
   return lines.length;
 }
@@ -126,8 +133,8 @@ function termFeedEvent(event, store) {
   // 只认实时字节块（`term/rx`）：按行重放要等换行，交互输入永远慢一拍。
   if (!event || event.dir !== "rx") return;
   // 行号/时间戳跟着块走：终端每一行要能对回证据（`data-ln`），丢了这个就只有文本。
-  if (event.line_no) state.nextLn = Number(event.line_no) || null;
-  if (event.ts) state.nextTs = String(event.ts);
+  state.nextLn = Number(event.line_no) || null;
+  state.nextTs = event.ts || "";
   if (event.bytes_hex) termApplyBytesInto(state, termHexBytes(event.bytes_hex));
   if (source === rawSource()) renderTerminalNow();
 }

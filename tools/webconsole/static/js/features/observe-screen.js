@@ -557,6 +557,8 @@ function renderDeviceStages(rows, focused) {
   if (!host || !grid) return;
   // 轮询与模式切换共用这条路径。后台保留各路日志和草稿，主窗口展示当前历史证据。
   const parallel = app.mode === "live" && rows.length >= 2;
+  if (grid.hidden !== parallel) app.readingEngaged = false;
+  if (!parallel) host.style.removeProperty("--stage-reading-offset");
   host.hidden = !parallel;
   grid.hidden = parallel;
   if (rows.length < 2) {
@@ -606,9 +608,6 @@ function renderDeviceStages(rows, focused) {
     const routeId = String(stage.dataset.instanceId || "");
     const row = rows.find((one) => one.id === routeId) || null;
     const buffer = (app.instanceLines && app.instanceLines[routeId]) || [];
-    const texts = buffer
-      .map((row) => (typeof row === "string" ? row : row && row.text))
-      .filter((one) => one !== null && one !== undefined);
     try {
       /* ⚠️ 容器每 2 s 重画：**已经把这一份工作区放在里面时不要再 `replaceChildren`** ——
          把根节点摘下来再挂回去，`.log-lines` 的 `scrollTop` 会归零，
@@ -619,7 +618,7 @@ function renderDeviceStages(rows, focused) {
       /* 只给**刚立起来**的那一份做一次回填（`app.instanceLines` 只留了最近 400 行）。
          之后新到的行走 SSE 事件那一路径 —— 与主工作区同一套 `settle`/贴尾规则。 */
       if (body.dataset.backfilled !== "1") {
-        syncRouteLines(`inst-${routeId}`, "raw", texts);
+        syncRouteLines(`inst-${routeId}`, "raw", buffer);
         body.dataset.backfilled = "1";
       }
       /* 证据归属（需求 §4）：这一份工作区的下载链接要指向**这一路自己**的会话；

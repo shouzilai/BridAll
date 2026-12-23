@@ -1622,8 +1622,7 @@ async function runDesktop(browser) {
 
   /* 克隆出来的那一份里**不许有点了没反应的按钮**：摆一排拿不动的控件比没有更糟。
      ⚠️ 白名单 = **已接的域**：搜索/筛选/暂停/全屏/下载/终端/命令输入行，
-        以及 `fold-`（收起/展开筛选行 —— 搜索框与「选项」都在那一行里，
-        它是整排阅读能力的入口；去掉它，「选项」就永远点不到）。 */
+        以及 `fold-`（收起/展开搜索与筛选）。 */
   const noDeadButtons = await page.evaluate(() => {
     const stages = Array.from(document.querySelectorAll('.device-stage'));
     const other = stages.find((stage) => stage.dataset.focused !== '1');
@@ -1673,8 +1672,8 @@ async function runDesktop(browser) {
   /* 阅读能力不许“看得见窗口、看不见选项”（用户 2026-11-18：「这些窗口怎么全部看不见
      之前『选项』功能了」）：克隆里每一条行流窗都要有**能打开**的「选项」面板，
      而且点其中一项要真的改到这一份的视图（不是摆一个点了没反应的按钮）。
-     ⚠️ 这一条盯的是「折叠筛选行按钮还在 / 那一行默认展开」——两者缺一个，
-        「选项」就永远点不到（`.pane-find` 默认是收起的）。 */
+     先按用户操作展开筛选，验证搜索与选项可以同时使用。 */
+  if (await page.getAttribute('#foldAll', 'aria-pressed') === 'true') await page.click('#foldAll');
   const cloneMenu = await page.evaluate(() => {
     const stages = Array.from(document.querySelectorAll('.device-stage'));
     const other = stages.find((stage) => stage.dataset.focused !== '1');
@@ -3305,6 +3304,58 @@ async function runNarrow(browser) {
  * 那时 `launch()` 只会说 "Executable doesn't exist"。而 Edge/Chrome 几乎一定在（`channel` 走它）。
  * 证据里必须写出**实际用的是哪一个** —— "跑过浏览器 E2E" 与 "到底在哪个浏览器里跑过" 不是一件事。
  */
+async function checkReading(page, grid) {
+  const measure = () => grid.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    return [document.getElementById('logWorkspace').getBoundingClientRect().top,
+      innerHeight - rect.bottom, rect.height].map(Math.round);
+  });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const before = await measure();
+  await page.click('#alignWorkspace');
+  const aligned = await measure();
+  await page.click('#alignWorkspace');
+  await page.waitForResponse(r => new URL(r.url()).pathname === '/api/state');
+  const again = await measure();
+  check('阅读位实际扩大日志区，重复点击和刷新保持对齐',
+    Math.abs(aligned[0]) <= 2 && Math.abs(aligned[1] - 4) <= 2 && aligned[2] > before[2]
+    && aligned.every((n,i) => Math.abs(n-again[i]) <= 1), JSON.stringify({before,aligned,again}));
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.waitForResponse(r => new URL(r.url()).pathname === '/api/state');
+  check('读完滚回连接区后轮询不抢位置', await page.evaluate(() => scrollY === 0));
+}
+
+async function checkTimestamp(pane, marker) {
+  const row = pane.locator('.log-line').filter({hasText:marker}).first();
+  await row.waitFor({timeout:5000});
+  const inspect = () => row.evaluate(el => [el.dataset.time, getComputedStyle(el, '::before').content]);
+  const menu = pane.locator('[id^="menu-raw"]');
+  const toggle = pane.locator('button:text-is("时间戳")');
+  check('窗头可直接打开阅读选项', await menu.isVisible());
+  await menu.click();
+  const on = await inspect();
+  await toggle.click();
+  const off = await inspect();
+  await toggle.click();
+  const restored = await inspect();
+  await menu.click();
+  check('时间戳实际显示、隐藏、恢复该行的毫秒时间', /^\d\d:\d\d:\d\d\.\d{3}/.test(on[0])
+    && on[1].includes(on[0].trim()) && off[1] === 'none' && restored[1] === on[1],
+    JSON.stringify({on,off,restored}));
+  await pane.locator('[id^="terminal-raw"]').click();
+  const term = pane.locator('.term-row').filter({hasText:marker}).first();
+  await term.waitFor({timeout:5000});
+  await menu.click();
+  await toggle.click();
+  const hidden = await term.evaluate(el => getComputedStyle(el, '::before').content);
+  await toggle.click();
+  const time = await term.evaluate(el => getComputedStyle(el, '::before').content);
+  check('终端也按开关显示回放行的时间', hidden === 'none' && on[0] && time.includes(on[0].trim()),
+    JSON.stringify({hidden,time}));
+  await menu.click();
+  await pane.locator('[id^="terminal-raw"]').click();
+}
+
 async function checkIndependentDevices(browser) {
   const ctx = await browser.newContext();
   try {
@@ -3346,6 +3397,18 @@ async function checkIndependentDevices(browser) {
     check('桌面并排命令框首屏可见', commands.length === 2
       && commands.every(([bottom,h,size]) => size && bottom <= h), JSON.stringify(commands));
     await shot(a, 'live-multiple.png');
+    const finds = a.locator('#deviceStages [id^="find-raw"]:visible');
+    check('并排筛选默认收起，选项留在窗头', await finds.count() === 0
+      && await a.locator('#deviceStages [id^="menu-raw"]:visible').count() === 2);
+    await a.click('#foldAll');
+    check('一次展开所有设备筛选', await finds.count() === 2);
+    await a.click('#foldAll');
+    check('一次收起所有设备筛选', await finds.count() === 0);
+    await a.locator('#deviceStages [id^="fold-raw"]').first().click();
+    check('单独展开一路时总开关同步', await finds.count() === 1 && await a.innerText('#foldAll') === '收起筛选行');
+    await a.click('#foldAll');
+    check('总开关能收起单独展开的一路', await finds.count() === 0);
+    await checkReading(a, a.locator('#deviceStages .log-grid').first());
     const state = await (await ctx.request.get(url + 'api/state')).json();
     const rows = state.observe.instances.filter(r => r.holding);
     check('服务器确认两路持有', rows.length === 2);
@@ -3415,12 +3478,21 @@ async function checkModeIsolation(a, b, rows) {
   await a.click('#sessionLoad');
   await a.locator('#offlineState').filter({hasText:history}).waitFor({timeout:5000});
   const markers = ['first-during-review', 'live-during-review'];
+  // 用已有的模拟回显覆盖终端实时接收。另一路保持行视图，随后再回放。
+  await pane(b, 0).locator('[id^="terminal-raw"]').click();
   for (const [i, marker] of markers.entries()) {
     const other = pane(b, i).locator('textarea[id^="observeCmdInput"]');
     await other.fill(marker);
     await other.press('Enter');
-    await pane(b, i).getByText(new RegExp('echo.*' + marker)).first().waitFor({timeout:5000});
+    await pane(b, i).locator(i === 0 ? '.term-row' : '.log-line')
+      .filter({hasText:new RegExp('echo.*' + marker)}).first().waitFor({timeout:5000});
   }
+  const echo = pane(b, 0).locator('.term-row').filter({hasText:markers[0]}).first();
+  check('终端新回显有时间且未串到另一路',
+    await echo.evaluate(el => /\d\d:\d\d:\d\d\.\d{3}/.test(getComputedStyle(el, '::before').content))
+    && !await pane(b, 1).locator('.log-line').filter({hasText:markers[0]}).count());
+  await pane(b, 0).locator('[id^="terminal-raw"]').click();
+  await checkTimestamp(pane(b, 1).locator('[id^="pane-raw"]'), markers[1]);
   await poll(a);
   check('离线只显示历史正文与对应下载', await a.isVisible('#logGrid')
     && !await a.isVisible('#deviceStages') && (await a.innerText('#lines-raw')).includes('demo run finished')
@@ -3437,6 +3509,7 @@ async function checkModeIsolation(a, b, rows) {
   await poll(a);
   check('回到实时保留独立草稿与后台回显', await drafts[0].inputValue() === 'draft-0'
     && await drafts[1].inputValue() === 'draft-1' && (await pane(a, 1).innerText()).includes('live-during-review'));
+  await checkTimestamp(pane(a, 0).locator('[id^="pane-raw"]'), markers[0]);
   for (const remaining of [1, 0]) {
     const [response] = await Promise.all([a.waitForResponse(r => r.url().endsWith('/api/observe/disconnect')), a.click('#observeDisconnect')]);
     const held = (await response.json()).observe.instances.filter(r => r.holding);
@@ -3527,6 +3600,10 @@ async function checkLiveIdentity(browser, width = 1280) {
     await page.waitForResponse(r => new URL(r.url()).pathname === '/api/state');
     check('轮询保持草稿和输入焦点', await page.inputValue('#observeCmdInput') === 'draft'
       && await page.locator('#observeCmdInput').evaluate(el => document.activeElement === el));
+    if (width >= 1200) {
+      await checkTimestamp(page.locator('#pane-raw'), 'try-again');
+      await checkReading(page, page.locator('#logGrid'));
+    }
     await page.click('#observeDisconnect');
     await waitForText(page, 'identChip', '上次连接', 5000);
     const offline = await position();

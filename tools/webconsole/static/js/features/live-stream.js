@@ -59,7 +59,13 @@ function noteInstanceLine(event) {
   if (!id) return;
   const buckets = app.instanceLines || (app.instanceLines = {});
   const rows = buckets[id] || (buckets[id] = []);
-  rows.push({ text: String(event.line || ""), ts: String(event.ts || "") });
+  if (event.continuation && rows.length) {
+    const last = rows[rows.length - 1];
+    last.text += String(event.line || "");
+    if (!last.ts) last.ts = event.ts || "";
+    return;
+  }
+  rows.push({ text: String(event.line || ""), ts: event.ts || "" });
   if (rows.length > INSTANCE_KEEP) rows.splice(0, rows.length - INSTANCE_KEEP);
 }
 
@@ -274,7 +280,7 @@ function applyEvent(event, touched) {
          ⚠️ 以前容器只靠每 2 s 从**有界缓冲**重推一遍（只留 400 行、推进用“看过多少条”记账）
             —— 到 400 行之后再也不推，屏幕上永远是最陈旧的那 400 行（用户 2026-11-18）。 */
       if (typeof pushInstanceLine === "function") {
-        pushInstanceLine(event.instance_id, "raw", event.line, { continuation: Boolean(event.continuation), defer });
+        pushInstanceLine(event.instance_id, "raw", event.line, { continuation: Boolean(event.continuation), ts: event.ts, defer });
       }
       // 终端视图只吃下一行的 `term`（实时字节块）：行事件再喂一次就会双喂（实测字符被打散）。
       break;
@@ -285,7 +291,7 @@ function applyEvent(event, touched) {
     case "decoded":
       add("decoded", feed(store, "decoded", event.line, event.ts, { defer, lineNo: event.line_no }));
       if (typeof pushInstanceLine === "function") {
-        pushInstanceLine(event.instance_id, "decoded", event.line, { defer });
+        pushInstanceLine(event.instance_id, "decoded", event.line, { ts: event.ts, defer });
       }
       break;
     case "app_events":

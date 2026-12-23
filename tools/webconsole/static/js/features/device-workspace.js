@@ -31,7 +31,7 @@
     const { WORKSPACE_ATTR, ID_REF_ATTRS, baseIdOf, scopedId } = models.workspace;
     const { SOURCE_IDS, SOURCE_BY_ID } = models.sources;
     const {
-      acceptItem, beijingClock, isWatched, lineTime, markRendered, resetView, trimSource,
+      acceptItem, appendMany, beijingClock, isWatched, lineTime, markRendered, resetView, trimSource,
       visibleItem, visibleLineText,
     } = models.log;
     const { createLogStore, setPaused, setFollowState } = models.store;
@@ -101,10 +101,7 @@
         part.remove();
       }
       /* 已接的域：**全屏**（只作用于这一份工作区自己）与**收起/展开筛选行**。
-         ⚠️ `fold-*` 必须留：搜索框、「选项」面板、排除、只看错误全都在那一行里，
-            而这一行的默认状态是**收起**（`prefs.folded` 默认 true）——
-            按钮一旦被剥掉，那一排阅读能力就彻底没入口（用户 2026-11-18：
-            “这些窗口怎么全部看不见之前『选项』功能了”）。
+         搜索和排除由折叠按钮展开，阅读选项常驻窗头。
          其余 `.fold-ico` 仍未接 ⇒ 不克隆（没接的控件不摆）。 */
       for (const button of Array.from(root.querySelectorAll(".fold-ico"))) {
         const id = String(button.id || "");
@@ -198,11 +195,10 @@
           trimSource, visibleItem, visibleLineText,
         },
         hooks: {
-          /* 终端视图、阶段卡片与指示器属于各自的功能域（这一份暂不接）。 */
           applyStageFilter: () => {},
           isAttached: () => true,
-          renderTerminalNow: () => {},
-          terminalOn: () => false,
+          renderTerminalNow: () => entry.terminal.renderTerminalNow(),
+          terminalOn: () => entry.terminal.terminalOn(),
           updateLogIndicators: () => scheduleRefresh(),
         },
       });
@@ -278,12 +274,12 @@
         models: models.searchFilter,
         hooks: {
           applyStageFilter: () => {},
-          renderTerminalNow: () => {},
+          renderTerminalNow: () => entry.terminal.renderTerminalNow(),
           renderView: (target, id) => entry.domFeature.renderView(target, id),
           /* 额外工作区的折叠/条件**不写回主偏好**：两份工作区互不污染。 */
           savePrefs: () => {},
           stageVisibleItems: () => [],
-          terminalOn: () => false,
+          terminalOn: () => entry.terminal.terminalOn(),
           updateLogIndicators: () => refreshControls(entry),
         },
       });
@@ -354,13 +350,11 @@
       for (const id of PINNED_WHEN_EMPTY) {
         entry.hints[id] = entry.domFeature.showEmptyHint(entry.dom(`pane-${id}`), EMPTY_HINTS[id]);
       }
-      /* 容器里的筛选行**默认展开**：「选项」面板、搜索框、排除、只看错误都在那一行里，
-         主工作区收起它是因为用户自己表过态（`prefs.folded`），而容器里从没有过默认值 ——
-         跟着主工作区抄一份“收起”，结果就是整排阅读能力默认不可见。
-         ⚠️ 只是这一份自己的 `view.folded`，不写回主偏好。 */
+      // 新设备沿用筛选偏好，之后逐窗调整只影响这一路。离线并排保留原来的展开行为。
       for (const id of ["raw", "decoded"]) {
         if (entry.store.sources[id]) {
-          entry.search.setFindFolded(entry.store, id, false, { persist: false });
+          const folded = name.startsWith("inst-") && entry.state.prefs.folded[id] !== false;
+          entry.search.setFindFolded(entry.store, id, folded, { persist: false });
         }
       }
       mounted.set(name, entry);
@@ -458,6 +452,7 @@
             /* 收起/展开筛选行：与主工作区同一个动作，但**不写主偏好**（这一份的折叠只属于它）。 */
             entry.search.setFindFolded(store, id, !source.view.folded, { persist: false });
             refreshControls(entry);
+            deps.hooks?.refreshFoldButton?.();
           });
         }
         if (source.regexBtn) {
@@ -754,10 +749,7 @@
       if (!entry) return 0;
       const source = entry.store.sources[sourceId];
       if (!source) return 0;
-      for (const text of lines) {
-        source.lines.push(String(text));
-        if (Array.isArray(source.seqs)) source.seqs.push(null);
-      }
+      appendMany(entry.store, sourceId, lines);
       const added = source.paused ? 0 : entry.domFeature.renderPending(entry.store, sourceId);
       /* 回填（或用户点了跳尾）之后要**真的停在尾巴上**：`renderPending` 只追加节点、
          不动滚动位置，回填完 `scrollTop` 还是 0 —— 接着来的第一行就“不在底部”，
@@ -765,8 +757,7 @@
       if (source.el && source.followTail) source.el.scrollTop = source.el.scrollHeight;
       /* 终端开着时，新到的行也要按终端语义接着回放（它只吃字节流，不吃行节点）。 */
       if (sourceId === "raw" && entry.terminal && entry.terminal.terminalOn()) {
-        entry.terminal.termApplyBytes(new TextEncoder().encode(`${lines.join("\n")}\n`));
-        entry.terminal.renderTerminalNow();
+        entry.terminal.backfillTerminalRows();
       }
       refreshControls(entry);
       return added;
@@ -778,7 +769,7 @@
      * ⚠️ `defer` 保留在签名里（调用方会传）但**不再参与判断**：新行一律只进模型、标脏，
      *    由 `scheduleRefresh()` 合并渲染 —— 逐行 settle 会把回放变成 O(n²)（见下面的注释）。
      */
-    function pushInstanceLine(instanceId, sourceId, text, { continuation = false } = {}) {
+    function pushInstanceLine(instanceId, sourceId, text, { continuation = false, ts } = {}) {
       const id = String(instanceId || "").trim();
       if (!id) return 0;                       // 没有实例号：不编一个“默认设备”出来
       const entry = mounted.get(`inst-${id}`);
@@ -803,6 +794,8 @@
       if (continuation && source.lines.length) {
         const index = source.lines.length - 1;
         source.lines[index] += line;
+        const absolute = source.baseIndex + index;
+        if (ts && !source.times.has(absolute)) source.times.set(absolute, ts);
         if (!source.paused) {
           setFollowState(entry.store, sourceId, follow);
           const el = source.el;
@@ -813,6 +806,8 @@
             && String(lastNode.dataset.src) === String(source.baseIndex + index);
           if (plainView && nodeIsThisLine) {
             entry.domFeature.appendLineBody(lastNode, source.lines[index], null);
+            const time = entry.domFeature.lineTimeLabel(source, absolute, source.lines[index]);
+            if (time) lastNode.dataset.time = `${time} `;
           } else if (!plainView) {
             const keep = el ? el.scrollTop : 0;
             entry.domFeature.renderView(entry.store, sourceId);
@@ -823,8 +818,7 @@
         refreshControls(entry);
         return 0;
       }
-      source.lines.push(line);
-      if (Array.isArray(source.seqs)) source.seqs.push(null);
+      appendMany(entry.store, sourceId, [line], ts);
       /* ⚠️ 新行**不在这里逐行 settle**。
          `settle` 里带裁剪：每来一行就把 5000 元素的 `lines` 数组 `splice` 一下、
          再扫一遍 DOM 删最旧的节点 —— 回放 N 行就是 O(N²)（实测：接上页面时回放 2600 行
@@ -872,13 +866,41 @@
       return true;
     }
 
+    function liveFinds() {
+      const finds = [];
+      if (state.mode !== "live") return finds;
+      for (const entry of mounted.values()) {
+        if (!entry.root.closest("#deviceStages:not([hidden])")) continue;
+        for (const id of ["raw", "decoded"]) {
+          if (entry.store.sources[id]?.findRow) finds.push({ entry, id });
+        }
+      }
+      return finds;
+    }
+
+    function allLiveFindsFolded() {
+      const finds = liveFinds();
+      return finds.length ? finds.every(({ entry, id }) => entry.store.sources[id].view.folded) : null;
+    }
+
+    function setLiveFindsFolded(folded) {
+      for (const { entry, id } of liveFinds()) {
+        entry.search.setFindFolded(entry.store, id, folded, { persist: false });
+      }
+    }
+
+    function feedTerminal(event) {
+      const entry = mounted.get(`inst-${event.instance_id}`);
+      if (entry) entry.terminal.termFeedEvent(event, entry.store);
+    }
+
     function keys() {
       return Array.from(mounted.keys());
     }
 
     return Object.freeze({
       domFor, lineCount, keys, mount, pushInstanceLine, pushLines, refreshControls, scopedClone,
-      setEvidence, setRoute,
+      allLiveFindsFolded, feedTerminal, setEvidence, setLiveFindsFolded, setRoute,
       syncLines, unmount,
     });
   }

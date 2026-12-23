@@ -1543,7 +1543,7 @@ body:has(#workbar[data-mode="live"]) #logGrid[data-mode="grid"] {
   --pane-body-min: min(calc(var(--log-lines) * var(--log-line-h)), var(--pane-body-max));
 }
 #deviceStages .device-stage-body > .log-grid {
-  height: max(330px, calc(100vh - var(--live-grid-top, 150px) - 18px));
+  height: max(330px, calc(100vh - var(--stage-reading-offset, calc(var(--live-grid-top, 150px) + 18px))));
 }
 #deviceStages .term-view { min-height: 0; }
 @media (max-width: 1044px) {
@@ -1564,6 +1564,7 @@ body:has(#workbar[data-mode="live"]) #logGrid[data-mode="grid"] {
   cursor: pointer;
 }
 .log-pane[data-collapsed="1"] .pane-find,
+.log-pane[data-collapsed="1"] .pane-menu,
 .log-pane[data-collapsed="1"] .log-lines,
 .log-pane[data-collapsed="1"] .cmd-dock,
 .log-pane[data-collapsed="1"] .pane-why,

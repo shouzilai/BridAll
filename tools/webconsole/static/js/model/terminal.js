@@ -31,14 +31,19 @@
   function termRowChars(state, index) {
     while (state.rows.length <= index) {
       state.rows.push([]);
-      state.lns.push(state.nextLn);
-      state.times.push(state.nextTs);
+      state.lns.push(null);
+      state.times.push(null);
     }
     return state.rows[index];
   }
 
   function termWriteChar(state, ch) {
     const chars = termRowChars(state, state.row);
+    // 换行只预留光标位置。首个字符才确定这一行来自哪次接收。
+    if (!chars.length) {
+      state.lns[state.row] = state.nextLn;
+      state.times[state.row] = state.nextTs;
+    }
     if (state.col > chars.length) {
       while (chars.length < state.col) chars.push(" ");
     }
@@ -61,6 +66,8 @@
 
   function termClearScreen(state) {
     state.rows = [[]];
+    state.lns = [null];
+    state.times = [null];
     state.row = 0;
     state.col = 0;
   }

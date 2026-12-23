@@ -667,6 +667,7 @@ const paneControls = createPaneControlsFeature({
   hooks: {
     /* 六样都是别的功能域的 const 别名（装配在前/后）⇒ 一律延迟取。 */
     evidenceSession: (...args) => observeScreen.evidenceSession(...args),
+    allLiveFindsFolded: () => deviceWorkspace.allLiveFindsFolded(),
     /* 收起筛选行要还给日志区的高度：写页面根这一个地方（额外工作区传空实现）。 */
     foldGain: (gain) => {
       const root = document.documentElement;
@@ -905,7 +906,10 @@ const deviceWorkspace = createDeviceWorkspaceFeature({
     /* 命令输入行的高度/折叠只认这三个纯函数。 */
     dock: { CMD_H_DEFAULT, CMD_H_MIN, clampCmdHeight },
   },
-  hooks: { statParts: (...args) => lineBase.statParts(...args) },
+  hooks: {
+    statParts: (...args) => lineBase.statParts(...args),
+    refreshFoldButton: () => paneControls.updateFoldButton(app.log),
+  },
 });
 
 
@@ -1442,7 +1446,10 @@ const liveStream = createLiveStreamFeature({
     useLiveStageBatch: (...args) => stagePane.useLiveStageBatch(...args),
     renderObserve: (...args) => liveTestPanel.renderObserve(...args),
     renderTestResults: (...args) => runs.testResults(...args),
-    termFeedEvent: (...args) => terminalView.termFeedEvent(...args),
+    termFeedEvent: (event, store) => {
+      terminalView.termFeedEvent(event, store);
+      deviceWorkspace.feedTerminal(event);
+    },
   },
 });
 const {
@@ -2165,8 +2172,9 @@ function boot() {
   if ($("foldAll")) {
     $("foldAll").addEventListener("click", () => {
       const store = app.log;
-      const allFolded = SOURCE_IDS.every((id) => store.sources[id].view.folded);
-      setAllFindsFolded(store, !allFolded);
+      const folded = !paneControls.allFindsFolded(store);
+      deviceWorkspace.setLiveFindsFolded(folded);
+      setAllFindsFolded(store, folded);
     });
   }
   wirePaneRails(app.log);
