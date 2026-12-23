@@ -111,6 +111,10 @@
     if (!source) return 0;
     let added = 0;
     for (const entry of lines) {
+      // 分路实时行和首次回填都可能从证据中途开始。先确定基准，再按绝对行号保存时间。
+      if (entry?.lineNo != null) {
+        applyStreamFrame(source, streamLineFrame(source, entry.lineNo, source.lines.length, false));
+      }
       source.lines.push(appendLineText(entry));
       /* 派生视图逐行记下“这一行来自哪条 io 事件”（`eventSeq`）：一条事件画出多行时只有第一行带
        * 事件号（其余行是同一件事的续行，没有自己的事件）—— 不拿第一行的事件号冒充它们。 */

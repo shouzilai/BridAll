@@ -195,6 +195,8 @@
     if (state.rows.length > TERM_MAX_ROWS) {
       const drop = state.rows.length - TERM_MAX_ROWS;
       state.rows.splice(0, drop);
+      state.lns.splice(0, drop);
+      state.times.splice(0, drop);
       state.row = Math.max(0, state.row - drop);
     }
   }

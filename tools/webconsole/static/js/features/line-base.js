@@ -105,10 +105,10 @@ function feed(
    * 阶段卡上四窗只动一个）。
    * 没给行号的流（老服务 / 旧录音）保持老行为：空行不占位。 */
   if (!rows.length && numbered) rows.push("");
-  const added = appendMany(store, id, rows, ts, event_seq);
-  if (added > 0 && source) {
+  if (rows.length && source) {
     applyStreamFrame(source, streamLineFrame(source, lineNo, rowsBefore, continuation));
   }
+  const added = appendMany(store, id, rows, ts, event_seq);
   return defer ? added : settle(store, id, added);
 }
 

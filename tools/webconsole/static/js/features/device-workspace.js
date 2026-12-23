@@ -769,7 +769,7 @@
      * ⚠️ `defer` 保留在签名里（调用方会传）但**不再参与判断**：新行一律只进模型、标脏，
      *    由 `scheduleRefresh()` 合并渲染 —— 逐行 settle 会把回放变成 O(n²)（见下面的注释）。
      */
-    function pushInstanceLine(instanceId, sourceId, text, { continuation = false, ts } = {}) {
+    function pushInstanceLine(instanceId, sourceId, text, { continuation = false, ts, lineNo } = {}) {
       const id = String(instanceId || "").trim();
       if (!id) return 0;                       // 没有实例号：不编一个“默认设备”出来
       const entry = mounted.get(`inst-${id}`);
@@ -818,7 +818,7 @@
         refreshControls(entry);
         return 0;
       }
-      appendMany(entry.store, sourceId, [line], ts);
+      appendMany(entry.store, sourceId, [{ text: line, ts, lineNo }]);
       /* ⚠️ 新行**不在这里逐行 settle**。
          `settle` 里带裁剪：每来一行就把 5000 元素的 `lines` 数组 `splice` 一下、
          再扫一遍 DOM 删最旧的节点 —— 回放 N 行就是 O(N²)（实测：接上页面时回放 2600 行

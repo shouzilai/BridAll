@@ -499,17 +499,15 @@ function renderInstanceList(observe) {
     line.setAttribute("aria-selected", current ? "true" : "false");
     // roving tabindex：Tab 键只停在“正在看的那一路”上，其余靠方向键（浏览器与读屏器的惯例）。
     line.tabIndex = current ? 0 : -1;
-    /* 这一路**自己**收了多少行（页面按 SSE 的实例号分路留下来的那份缓冲）。
-       还没有行时不写“0 行”：标签上挂一个 0 会让人以为“这一路什么也没收到”。 */
+    // 只知道页面保留的最近一段，不能把缓存长度说成整个会话的总行数。
     const mine = (app.instanceLines && app.instanceLines[row.id]) || [];
-    line.textContent = (row.port || row.label) + (mine.length ? ` · ${mine.length} 行` : "");
+    line.textContent = row.label + (mine.length ? ` · 近 ${mine.length} 行` : "");
     line.setAttribute("aria-label", `${line.textContent} · ${row.state || "未知"}`);
     line.title = [
       row.label,
       row.state,
-      mine.length ? `${mine.length} 行` : "",
+      mine.length ? `页面缓存 ${mine.length} 行` : "",
       `RX ${row.rx} B / TX ${row.tx} B`,
-      current ? "页面正在看这一路" : "点一下（或方向键）：页面改看这一路",
     ]
       .filter((part) => String(part || "").trim())
       .join(" · ");
@@ -519,8 +517,8 @@ function renderInstanceList(observe) {
     stop.className = "observe-instance-stop";
     stop.dataset.instanceId = row.id;
     stop.textContent = "✕";
-    stop.setAttribute("aria-label", `断开${row.label}（只停这一路）`);
-    stop.title = `断开这一路：只停 ${row.id}（${row.port || row.label}），其它路照旧`;
+    stop.title = `断开 ${row.label}`;
+    stop.setAttribute("aria-label", stop.title);
     item.appendChild(stop);
     fragment.appendChild(item);
   }

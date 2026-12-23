@@ -399,7 +399,8 @@
       out.push({
         id,
         port: String(row.port || ""),
-        label: String(row.label || row.device_key || row.port || id),
+        // 实时窗口按通信口区分同型号设备。此处只命名连接，不判定设备身份。
+        label: String(row.port || row.label || row.device_key || id),
         state: String(row.state_label || row.state || ""),
         /* 原始状态码（`connected` / `closed` …）：页面靠它判断能不能把键盘交给这一路。 */
         stateCode: String(row.state || ""),

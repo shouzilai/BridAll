@@ -97,7 +97,7 @@ function backfillTerminalRows() {
   for (const [index, text] of lines.entries()) {
     const absolute = source.baseIndex + index;
     state.nextTs = source.times.get(absolute) || "";
-    state.nextLn = absolute + 1;
+    state.nextLn = source.baseTrust === "exact" ? absolute + 1 : null;
     termApplyBytesInto(state, encoder.encode(`${text}\n`));
   }
   renderTerminalNow();

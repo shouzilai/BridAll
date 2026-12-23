@@ -3304,7 +3304,7 @@ async function runNarrow(browser) {
  * 那时 `launch()` 只会说 "Executable doesn't exist"。而 Edge/Chrome 几乎一定在（`channel` 走它）。
  * 证据里必须写出**实际用的是哪一个** —— "跑过浏览器 E2E" 与 "到底在哪个浏览器里跑过" 不是一件事。
  */
-async function checkWheelBoundary(page, target, label, delta, reduced = false) {
+async function checkWheelBoundary(page, target, label, delta, expectNudge = true) {
   const expected = delta < 0 ? 'edge-nudge-up' : 'edge-nudge-down';
   await target.hover();
   const before = await target.evaluate((el, down) => {
@@ -3322,8 +3322,8 @@ async function checkWheelBoundary(page, target, label, delta, reduced = false) {
   await page.mouse.wheel(0, delta);
   await page.waitForTimeout(260); // 覆盖一次动画和触控板限频间隔
   const after = await page.evaluate(() => window.readWheelProbe());
-  check(label + '滚到边界不带动页面，反馈符合动效设置',
-    before === after.pageY && after.nudges.join() === (reduced ? '' : expected),
+  check(label + '滚动不带动页面，边界提示正确',
+    before === after.pageY && after.nudges.join() === (expectNudge ? expected : ''),
     JSON.stringify({before,after}));
   await page.evaluate(y => window.scrollTo(0, y), before);
 }
@@ -3333,7 +3333,7 @@ async function checkPaneWheels(page, grid) {
   await checkWheelBoundary(page, raw, '原始串口顶部', -240);
   await checkWheelBoundary(page, raw, '原始串口底部', 240);
   await page.emulateMedia({reducedMotion:'reduce'});
-  await checkWheelBoundary(page, raw, '减少动态效果时', -240, true);
+  await checkWheelBoundary(page, raw, '减少动态效果时', -240, false);
   await page.emulateMedia({reducedMotion:'no-preference'});
   // 仅撑高测试页滚动区，模拟长日志，避免为滚轮测试向设备追加写入。
   const spacer = await page.addStyleTag({content:'.log-pane[data-source="raw"] .log-lines::after {content:"";display:block;height:200vh}'});
@@ -3344,6 +3344,8 @@ async function checkPaneWheels(page, grid) {
   const end = await raw.evaluate(el => [scrollY,el.scrollTop]);
   check('长日志可正常往上翻且页面原地不动', start[0] === end[0] && end[1] > 0 && end[1] < start[1],
     JSON.stringify({start,end}));
+  await checkWheelBoundary(page, grid.locator('[data-source="raw"] .pane-head'),
+    '正文在中间时窗头', -180, false);
   await spacer.evaluate(el => el.remove());
   if (await grid.getAttribute('id') === 'logGrid') return;
   for (const id of ['stage','decoded']) {
@@ -3410,6 +3412,34 @@ async function checkTimestamp(pane, marker) {
   await pane.locator('[id^="terminal-raw"]').click();
 }
 
+// 使用页面的真实模型验证裁剪，无需向设备发送长日志。
+function readingEvidence() {
+  const model = globalThis.PWModelTerminal;
+  const term = model.createTermState();
+  const encoder = new TextEncoder();
+  for (let n = 1; n <= model.TERM_MAX_ROWS + 2; n++) {
+    term.nextLn = n;
+    term.nextTs = 'time-' + n;
+    model.termApplyBytes(term, encoder.encode('row-' + n + '\n'));
+  }
+  const raw = globalThis.PWModelLogStore.createSourceState('raw');
+  const store = {sources:{raw}};
+  globalThis.PWModelLogSource.appendMany(store, 'raw', [
+    {text:'first', ts:'t42', lineNo:42}, {text:'second', ts:'t43', lineNo:43},
+  ]);
+  const labels = globalThis.PWModelObserve.instanceList({instances:[
+    {holding:true, instance_id:'a', label:'Board (debug + serial)', port:'port-A'},
+    {holding:true, instance_id:'b', label:'Board (debug + serial)', port:'port-B'},
+    {holding:true, instance_id:'c', label:'Board'},
+  ]}).map(row => row.label);
+  return {
+    trim:term.rows.length === term.times.length && term.rows.length === term.lns.length
+      && term.rows[0].join('') === 'row-4' && term.times[0] === 'time-4' && term.lns[0] === 4,
+    offset:raw.baseIndex === 41 && raw.times.get(41) === 't42' && raw.times.get(42) === 't43',
+    labels,
+  };
+}
+
 async function checkIndependentDevices(browser) {
   const ctx = await browser.newContext();
   try {
@@ -3418,6 +3448,10 @@ async function checkIndependentDevices(browser) {
     await a.goto(url + '#run=20260101-120000-demo-demo');
     // 参考链没有演示项目的指标解析器，历史文件存在也不能跨项目重算。
     await waitForText(a, 'lines-raw', 'demo run finished', 5000);
+    const evidence = await a.evaluate(readingEvidence);
+    check('终端裁剪同步保留时间和行号', evidence.trim);
+    check('分路回填按证据起始行保存时间', evidence.offset);
+    check('同型号设备按口区分，缺口时保留配置名', evidence.labels.join('|') === 'port-A|port-B|Board');
     const note = await a.innerText('#metricsNote');
     check('演示 run 装载成功并说明指标不可重算', /无法重算/.test(note)
       && !await a.isVisible('#runMessage'), note + await a.innerText('#runMessage'));
@@ -3466,6 +3500,13 @@ async function checkIndependentDevices(browser) {
     const state = await (await ctx.request.get(url + 'api/state')).json();
     const rows = state.observe.instances.filter(r => r.holding);
     check('服务器确认两路持有', rows.length === 2);
+    for (const row of rows) {
+      const stage = a.locator('#deviceStages [data-instance-id="' + row.instance_id + '"] .device-stage-head');
+      const stop = a.locator('.observe-instance-stop[data-instance-id="' + row.instance_id + '"]');
+      check('分栏和断开操作指向同一端口 ' + row.port,
+        await stage.innerText() === row.port + ' · ' + row.state_label
+        && await stop.getAttribute('aria-label') === '断开 ' + row.port);
+    }
     for (const [i, port] of ports.entries()) {
       const row = rows.find(r => r.port === port);
       const res = await ctx.request.get(url + 'api/state', {headers:{'X-Observe-Instance':row.instance_id}});

@@ -44,9 +44,12 @@ function edgeWheelTarget(el) {
     const scroller = pane
       ? event.target.closest(".log-lines, .term-lines, .result-list, .pane-menu, textarea")
       : el;
-    const edge = scroller ? wheelEdge(scroller, event.deltaY) : Math.sign(event.deltaY);
-    if (edge === null) return;
+    // 指针在窗头或留白处时，只有正文也已到边界才提示。
+    const body = scroller || el.querySelector(el.dataset.terminal === "1" ? ".term-lines" : ".log-lines");
+    const edge = wheelEdge(body || el, event.deltaY);
+    if (scroller && edge === null) return;
     event.preventDefault();
+    if (edge === null) return;
     edgeNudge(scroller || event.target.closest(".pane-head, .pane-empty, .pane-foot") || el, edge < 0);
   }, { passive: false });
   return el;
