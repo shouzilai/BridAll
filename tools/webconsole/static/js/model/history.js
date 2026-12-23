@@ -101,7 +101,7 @@
       rx: value(totals.rx_bytes, sizes.raw_bytes),
       rxChunks: hasTotals ? (totals.rx_chunks ?? null) : null,
       tx: hasTotals ? (totals.tx_bytes ?? 0) : null,
-      decodedLines: hasTotals ? (totals.decoded_lines ?? 0) : null,
+      decodedLines: value(totals.decoded_lines, sizes.decoded_lines),
     };
   }
 
@@ -143,7 +143,9 @@
       parts.push(`RX ${counts.rx} B${counts.fromTotals ? "" : "（文件）"}`);
     }
     if (counts.tx) parts.push(`TX ${counts.tx} B`);
-    if (counts.decodedLines === null) parts.push("还没结束");
+    if (counts.decodedLines === null) {
+      if (row.complete) parts.push("解码行数未知");
+    }
     else parts.push(counts.decodedLines ? `解码 ${counts.decodedLines} 行` : "没有解码");
     if (row.live) parts.push("进行中");
     else if (!row.complete) parts.push("没有结束记录");

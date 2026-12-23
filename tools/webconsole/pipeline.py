@@ -1188,6 +1188,8 @@ class Pipeline:
                     metrics_note = (
                         f"这份 run 不是当前项目跑的，指标无法重算（{type(error).__name__}: {error}）"
                     )
+        else:
+            metrics_note = "当前项目未提供事件或指标解析器，无法重算历史指标"
         with self._lock:
             live = bool(
                 self._run

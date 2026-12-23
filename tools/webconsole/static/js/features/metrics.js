@@ -157,7 +157,8 @@ function renderMetrics(metrics, mode = app.mode) {
   const keys = metricKeys(metrics);
   if (!metrics || !metrics.point_count || !keys.length) {
     // "没有指标记录"与"有记录但一个点都画不出来"是两件事，但都**说清原因**，不画空图。
-    if (note) note.innerHTML = '<span class="muted">本次捕获没有指标记录</span>';
+    const unavailable = metrics?.unavailable;
+    if (note) note.textContent = unavailable || "本次捕获没有指标记录";
     for (const pane of panes) {
       for (const select of [pane.pick, pane.window, pane.scale]) {
         if (select) select.disabled = true;
@@ -167,7 +168,10 @@ function renderMetrics(metrics, mode = app.mode) {
         delete pane.pick.dataset.signature;
       }
       if (pane.body) {
-        pane.body.innerHTML = '<p class="empty">没有可画的数据（事件流里没有 metric/dht/fs 记录）</p>';
+        const empty = document.createElement("p");
+        empty.className = "empty";
+        empty.textContent = unavailable ? "指标不可用" : "没有可画的数据（事件流里没有 metric/dht/fs 记录）";
+        pane.body.appendChild(empty);
       }
     }
     return;

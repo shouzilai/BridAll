@@ -158,7 +158,7 @@ async function loadRun(runId, { focus = true } = {}) {
   //    改成区间窗口，只取尾部一段。
   const windows = omittedWindows(detail, rangeWindow.RUN_EVIDENCE_FOR_PANE);
   loadRunSources(view, store, detail, windows.raw ? "" : await fetchRawEvidence(runId), windows);
-  renderMetrics(detail.metrics, "auto");
+  renderMetrics(detail.metrics ?? { unavailable: detail.metrics_note }, "auto");
   renderPanic(report ? report.panic : null, report ? report.fault_evidence : null);
   /* 用户口径（2026-10-11）：页脚那一行现在由**唯一一个写口**（2 s 轮询的 `refreshState`）
    * 维护（两个写入方抢同一行，屏幕上就会每 2 秒跳一次）。这里只把“这一趟的证据在哪”
