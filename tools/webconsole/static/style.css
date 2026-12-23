@@ -1130,8 +1130,10 @@ body.dock-resizing * { cursor: row-resize !important; }
   #serialRow select { width: 100%; }
   #liveRow { gap: 6px; }
 }
+/* workbar 和 main 是兄弟节点。把实时模式条件放在工作栏，避免每批日志插入
+   都触发 body 上的 :has()，连带重新检查整个工作区的样式。 */
 @media (max-width: 640px) {
-  body:has(#workbar[data-mode="live"]) #logGrid[data-mode="grid"] #pane-raw { order: -1; }
+  #workbar[data-mode="live"] ~ main #logGrid[data-mode="grid"] #pane-raw { order: -1; }
 }
 /* 自动验证那一屏的**主状态行**（“结果 PASS · 断言 … · 耗时 …”）：结果本身按语义上色 ——
    成功就是**那个绿**（与阶段卡、断言卡同一个 `--ok`），失败红、取消/未完成用 warn。
@@ -1578,7 +1580,7 @@ button.danger:hover:not(:disabled) { border-color: #a34b4b; color: #ffd0d0; }
 }
 .log-grid .log-pane { flex: 1 1 0; min-width: 0; }
 /* 单路和并排都为输入行留出首屏空间。用户主动设置的阅读位仍优先。 */
-body:has(#workbar[data-mode="live"]) #logGrid[data-mode="grid"] {
+#workbar[data-mode="live"] ~ main #logGrid[data-mode="grid"] {
   --pane-body-max: var(--pane-reading-h, max(250px, calc(100vh - var(--live-grid-top, 0px) - var(--pane-head-h) - 18px)));
   --pane-body-min: min(calc(var(--log-lines) * var(--log-line-h)), var(--pane-body-max));
 }

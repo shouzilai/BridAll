@@ -3683,6 +3683,11 @@ async function checkLiveIdentity(browser, width = 1280) {
     check('单设备默认直接在原始串口输入', await page.isVisible('#pane-raw #observeCmdInput'));
     await page.locator('#observeCmdInput').waitFor();
     const online = await position();
+    if (width <= 640) {
+      const firstPane = await page.locator('#logGrid .log-pane:visible').evaluateAll(panes =>
+        panes.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0]?.id);
+      check('窄屏单路优先显示原始串口', firstPane === 'pane-raw', firstPane);
+    }
     if (width >= 1280) {
       const rails = await page.locator('#logGrid .log-pane[data-collapsed="1"]:visible')
         .evaluateAll(nodes => nodes.map(el => el.offsetWidth));
