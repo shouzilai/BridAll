@@ -348,12 +348,8 @@ def judge_identity(
             "skipped", "identity_unavailable",
             "没有拿到设备自报 ⇒ 未核验（不判失败，也不冒充通过）",
         )
-    compared = [name for name in expectation.fields if name in observed]
-    if not compared:
-        return Verdict(
-            "skipped", "identity_unavailable",
-            "拿到了回答，但里面没有声明要比对的字段 ⇒ 未核验",
-        )
+    compared = [name for name in expectation.fields
+                if observed.get(name) is not None and str(observed[name]).strip()]
     disagreements = [
         f"{name}：期望 {expectation.values.get(name, '（未声明期望值）')!r}、"
         f"实测 {observed.get(name)!r}"
@@ -363,6 +359,10 @@ def judge_identity(
     ]
     if disagreements:
         return Verdict("fail", "identity_mismatch", "；".join(disagreements))
+    missing = [name for name in expectation.fields if name not in compared]
+    if missing:
+        return Verdict("skipped", "identity_unavailable",
+                       "设备未提供完整身份，未核验。缺少：" + "、".join(missing))
     missing_values = [name for name in compared if name not in expectation.values]
     detail = "核到 " + "、".join(compared) + "（来源：设备自报）"
     if missing_values:
