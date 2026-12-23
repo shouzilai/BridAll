@@ -303,6 +303,8 @@ class WebAssembly:
                     )
         try:
             self.runners.require(row.firmware_id)
+            if self.runners.requires_flash_confirmation(row.firmware_id) != row.requires_flash_confirmation:
+                issues.append(f"装配 {where!r} 的烧录确认门槛与 runner 不一致")
         except Exception as error:  # runner_registry.RunnerNotFound / KeyError 都算
             issues.append(f"装配 {where!r} 没有对应的 runner：{error}")
         if not self.observe.firmware_ids or row.firmware_id not in self.observe.firmware_ids:

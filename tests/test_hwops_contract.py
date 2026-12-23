@@ -271,6 +271,13 @@ def test_flash_gate() -> None:
         check("拒烧的故障码是稳定的", flash is not None and flash.fault == "flash_refused")
         check("拒烧之后一个字节都没写（没调用工具）", executor.called("demo.flash") == 0)
         check("整份操作的结论是 refused", report.result == "refused", report.result)
+        for confirm, overwrite in ((True, False), (False, True), ("false", True), (True, 1)):
+            report = run(declaration, resolve, executor, device,
+                         confirm_flash=confirm, allow_overwrite=overwrite)
+            check(f"烧录必须有两项布尔真值 {confirm!r}/{overwrite!r}",
+                  report.step("flash").fault == "flash_refused"
+                  and executor.called("demo.flash") == 0
+                  and report.confirm == {"flash": confirm is True, "allow_overwrite": overwrite is True})
 
 
 # ============================================================ 5. 身份四态

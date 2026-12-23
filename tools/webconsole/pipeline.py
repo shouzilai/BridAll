@@ -41,6 +41,7 @@ try:  # imported as a package (``webconsole.pipeline``)
     from . import device_registry
     #  / D4：烧录后的身份闭环要用的几样（都是 core）。
     from . import console_input
+    from .hwops_contract import missing_flash_consents
     from . import device_sniff as sniff_mod
     from . import identity
     from . import sniff_service
@@ -63,6 +64,7 @@ except ImportError:  # executed as a plain script
     import device_dialogue  # type: ignore[no-redef]
     import device_registry  # type: ignore[no-redef]
     import console_input  # type: ignore[no-redef]
+    from hwops_contract import missing_flash_consents
     import device_sniff as sniff_mod  # type: ignore[no-redef]
     import identity  # type: ignore[no-redef]
     import sniff_service  # type: ignore[no-redef]
@@ -851,23 +853,13 @@ class Pipeline:
                 return "没有装配字典库（拒绝猜字典）；raw.bin 保留，decoded.log 保持空"
             if self._decoder_or_none() is None:
                 return "没有装配解码器；raw.bin 保留，decoded.log 保持空"
-        if step == "upload" and not bool((self._run or {}).get("confirm_flash")):
-            # ：**没确认就不写芯片**。写成可审计的 skipped（而不是让整轮 FAIL）：
-            #    页面上不勾“确认烧录”时，这一轮仍然要在**板上现有镜像**上跑观察与断言
-            #    —— 那是可做的验证，而且“没烧”这件事必须留在证据里。
-            return (
-                "本轮没有显式的烧录确认（`confirm_flash=false`）⇒ 不写芯片："
-                "upload 记为可审计的 skipped，接着按**板上现有镜像**跑观察与断言"
-            )
-        if step == "upload" and bool(
-            self.project.run_default(
-                "skip_flash", False, suite=str((self._run or {}).get("suite") or "")
-            )
-        ):
-            return (
-                "这一套件声明跑在**现有镜像**上（skip_flash）⇒ 不烧录："
-                "upload 记为可审计的 skipped，理由留在证据里"
-            )
+        if step == "upload":
+            run = self._run or {}
+            if self.project.run_default("skip_flash", False, suite=str(run.get("suite") or "")):
+                return "套件声明使用现有镜像（skip_flash），跳过烧录"
+            missing = missing_flash_consents(run.get("confirm_flash"), run.get("allow_overwrite"))
+            if missing:
+                return "未取得本轮烧录授权，跳过烧录。缺少：" + "、".join(missing)
         if step == "assert" and self.project.assertions is None:
             return "项目包未提供 assertions；不对设备业务下判决"
         if (
@@ -1247,6 +1239,7 @@ class Pipeline:
         #    —— 于是一个 `confirm_flash=false` 的请求照样把板子烧了（真机量到的：
         #    日志里有 `Download OK!`，而请求说的是"不确认"）。
         confirm_flash: bool = False,
+        allow_overwrite: bool = False,
     ) -> dict[str, Any]:
         suite = (suite or "smoke").strip()
         target = (target or "a").strip().lower()
@@ -1332,6 +1325,8 @@ class Pipeline:
 
             manifest = self._build_run_manifest(suite, target, port, observe_seconds, reset)
             manifest["client"] = _normalize_client(client)
+            consent = {"confirm_flash": confirm_flash is True, "allow_overwrite": allow_overwrite is True}
+            manifest["run"].update(consent)
             # 本次 run 是否与设备聊过存储。写进 manifest 而不是留给断言去猜：
             # 崩溃演练的固件在 setup 里就崩了，它不可能有记录文件，也不应该被拿这个
             # 判失败（crash_drill.py 显式传 False）。
@@ -1393,7 +1388,7 @@ class Pipeline:
                 "observe_seconds": observe_seconds,
                 "reset_pulse": bool(reset),
                 # ：烧录确认（`_step_upload` 拿它当刹车；缺省 False = 不写芯片）
-                "confirm_flash": bool(confirm_flash),
+                **consent,
                 "set_clock": bool(set_clock),
                 "dump_records": bool(dump_records),
                 "clear_records": bool(clear_records),
@@ -2684,11 +2679,9 @@ class Pipeline:
         # ⚠️ ：**没显式确认就不写芯片。** 这一条必须在跑任何命令**之前**判：
         #    烧录是一个出去就收不回来的动作（真机实测：绕过它时板子已经被写过了）。
         #    拒绝时把责任说清 —— 是请求没确认，不是工具坏了。
-        if not bool(run.get("confirm_flash")):
-            raise StepFailure(
-                "没有显式的烧录确认（confirm_flash=false）⇒ 这一步没有执行，芯片**未被写入**；"
-                "要真烧请带 `confirm_flash: true` 重新发起"
-            )
+        refusal = self._skip_reason("upload")
+        if refusal:
+            raise StepFailure(refusal)
         # esptool holds COM<n> for the duration of the upload, so mark ownership
         # explicitly; otherwise the port probe reports someone *else* is using it.
         self.devices.set_owner(run["target"], "webapp")

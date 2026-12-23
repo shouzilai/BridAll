@@ -893,7 +893,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                     run_target = self.server._run_target(selection, body.get("device"))
                     result = self.pipeline.start(
                         selection.firmware_id,
-                        confirm_flash=bool(body.get("confirm_flash", False)),
+                        confirm_flash=body.get("confirm_flash") is True,
+                        allow_overwrite=body.get("allow_overwrite") is True,
                         suite=selection.suite,
                         target=selection.device_key,
                         run_target=run_target,
@@ -2732,7 +2733,10 @@ def build_live_assembly(
     # 先建 registry：观察会话要拿它的 `active_run_port` 当闸门、拿 `emit` 当广播出口。
     runners = runner_registry.RunnerRegistry(
         tuple(
-            runner_registry.Runner(chain.firmware_id, pipe) for chain, pipe in rows
+            runner_registry.Runner(
+                chain.firmware_id, pipe,
+                requires_flash_confirmation=bool(chain.profile.pipeline_allowed),
+            ) for chain, pipe in rows
         ),
         primary=rows[0][0].firmware_id,
     )

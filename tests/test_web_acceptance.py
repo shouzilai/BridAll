@@ -3536,9 +3536,90 @@ def check_structure_gates() -> None:
     check("跨域依赖点的都是那个域导出的名字", not missing_exports, "；".join(missing_exports))
 
 
+def flash_fixture(work: Path):
+    """用不存在的工具和内存串口装配可运行链。保留真实 HTTP、登记、启动和 manifest。"""
+    import telink_target as target
+
+    previous = bench_config.active()
+    try:
+        env = target.ENV_VARS
+        bench_setup.install_from(root=work, environ={
+            env["telink_script"]: str(work / "fake-script"),
+            env["powershell"]: str(work / "fake-shell"),
+            env[target.FIRMWARE_ID]: str(work),
+            env[target.DEVICE_KEY + ".port"]: PORT_GENERIC,
+        })
+        assembled = console_server.build_live_assembly(
+            work / "runs", sessions_dir=work / "sessions", imports_dir=work / "imports",
+            transport=FakeTransport({}).as_transport(), sniff_dir=work / "sniff",
+        )
+    finally:
+        bench_config.install(previous)
+    row = next(item for item in assembled.assemblies if item.requires_flash_confirmation)
+    # 仅接受启动，绝不执行构建、上传或设备操作。
+    row.pipeline._execute = lambda run_id: None
+    return assembled, row
+
+
+def check_flash_consent() -> None:
+    from dataclasses import replace
+    from unittest.mock import patch
+    from pipeline import StepFailure
+
+    with tempfile.TemporaryDirectory() as folder:
+        assembled, row = flash_fixture(Path(folder))
+        pipe = row.pipeline
+        flags = assembled.runners._flash_confirmation
+        with patch.dict(flags, {row.firmware_id: False}):
+            check("装配自检能识别登记处遗漏的烧录门槛",
+                  any("runner" in p and "烧录" in p for p in assembled.problems()))
+        running = Running(assembled)
+        request = dict(target_id=row.target_id, firmware_id=row.firmware_id, suite=row.suites[0])
+        try:
+            with patch.object(pipe, "start", return_value={"run_id": "unexpected"}) as start:
+                for fields in ({}, {"confirm_flash": True}, {"allow_overwrite": True},
+                               {"allow_overwrite": True, "confirm_flash": "false"},
+                               {"allow_overwrite": 1, "confirm_flash": True},
+                               {"allow_overwrite": False, "confirm_flash": True},
+                               {"allow_overwrite": True, "confirm_flash": False}):
+                    start.reset_mock()
+                    status, reply = running.call("POST", "/api/run", request | fields)
+                    check(f"Web 烧录拒绝不完整或非布尔授权 {fields}",
+                          status == 403 and not start.called, f"{status} {reply}")
+                existing = replace(pipe.project, suite_run_defaults={row.suites[0]: {"skip_flash": True}})
+                with patch.object(pipe, "project", existing):
+                    status, _ = running.call("POST", "/api/run", request)
+                    check("已有镜像套件仍可免确认启动", status == 202)
+            both = {"confirm_flash": True, "allow_overwrite": True}
+            status, result = running.call("POST", "/api/run", request | both)
+            if not check("Web 双确认后进入真实编排启动", status == 202, str(result)):
+                return
+            pipe._thread.join(timeout=3)
+            run = pipe.store.read_json(result["run_id"], "manifest.json")["run"]
+            check("清单与实际编排各自保留两项授权",
+                  all(run.get(k) is True and pipe._run.get(k) is True for k in both))
+            check("双确认后上传步骤可执行", not pipe._skip_reason("upload"))
+            with patch.object(pipe, "_adapter", side_effect=AssertionError("不应触达烧录器")):
+                for field in both:
+                    with patch.dict(pipe._run, {field: "false"}):
+                        denied = False
+                        try:
+                            pipe._step_upload()
+                        except StepFailure:
+                            denied = True
+                        except AssertionError:
+                            pass
+                        check("执行前再次拒绝无效 " + field, denied and bool(pipe._skip_reason("upload")))
+                with patch.object(pipe, "project", existing):
+                    check("已有镜像套件即使确认也跳过上传", bool(pipe._skip_reason("upload")))
+        finally:
+            running.close()
+
+
 def main() -> int:
     print("Web 验收（无硬件、无 pyserial）")
     check_demo_pages()
+    check_flash_consent()
     check_live_without_bench()
     check_live_lifecycle()
     check_multi_device_instances()

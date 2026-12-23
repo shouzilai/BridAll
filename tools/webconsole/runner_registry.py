@@ -10,8 +10,10 @@ import threading
 from typing import Any, Iterable
 
 try:
+    from .hwops_contract import missing_flash_consents
     from .pipeline import RequestError
 except ImportError:  # executed beside the other webconsole modules
+    from hwops_contract import missing_flash_consents
     from pipeline import RequestError  # type: ignore[no-redef]
 
 
@@ -113,8 +115,12 @@ class RunnerRegistry:
         newest = max(snapshots, key=recency)
         return newest if recency(newest) else snapshots[0]
 
+    def requires_flash_confirmation(self, firmware_id: str) -> bool:
+        return self._flash_confirmation[firmware_id]
+
     def start(
-        self, firmware_id: str, *, confirm_flash: bool = False, **kwargs: Any
+        self, firmware_id: str, *, confirm_flash: bool = False, allow_overwrite: bool = False,
+        **kwargs: Any,
     ) -> dict[str, Any]:
         with self._lock:
             active = self._active()
@@ -122,7 +128,8 @@ class RunnerRegistry:
                 run = active.active_run_port() or {}
                 raise RequestError(f"已有 run {run.get('run_id', '?')} 正在执行", status=409)
             runner = self.require(firmware_id)
-            if self._flash_confirmation[firmware_id] and not confirm_flash:
+            missing = missing_flash_consents(confirm_flash, allow_overwrite)
+            if self.requires_flash_confirmation(firmware_id) and missing:
                 # 例外：**声明跑在现有镜像上**的套件（`skip_flash`）根本不会烧录：
                 # 不要求“逐次确认覆盖 Flash”，否则存储验收永远拿不到一次零烧录的 run 记录。
                 # ⚠️ 用 `getattr`：注册处是**薄路由**，不许假设每个 runner 都有 `.project`
@@ -136,16 +143,14 @@ class RunnerRegistry:
                 )
                 if not skip_flash:
                     raise RequestError(
-                        "此固件会覆盖设备 Flash；必须逐次明确确认后才能启动", status=403
+                        "此固件会覆盖设备 Flash，请逐次确认。缺少有效授权：" + "、".join(missing),
+                        status=403,
                     )
-            # ⚠️ **必须把确认位转发下去**。这里以前只把 `**kwargs` 交给 `runner.start`，
-        #    `confirm_flash` 被这一层吃掉了 —— 于是两道门槛各说各话：登记处认为
-        #    "已确认、放行"，编排拿到自己的默认值 False，又在 `_skip_reason("upload")`
-        #    里记一条"未确认 ⇒ 不烧"。真机现象就是：页面上勾了"我确认覆盖设备 Flash"，
-        #    仍然**必定跳过**烧录。只在为真时补进去：False 与编排的默认值等价，
-        #    不去打搅只收固定参数的测试替身。
-        if confirm_flash:
-            kwargs.setdefault("confirm_flash", True)
+        # 只转发明确授予的权限，缺省值在编排层仍为 False。
+        if confirm_flash is True:
+            kwargs["confirm_flash"] = True
+        if allow_overwrite is True:
+            kwargs["allow_overwrite"] = True
         return runner.start(**kwargs)
 
     def recorded_digests(self, run_id: str) -> dict[str, str]:

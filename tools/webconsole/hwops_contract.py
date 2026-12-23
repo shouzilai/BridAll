@@ -112,6 +112,13 @@ STEP_NAME_BRANCH = (
 )
 
 
+def missing_flash_consents(confirm_flash: object, allow_overwrite: object) -> tuple[str, ...]:
+    """两项操作都只接受显式 True。数字 1、非空字符串等不能授权。"""
+    return tuple(name for name, value in (
+        ("confirm_flash", confirm_flash), ("allow_overwrite", allow_overwrite),
+    ) if value is not True)
+
+
 def _nonempty(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
