@@ -669,7 +669,7 @@ def web_facts() -> bench_target.Facts:
         label=f"{TARGET_LABEL} · 只读观察",
         platform="telink",
         device_key=DEVICE_KEY,
-        device_label="Telink TL721X mesh-audio EVK（SWS 调试器 + USB CDC）",
+        device_label="TL721X",
         boundary="只读观察：不构建、不烧录、不动调制线（换固件请用 tools/sws-flash 那条路）",
         project_key=WEB_PROJECT_KEY,
         project_label=WEB_PROJECT_LABEL,

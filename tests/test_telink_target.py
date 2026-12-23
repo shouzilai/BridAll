@@ -76,6 +76,7 @@ def _without_telink_env():
 def test_declared_tools_and_registration() -> None:
     """登记表盖住每一个步骤；工具键都在声明里列过。"""
     reporter = Reporter(title="泰凌 装配形状")
+    reporter.check("设备短名只标型号", target.web_facts().device_label == "TL721X")
     for declaration in target.declarations():
         used = {step.adapter_id for step in declaration.steps}
         missing = sorted(used - set(target.ADAPTERS))
