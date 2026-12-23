@@ -3450,6 +3450,30 @@ async function checkModeIsolation(a, b, rows) {
   }
 }
 
+async function checkLiveIdentity(browser) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(12000);
+  try {
+    await page.goto(url);
+    await page.click('.mode-btn[data-mode="live"]');
+    await page.click('#sniffBtn');
+    await page.locator('#sniffCards .sniff-card:not(.pending) input:enabled').nth(1).waitFor();
+    const card = await cardByPort(page, declaredPort);
+    check('设备卡标明身份来自嗅探', (await card.innerText()).includes('嗅探已回应'));
+    await pickCard(page, card, '复核身份');
+    await page.click('#observeConnect');
+    await waitForText(page, 'identChip', '项目与构建号一致', 6000);
+    check('无解码能力不会误报字典不匹配', !await page.isVisible('#identDict')
+      && await page.innerText('#identDecode') === '解码不适用');
+    await page.click('#identDetailBtn');
+    check('详情披露复核范围', (await page.innerText('#identDetail')).includes('未核验构建产物'));
+    await page.click('#observeDisconnect');
+    await waitForText(page, 'identChip', '上次连接', 5000);
+    check('断开后计数悬停保留上次会话来源',
+      /上次会话.*TX [1-9]\d* B.*RX [1-9]\d* B/.test(await page.getAttribute('#observeCounters', 'title')));
+  } finally { await page.close(); }
+}
+
 async function checkFlashConsent(browser) {
   const page = await browser.newPage();
   page.setDefaultTimeout(5500);
@@ -3523,6 +3547,7 @@ async function launchBrowser() {
     await runDesktop(browser);
     await runNarrow(browser);
     await checkIndependentDevices(browser);
+    await checkLiveIdentity(browser);
     await checkFlashConsent(browser);
   } finally {
     await browser.close();

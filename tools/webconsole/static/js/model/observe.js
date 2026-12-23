@@ -197,7 +197,11 @@
   function observeCounters(observe) {
     const session = (observe && observe.session) || null;
     if (!session) {
-      return { tx: "TX —", rx: "RX —", title: "还没连过设备：没有计数" };
+      const last = observe?.last;
+      const title = last && last.tx_bytes != null && last.rx_bytes != null
+        ? `上次会话：TX ${last.tx_bytes} B · RX ${last.rx_bytes} B`
+        : "当前没有会话计数";
+      return { tx: "TX —", rx: "RX —", title };
     }
     const rx = Number(session.rx_bytes) || 0;
     const tx = Number(session.tx_bytes) || 0;

@@ -102,7 +102,9 @@ function renderSniffCards() {
     const unusable = !card.available;
     const firmwares = sniffCardFirmwares(card);
     const noFirmware = firmwares.length === 0;
-    const stateLabel = SNIFF_IDENTITY_LABEL[card.identity_state] || String(card.identity_state || "未知");
+    const stateLabel = app.mode === "live" && card.identity_state === "confirmed"
+      ? "嗅探已回应"
+      : SNIFF_IDENTITY_LABEL[card.identity_state] || String(card.identity_state || "未知");
     /* D8-R（§11.1）：卡片常驻**只有两层** ——
      *   ① `通信口 + 设备名称`：名称就是设备自报的两项（芯片 + 项目），一个字都没改造；
      *   ② `身份状态 + 软件版本`。
