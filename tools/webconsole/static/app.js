@@ -604,6 +604,7 @@ const { buildRunSources, eventLine, parseEventLog, resumeSource } = derivedViews
  */
 const storeDom = createStoreDomFeature({
   dom: (id) => document.getElementById(id),
+  groupRaw: store => store.sources === viewFor("live").sources,
   models: {
     SOURCE_BY_ID, acceptItem, beijingClock, isWatched, lineTime, markRendered, resetView, trimSource,
     visibleItem, visibleLineText,
@@ -634,18 +635,9 @@ const lineBase = createLineBaseFeature({
   },
   hooks: {
     updateLogIndicators: (...args) => paneControls.updateLogIndicators(...args),
-    /* DOM 层域装配在后 ⇒ 延迟取。
-       ⚠️ `renderView` 是**半行续写**（`continueLine` 把尾巴接在最后一行后）重画那一窗用的：
-       提取成功能域时漏了这个钩子 ⇒ 每来一条续行事件就在域里抛
-       “renderView is not a function”，而这个异常一路冒到 `refreshState` 的 catch，
-       把**整轮状态刷新**（按钮 / 广播水位 / 页脚）一起掐掉 —— 页面上只看到一句红色报错。 */
-    renderView: (...args) => storeDom.renderView(...args),
+    renderContinuation: (...args) => storeDom.renderContinuation(...args),
     rebuildSource: (...args) => storeDom.rebuildSource(...args),
     settle: (...args) => storeDom.settle(...args),
-    /* ⚠️ `continueLine`（半行续写）**靠它把改过的最后一行重画一遍**：漏了这一格，
-     *    续行只改了模型、DOM 停在那一行的第一截 —— 真机表现就是"敲字符只在行视图里
-     *    出现第一个字母，后面的都不见了"，而终端视图（走 `term` 字节块）一切正常。 */
-    renderView: (...args) => storeDom.renderView(...args),
     /* 区间窗口域与派生视图域装配在后 ⇒ 延迟取。 */
     cancelWindow: (...args) => rangeWindow.cancelWindow(...args),
     eventLine: (...args) => derivedViews.eventLine(...args),
@@ -696,6 +688,7 @@ const searchFilter = createSearchFilterFeature({
     totalHits, viewItems, viewText,
   },
   hooks: {
+    prepareSelection: storeDom.prepareSelection,
     updateLogIndicators: (...args) => paneControls.updateLogIndicators(...args),
     /* DOM 层域装配在后 ⇒ 延迟取。 */
     renderView: (...args) => storeDom.renderView(...args),
@@ -1357,6 +1350,7 @@ const locateScroll = createLocateScrollFeature({
   state: app,
   models: { SOURCE_BY_ID, locatePlan, paneFrameIssue, seqRowIndex, setSourceLines },
   hooks: {
+    prepareRows: storeDom.prepareRows,
     showMessage: (...args) => toast.showMessage(...args),
     stageBag: (...args) => logViews.stageBag(...args),
     /* 这两个是别的功能域的 const 别名（装配在后）⇒ 延迟取。 */

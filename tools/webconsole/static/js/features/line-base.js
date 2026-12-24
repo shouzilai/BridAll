@@ -18,7 +18,7 @@
       SOURCE_IDS, appendMany, applyStreamFrame, compileExclude, excludeActive, excludedCount,
       setSourceLines, streamLineFrame, toLines, windowNote,
     } = models;
-    const { cancelWindow, eventLine, rebuildSource, renderView, settle, updateLogIndicators } = hooks;
+    const { cancelWindow, eventLine, rebuildSource, renderContinuation, settle, updateLogIndicators } = hooks;
 
 /* ------------------------------------------- 流式行的**行号基准**（）
  *
@@ -227,9 +227,7 @@ function continueLine(store, id, text, ts, { lineNo = null } = {}) {
   if (source.paused) {
     source.needsRebuild = true;
   } else {
-    const scrollTop = source.el ? source.el.scrollTop : 0;
-    renderView(store, id);
-    if (source.el && !source.followTail) source.el.scrollTop = scrollTop;
+    renderContinuation(store, id);
   }
   updateLogIndicators(store);
   return 0;

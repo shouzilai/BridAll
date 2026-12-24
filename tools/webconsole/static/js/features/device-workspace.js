@@ -190,7 +190,7 @@
       entry.schedule = scheduleRefresh;
       entry.domFeature = createStoreDomFeature({
         dom,
-        groupRaw: name.startsWith("inst-"),
+        groupRaw: () => name.startsWith("inst-"),
         models: {
           SOURCE_BY_ID, acceptItem, beijingClock, isWatched, lineTime, markRendered, resetView,
           trimSource, visibleItem, visibleLineText,

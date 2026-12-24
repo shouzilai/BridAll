@@ -172,6 +172,7 @@ function markEventSeqRow(source, eventSeq) {
  */
 function markLineRange(source, plan) {
   if (!source.el || !plan) return false;
+  hooks.prepareRows?.(source.el);
   // 上一次定位的记号一次清完：`data-hit` = 被定位的证据**区间**，`data-center` = 区间里
   // 滚到窗口中间的**中心行**（两个都只给样式用，见 style.css 的 `--loc*`）。
   for (const node of source.el.querySelectorAll(".log-line[data-hit='1'], .log-line[data-center='1']")) {
@@ -207,6 +208,7 @@ function markLineRange(source, plan) {
 function centerLineInPane(paneId, index) {
   const source = app.log.sources[paneId];
   const host = $(`lines-${paneId}`);
+  hooks.prepareRows?.(host);
   const rows = host ? host.querySelectorAll(".log-line") : [];
   const row = rows[index];
   if (!source || !source.el || !row) return false;
@@ -220,6 +222,7 @@ function centerLineInPane(paneId, index) {
 function scrollLineIntoView(paneId, index) {
   const host = $(`lines-${paneId}`);
   if (!host || index < 0) return;
+  hooks.prepareRows?.(host);
   const rows = host.querySelectorAll(".log-line");
   const target = rows[index];
   if (!target) return;

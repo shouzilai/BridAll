@@ -122,6 +122,8 @@ function createRawWindow(source) {
 
   function park(block) {
     if (!block.firstElementChild || block === host.lastElementChild || !block.offsetHeight) return;
+    // 定位标记随行保留，下一次定位会先清掉旧标记并重新观察。
+    if (block.querySelector('[data-hit="1"]')) return;
     const start = Number(block.firstElementChild.dataset.src);
     const heights = Array.from(block.children, row => row.offsetHeight);
     gaps.set(block, { start, heights });
@@ -141,20 +143,21 @@ function createRawWindow(source) {
     for (const block of gaps.keys()) restore(block);
   }
 
+  function observeBlocks() {
+    observer.disconnect();
+    for (const block of host.children) {
+      if (block !== host.lastElementChild) observer.observe(block);
+    }
+  }
+
   // 原生拖选和“全选本窗口”都需要跨块的真实文本。保留现有选区端点所在的节点。
   function selectionChanged() {
     const selection = document.getSelection();
     const active = Boolean(selection && !selection.isCollapsed && selection.containsNode(host, true));
     if (active === selecting) return;
     selecting = active;
-    if (active) {
-      showAll();
-    } else {
-      observer.disconnect();
-      for (const block of host.children) {
-        if (block !== host.lastElementChild) observer.observe(block);
-      }
-    }
+    if (active) showAll();
+    else observeBlocks();
   }
   document.addEventListener("selectionchange", selectionChanged);
   selectionChanged(); // 第一块写满之前，用户可能已经开始拖选。
@@ -177,6 +180,11 @@ function createRawWindow(source) {
   }
   return {
     observer, trimGap, showAll,
+    prepareRows(el) {
+      if (el !== host) return;
+      showAll();
+      observeBlocks();
+    },
     dispose() {
       document.removeEventListener("selectionchange", selectionChanged);
       observer.disconnect();
@@ -190,6 +198,11 @@ function disposeRawWindow() {
   rawWindow = null;
 }
 
+function plainView(view) {
+  return !view.query && !view.dedupe && !view.exclude && !view.errorsOnly
+    && view.level === "all" && view.module === "all";
+}
+
 /* 只追加：既有节点（连同其中的选区）一个都不碰。
  * 过滤与折叠也走这条路 —— 被过滤掉的行根本不生成节点。 */
 function renderPending(store, id) {
@@ -198,8 +211,7 @@ function renderPending(store, id) {
   if (!host || source.rendered >= source.lines.length) return 0;
   const view = source.view;
   const fragment = document.createDocumentFragment();
-  const grouped = deps.groupRaw && id === "raw" && view.wrap && !view.query && !view.dedupe
-    && !view.exclude && !view.errorsOnly && view.level === "all" && view.module === "all"
+  const grouped = id === "raw" && deps.groupRaw?.(store) && view.wrap && plainView(view)
     && typeof IntersectionObserver === "function";
   let block = grouped ? host.lastElementChild : null;
   let appended = 0;
@@ -261,6 +273,31 @@ function renderView(store, id) {
   // 两套画法共用同一份视图状态，不能一边变了另一边停在旧画面上。
   if (id === "raw" && terminalOn()) renderTerminalNow();
   return appended;
+}
+
+// 续写可能包含退格或回车，按整行重算显示文本。普通视图无需触碰其他行的选区。
+function renderContinuation(store, id) {
+  if (!isAttached(store)) return;
+  const source = store.sources[id];
+  const { el, view } = source;
+  if (!el) return;
+  const index = source.lines.length - 1;
+  const absolute = source.baseIndex + index;
+  const node = view.tail?.node;
+  if (plainView(view) && node?.dataset.src === String(absolute) && el.contains(node)) {
+    view.tail.text = source.lines[index];
+    appendLineBody(node, view.tail.text, null);
+    const time = lineTimeLabel(source, absolute, view.tail.text);
+    if (time) node.dataset.time = time + " ";
+    else delete node.dataset.time;
+    if (source.followTail) el.scrollTop = el.scrollHeight;
+    if (id === "raw" && terminalOn()) renderTerminalNow();
+    return;
+  }
+  // 过滤、命中和折叠结果可能改变，沿用整窗重算。
+  const top = el.scrollTop;
+  renderView(store, id);
+  if (!source.followTail) el.scrollTop = top;
 }
 
 /* 整体装载（历史 run、切换 run、清空）时才允许清空重建。 */
@@ -360,8 +397,9 @@ function settle(store, id, added) {
 
     return Object.freeze({
       appendLineBody, buildLineNode, dropOldestNodes, highlighted, lineTimeLabel, pruneViewState,
-      rebuildSource, renderPending, renderView, settle, showEmptyHint, disposeRawWindow,
+      rebuildSource, renderContinuation, renderPending, renderView, settle, showEmptyHint, disposeRawWindow,
       prepareSelection: id => { if (id === "raw") rawWindow?.showAll(); },
+      prepareRows: el => rawWindow?.prepareRows(el),
     });
   }
 
