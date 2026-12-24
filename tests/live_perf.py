@@ -1,6 +1,7 @@
 """实时观察基线。仅在临时目录装配内存串口，由 Chromium 发起嗅探和连接。
 
 python tests/live_perf.py --ports 1 3 6 --rate 150 --seconds 45 --profile
+python tests/live_perf.py --ports 3 --rate 400 --seconds 20 --interact
 每路每秒 rate 行，默认每行 72 字节（含 CRLF），以 50 ms 为一批。
 """
 from __future__ import annotations
@@ -24,7 +25,7 @@ def make_line(port: int, seq: int, stamp: int, mixed: bool) -> bytes:
 
 
 def measure(work: Path, node: str, modules: str, count: int, rate: int, seconds: int,
-            profile: bool = False, mixed: bool = False) -> dict:
+            profile: bool = False, mixed: bool = False, interact: bool = False) -> dict:
     ports = tuple(f"socket://127.0.0.1:878{i}" for i in range(count))
     fake = fixtures.FakeTransport({p: fixtures.IDENTITY_LINE for p in ports}, enumerated=ports)
     bench = work / "bench.local.json"
@@ -38,7 +39,8 @@ def measure(work: Path, node: str, modules: str, count: int, rate: int, seconds:
     expected = [bytearray() for _ in ports]
     driver = Path(__file__).with_suffix(".js").resolve()
     config = {"url": f"http://127.0.0.1:{running.port}/", "ports": ports,
-              "lines": rate * seconds, "seconds": seconds, "profile": profile, "mixed": mixed}
+              "lines": rate * seconds, "seconds": seconds, "profile": profile, "mixed": mixed,
+              "interact": interact}
     try:
         with subprocess.Popen([node, str(driver), json.dumps(config)], cwd=work,
                               env=dict(os.environ, NODE_PATH=modules), stdout=subprocess.PIPE,
@@ -92,16 +94,20 @@ def main() -> int:
     parser.add_argument("--seconds", type=int, default=10)
     parser.add_argument("--profile", action="store_true", help="记录渲染、JS 堆和行数，多路至少 500 行时复验回读")
     parser.add_argument("--mixed", action="store_true", help="混合长短行和中文，验证换行与回读")
+    parser.add_argument("--interact", action="store_true", help="并排采集期间上翻、拖选和暂停，延迟含暂停时间")
     args = parser.parse_args()
     if min(args.seconds, args.rate) < 1 or max(args.ports) * args.seconds * args.rate > 1_000_000:
         parser.error("速率和时长须为正值，每组不超过一百万行")
+    if args.interact and min(args.ports) < 2:
+        parser.error("采集期间交互需要至少两路，例如 --ports 3 --rate 400 --seconds 20")
     node, modules, reason = find_playwright()
     if not node:
         parser.error(reason)
     failed = False
     for count in args.ports:
         with tempfile.TemporaryDirectory(prefix="live-perf-") as directory:
-            result = measure(Path(directory), node, modules, count, args.rate, args.seconds, args.profile, args.mixed)
+            result = measure(Path(directory), node, modules, count, args.rate, args.seconds,
+                             args.profile, args.mixed, args.interact)
             print(json.dumps(result, ensure_ascii=False), flush=True)
             if (not all(result["raw_match"]) or result["wrong_route"] or result["page_errors"]
                     or result["reordered"] or max(result["mounted"]) > result["limit"]

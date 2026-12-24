@@ -2,7 +2,7 @@
 'use strict';
 const fs = require('fs');
 const {chromium} = require('playwright');
-const {url, ports, lines, seconds, profile, mixed} = JSON.parse(process.argv[2]);
+const {url, ports, lines, seconds, profile, mixed, interact} = JSON.parse(process.argv[2]);
 
 // 只在投递前后取样。计时器是渲染进程累计值，堆大小是快照，不能当作进程内存。
 async function startProfile(page) {
@@ -76,6 +76,7 @@ function instrument({routes, lines}) {
   }
   requestAnimationFrame(frame);
   window.loadComplete = () => latencies.length === lines * routes.length;
+  window.loadProgress = index => lastSeq[index];
   window.finishLoad = () => {
     ended = true;
     monitors.forEach(m => m.disconnect());
@@ -92,19 +93,84 @@ function instrument({routes, lines}) {
   };
 }
 
+// 只用于交互回归，不将用户暂停计入正常收数基线。第二路作为独立的收数进度参照。
+async function readDuringLoad(page, routes) {
+  const pane = i => page.locator('#deviceStages [data-instance-id="' + routes[i] + '"]');
+  const raw = i => pane(i).locator('[id^="lines-raw--"]');
+  const button = name => pane(0).locator('[id^="' + name + '-raw--"]');
+  const limit = await page.evaluate(()=>globalThis.PWModelLogSource.MAX_LINES);
+  if (lines * (seconds - 5) / seconds < limit) throw Error('need at least 5 s of data after trimming starts');
+  // 依据已收到的序号等待，避免轮询恰好错过已回收的行。
+  await page.waitForFunction(n=>window.loadProgress(0)>=n, limit, {timeout:seconds*1000});
+  await raw(0).hover();
+  await page.mouse.wheel(0,-5400);
+  await page.waitForTimeout(350);
+  const anchor = () => raw(0).evaluate(host=>{
+    const box = host.getBoundingClientRect();
+    const row = document.elementFromPoint(box.left+20, box.top+70)?.closest('.log-line');
+    return [row?.dataset.src, row?.dataset.time, row?.getBoundingClientRect().top - box.top];
+  });
+  const before = await anchor();
+  await page.waitForTimeout(750);
+  const after = await anchor();
+  if (!before[0] || !before[1] || before[0]!==after[0] || before[1]!==after[1]
+      || Math.abs(before[2]-after[2])>1) throw Error('reading moved on append');
+  const box = await raw(0).boundingBox();
+  await page.mouse.move(box.x+15, box.y+40);
+  await page.mouse.down();
+  await page.mouse.move(box.x+210, box.y+155, {steps:12});
+  await page.mouse.up();
+  const selected = await page.evaluate(()=>getSelection().toString());
+  await page.waitForTimeout(400);
+  if (!selected || selected!==await page.evaluate(()=>getSelection().toString())) throw Error('drag lost');
+  await page.evaluate(()=>getSelection().removeAllRanges());
+  await button('tail').click();
+  await button('pause').click();
+  const last = () => raw(0).locator('.log-line').last().getAttribute('data-src');
+  const frozen = await last();
+  await page.waitForFunction(n=>window.loadProgress(1)===n, lines-1, {timeout:seconds*1000});
+  if (await last() !== frozen) throw Error('pause moved');
+  await button('pause').click();
+}
+
 // 在计时结束后复核保留行、跨屏选区、旧行定位与跳尾，期间不再注入数据。
 async function checkReading(page, route, limit) {
   const pane = page.locator('#deviceStages [data-instance-id="' + route + '"]');
   const host = pane.locator('[id^="lines-raw--"]');
   const control = name => pane.locator('[id^="' + name + '-raw--"]');
   const keep = Math.min(lines, limit);
-  const {query, skipped} = await host.evaluate((el, {keep, lines}) => {
+  const elHandle = await host.elementHandle();
+  const compact = async () => {
+    if (keep < 1500) return;
+    await page.waitForFunction(({el,keep})=>el.querySelectorAll('.log-line').length < keep/2,
+      {el:elHandle, keep}, {timeout:2500});
+  };
+  await compact();
+  const mounted = await host.locator('.log-line').count();
+  await host.hover();
+  await page.mouse.wheel(0,-800);
+  await page.waitForFunction(el => el.scrollHeight-el.scrollTop-el.clientHeight>100, elHandle);
+  const pageTop = await page.evaluate(()=>scrollY);
+  await host.evaluate(el=>{ el.scrollTop = 0; });
+  await page.waitForFunction(({el,seq})=>{
+    const first = el.querySelector('.log-line');
+    if (!first?.textContent.startsWith('PERF 0 '+seq+' ')) return false;
+    const offset = first.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    return offset >= 0 && offset <= 8 && first.offsetHeight > 0;
+  }, {el:elHandle,seq:lines-keep});
+  if (await page.evaluate(()=>scrollY) !== pageTop) throw Error('outer page moved');
+  await compact();
+  await control('menu').click();
+  await control('selectall').click();
+  await page.waitForFunction(n=>getSelection().toString().includes('PERF 0 '+n+' '), lines-1);
+  const query = await host.evaluate((el, {keep, lines}) => {
     const rows = [...el.querySelectorAll('.log-line')].filter(row=>row.textContent.startsWith('PERF '));
-    if (rows.length !== keep || rows.some((row,i)=>!row.textContent.startsWith('PERF 0 '+(lines-keep+i)+' '))) {
-      throw Error('retained sequence mismatch');
+    const bad = rows.findIndex((row,i)=>!row.textContent.startsWith('PERF 0 '+(lines-keep+i)+' '));
+    if (rows.length !== keep || bad !== -1) {
+      throw Error('retained sequence mismatch: '+JSON.stringify({count:rows.length, bad, actual:rows[bad]?.textContent}));
     }
-    const skipped = rows.filter(row => row.checkVisibility?.({contentVisibilityAuto:true}) === false).length;
     const selection = getSelection();
+    if (selection.toString().trim().split(/\r?\n/).length !== keep) throw Error('select all mismatch');
     const range = document.createRange();
     range.setStartBefore(rows[14]);
     range.setEndAfter(rows[333]);
@@ -115,19 +181,10 @@ async function checkReading(page, route, limit) {
     if (copy.length !== 320 || copy.some((line,i)=>line!==rows[i+14].textContent)) {
       throw Error('selection mismatch: ' + copy.length);
     }
-    return {query:rows[185].textContent.split(' ').slice(0,3).join(' ')+' ', skipped};
+    return rows[185].textContent.split(' ').slice(0,3).join(' ')+' ';
   }, {keep, lines});
-  await host.hover();
-  await page.mouse.wheel(0,-800);
-  await page.waitForFunction(el => el.scrollHeight-el.scrollTop-el.clientHeight>100, await host.elementHandle());
-  const pageTop = await page.evaluate(()=>scrollY);
-  await host.evaluate(el=>{ el.scrollTop = 0; });
-  await page.waitForFunction(el=>{
-    const top = el.getBoundingClientRect().top;
-    const first = el.querySelector('.log-line').getBoundingClientRect();
-    return first.top >= top && first.top <= top + 8 && first.height > 0;
-  }, await host.elementHandle());
-  if (await page.evaluate(()=>scrollY) !== pageTop) throw Error('outer page moved');
+  await compact();
+  if (await control('selectall').isVisible()) await control('menu').click();
   if (!await control('search').isVisible()) await control('fold').click();
   await control('regex').click();
   await control('search').fill('[');
@@ -162,7 +219,8 @@ async function checkReading(page, route, limit) {
   await page.waitForTimeout(300);
   const gap = await host.evaluate(el=>el.scrollHeight-el.scrollTop-el.clientHeight);
   if (gap > 8) throw Error('tail moved after layout: ' + gap);
-  return {selected:320, skipped};
+  await compact();
+  return {selected:320, retained:keep, mounted};
 }
 
 async function run() {
@@ -201,6 +259,7 @@ async function run() {
     await page.evaluate(instrument, {routes, lines});
     const finishProfile = profile ? await startProfile(page) : null;
     fs.writeFileSync('ready', '1');
+    if (interact) await readDuringLoad(page, routes);
     try {
       await page.waitForFunction(() => window.loadComplete(), null, {timeout:seconds*1000+10000, polling:100});
     } catch (error) {
@@ -208,10 +267,10 @@ async function run() {
     }
     const metrics = await page.evaluate(() => window.finishLoad());
     if (finishProfile) metrics.profile = await finishProfile();
-    if (profile && ports.length > 1 && lines >= 500) {
+    if ((profile || interact) && ports.length > 1 && lines >= 500) {
       metrics.reading = await checkReading(page, routes[0], metrics.limit);
     }
-    console.log(JSON.stringify({...metrics, page_errors:errors, chromium:browser.version()}));
+    console.log(JSON.stringify({...metrics, interact, page_errors:errors, chromium:browser.version()}));
   } finally {
     await browser.close();
   }
