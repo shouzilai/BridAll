@@ -248,6 +248,31 @@ async function checkReading(page, route, limit) {
   return {selected:320, retained:keep, mounted};
 }
 
+// 计时和证据比对的输入不变。停流后走页面事件入口，检验已交给各窗的行能否赶上下一帧。
+async function checkEchoFrame(page, routes) {
+  await page.evaluate(async ids => {
+    const hosts = ids.map(id => document.querySelector(
+      '#deviceStages [data-instance-id="' + id + '"] [id^="lines-raw--"]'));
+    for (const round of [1, 2]) {
+      for (const instance_id of ids) {
+        for (let i = 0; i < round; i++) {
+          globalThis.PWLogWorkspace.receive({kind:'raw', origin:'live', instance_id,
+            line:'echo ' + instance_id + ' ' + round + ' ' + i});
+        }
+      }
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      for (const [i, host] of hosts.entries()) {
+        const rows = [...host.querySelectorAll('.log-line')].slice(-round);
+        if (rows.length !== round || rows.some((row,j) =>
+          row.textContent !== 'echo ' + ids[i] + ' ' + round + ' ' + j)) {
+          throw Error('echo missing or misrouted on next frame: ' + ids[i]);
+        }
+        if (host.scrollHeight-host.scrollTop-host.clientHeight > 8) throw Error('echo not at tail');
+      }
+    }
+  }, routes);
+}
+
 async function run() {
   const origin = new URL(url).origin;
   if (new URL(url).hostname !== '127.0.0.1') throw Error('local fixture only');
@@ -295,6 +320,7 @@ async function run() {
     if ((profile || interact) && lines >= 500 && (ports.length > 1 || lines >= metrics.limit)) {
       metrics.reading = await checkReading(page, routes[0], metrics.limit);
     }
+    if ((profile || interact) && ports.length > 1) await checkEchoFrame(page, routes);
     console.log(JSON.stringify({...metrics, interact, page_errors:errors, chromium:browser.version()}));
   } finally {
     await browser.close();
