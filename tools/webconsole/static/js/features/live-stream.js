@@ -15,7 +15,7 @@
  * 阈值（`SHED_*`）在 `js/model/` 里定义 —— `createShedState()` 在 `app` 字面量里就被调用了。
  * 只有“高频行”事件才排队：控制类事件（开始/结束/步骤/断言/崩溃）必须**立刻**生效。
  *
- * 实现与原组合根**逐字相同**，依赖由 `createLiveStreamFeature()` 显式接收。
+ * 依赖由 `createLiveStreamFeature()` 显式接收。
  *
  * 装载顺序：sources → … → transport → 本文件 → app
  */
@@ -48,6 +48,10 @@
 
 /*: 每一路在页面上留多少行（只为显示与计数；证据在 `raw.bin` 里，不靠它）。 */
 const INSTANCE_KEEP = 400;
+// 一条原始行和少量终端字节。超过这个量的批次不走提前刷新。
+const EARLY_BATCH_LIMIT = 4;
+let earlyTimer = null;
+let nextEarlyAt = 0;
 
 /* 每实例一份“这一路看到了什么”的有界缓冲（MULTIOBS-001 / M3b）。
  *
@@ -79,7 +83,7 @@ function handleEvent(event) {
     app.queue = pushed.queue;
     app.shed = pushed.shed;
     updateShedIndicator();
-    scheduleFlush();
+    scheduleFlush(event);
     return;
   }
   // 顺序要紧：先把攒着的高频事件写完再处理这一条 ——
@@ -88,20 +92,38 @@ function handleEvent(event) {
   applyEvent(event, null);
 }
 
-function scheduleFlush() {
-  if (app.flushTimer) return;   // 已经排过了：这一批会一起写（**合并**就是在这里发生的）
-  app.flushTimer = setTimeout(() => {
-    app.flushTimer = null;
-    flushRealtime();
-  }, Math.max(SHED_FLUSH_MIN_MS, Math.round(app.shed.delayMs)));
+function scheduleFlush(event) {
+  // 始终保留原批次的截止时间。突发时取消提前刷新，不延后原有批次。
+  if (!app.flushTimer) {
+    app.flushTimer = setTimeout(flushRealtime,
+      Math.max(SHED_FLUSH_MIN_MS, Math.round(app.shed.delayMs)));
+  }
+  if (app.queue.length > EARLY_BATCH_LIMIT || event?.kind !== "raw") return;
+  const now = nowMs();
+  const sparse = now >= nextEarlyAt;
+  nextEarlyAt = Math.max(nextEarlyAt, now + SHED_FLUSH_MIN_MS);
+  if (!sparse || app.shed.delayMs > SHED_FLUSH_MIN_MS || event.replay ||
+      event.origin !== "live" || earlyTimer !== null) return;
+  // 下一轮事件循环再看队列，允许同一回显带上少量先到的终端字节。
+  earlyTimer = setTimeout(() => {
+    earlyTimer = null;
+    if (app.queue.length <= EARLY_BATCH_LIMIT && app.queue.every(item =>
+      item === event || (item.kind === "term" && item.origin === "live" && !item.replay))) {
+      flushRealtime();
+    }
+  }, 0);
+}
+
+function cancelFlushTimers() {
+  if (earlyTimer !== null) clearTimeout(earlyTimer);
+  earlyTimer = null;
+  if (app.flushTimer) clearTimeout(app.flushTimer);
+  app.flushTimer = null;
 }
 
 /* 把队列里的事件一次性交给模型，再**一次**落 DOM。返回写了多少条。 */
 function flushRealtime() {
-  if (app.flushTimer) {
-    clearTimeout(app.flushTimer);
-    app.flushTimer = null;
-  }
+  cancelFlushTimers();
   const drained = shedDrain(app.queue, app.shed);
   app.queue = drained.queue;
   let shed = drained.shed;
@@ -139,7 +161,10 @@ function flushRealtime() {
   if (touchedByStore.size) updateButtons();
   // 指标按**批**节流：一批最多画一次（数据本身仍然完整地留在证据文件里）。
   for (const [mode, payload] of metrics) applyMetrics(payload, mode);
-  shed = shedAfterFlush(shed, items.length, nowMs() - startedAt);
+  const finishedAt = nowMs();
+  // 连续大块之间也可能短暂停顿，避免下一块的首行单独触发一次渲染。
+  if (items.length > EARLY_BATCH_LIMIT) nextEarlyAt = finishedAt + 4 * SHED_FLUSH_MIN_MS;
+  shed = shedAfterFlush(shed, items.length, finishedAt - startedAt);
   shed.metricsSkipped = shed.metricsSkipped + metricsSkipped;
   app.shed = shed;
   updateShedIndicator();
@@ -404,10 +429,8 @@ function connectStream() {
 function resetShed() {
   app.queue = [];
   app.shed = createShedState();
-  if (app.flushTimer) {
-    clearTimeout(app.flushTimer);
-    app.flushTimer = null;
-  }
+  cancelFlushTimers();
+  nextEarlyAt = 0;
   updateShedIndicator();
   return app.shed;
 }

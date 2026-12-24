@@ -2,6 +2,7 @@
 'use strict';
 const fs = require('fs');
 const {chromium} = require('playwright');
+require('./live_stream_timing.js');
 const {url, ports, lines, seconds, profile, mixed, interact} = JSON.parse(process.argv[2]);
 
 // 只在投递前后取样。计时器是渲染进程累计值，堆大小是快照，不能当作进程内存。
