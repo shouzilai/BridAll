@@ -130,6 +130,8 @@ LOGGER_DIR = Path(__file__).resolve().parent.parent.parent
 DEFAULT_SESSIONS_DIR = LOGGER_DIR / SESSION_DIR_NAME
 
 OBSERVE_BAUD = 115200
+# 仅在显式输入后的短时间内加快显示，不据此认定任何字节是命令回应。
+INTERACTIVE_RX_WINDOW_S = 0.250
 
 #: 「原始串口」一行最多往 SSE 里带多少**原始字节**（十六进制编码前的字节数）。
 #: 页面的终端视图按这些字节重放光标与退格；超过这个量的行只带前一段并标
@@ -652,8 +654,7 @@ class ObserveSession:
         # 这一行的前多少字节已经推给窗口了（安静时先把"半行"显示出来，见 `_flush_idle_tail`）。
         self._line_shown = 0
         self._last_rx_mono: float | None = None
-        # "安静多久算一行"：阈值随波特率放宽（慢波特率下 30 ms 会盖不住一行，见 core_primitives）。
-        self._partial_idle_s = partial_idle_s(OBSERVE_BAUD)
+        self._last_input_mono: float | None = None
 
         # 多设备（MULTIOBS-001 / M1）：**一份连接 = 一个会话实例**。
         # 这里记下装配依赖，`clone()` 据此再造一份**空状态**的会话。共用的是
@@ -1171,6 +1172,8 @@ class ObserveSession:
                         "只有已连接时才能发送字节，请先连接",
                         status=409,
                     )
+            # 快速设备可能在 flush 返回前就回显。记录写前时刻，只在写成功后启用。
+            started = time.monotonic()
             try:
                 port.write(payload)
                 port.flush()
@@ -1181,6 +1184,8 @@ class ObserveSession:
                     f"写入串口失败：{type(error).__name__}: {error}", status=502
                 ) from error
             with self._lock:
+                if source in (TERMINAL_SOURCE, "command_text", "command_hex"):
+                    self._last_input_mono = started
                 self._tx_bytes += len(payload)
                 self._tx_messages += 1
                 self._last_tx_utc = utc_now()
@@ -1988,11 +1993,15 @@ class ObserveSession:
             buffer = self._line_buffer
             shown = self._line_shown
             last = self._last_rx_mono
-        if last is None:
+            sent = self._last_input_mono
+        if last is None or shown >= len(buffer):
             return
         idle_s = time.monotonic() - last
+        interactive = sent is not None and 0 <= last - sent <= INTERACTIVE_RX_WINDOW_S
+        # 按本次打开的实际波特率计算，慢串口仍保留至少 20 个字节的传输时间。
+        threshold = partial_idle_s(self.baud, minimum=READ_TIMEOUT_S) if interactive else partial_idle_s(self.baud)
         tail = idle_partial(
-            buffer, shown=shown, idle_s=idle_s, threshold_s=self._partial_idle_s
+            buffer, shown=shown, idle_s=idle_s, threshold_s=threshold,
         )
         if not tail:
             return
@@ -2267,6 +2276,7 @@ class ObserveSession:
             self._line_buffer = bytearray()
             self._line_shown = 0
             self._last_rx_mono = None
+            self._last_input_mono = None
         if buffer:
             # 已经当"半行"显示过的那一段不重画（`shown`），但身份/解码仍然用完整的那截。
             self._handle_line(bytes(buffer), shown=shown)

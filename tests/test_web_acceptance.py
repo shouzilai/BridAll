@@ -318,6 +318,82 @@ def check_live_without_bench() -> None:
         running.close()
 
 
+def check_partial_utf8() -> None:
+    """跨空读的未完成字符不得被提前消费；无效字节和最终截断仍可见。"""
+    from observe import ObserveSession
+    from pipeline import _LineCollector
+
+    for name, chunks, expected in (
+        ("跨段中文", [b"\xe8\xb0", b"\x83\xe8", b"\xaf\x95\n"], [("调", False), ("试", True)]),
+        ("四字节", [b"a\xf0", b"\x9f", b"\x8c", b"\x8d\n"], [("a", False), ("🌍", True)]),
+        ("非法字节", [b"\xff\xe8", b"x\n"], [("�", False), ("�x", True)]),
+        ("换行截断", [b"\xe8\xb0", b"\n"], [("�", False)]),
+        ("断开截断", [b"a\xe8\xb0"], [("a", False), ("�", True)]),
+    ):
+        live, run, decoded = [], [], []
+
+        def emit(kind, **event):
+            if kind == "raw":
+                live.append((event["line"], event["continuation"]))
+
+        session = ObserveSession(emit=emit)
+        port = session._port = object()
+        collector = _LineCollector(lambda line, continuation: run.append((line, continuation)),
+                                   lambda _: None, lambda line: decoded.append(line) or line)
+        for chunk in chunks:
+            session._on_rx(port, chunk)
+            collector.feed(chunk)
+            session._last_rx_mono = collector._last_rx_mono = time.monotonic() - 1
+            for _ in range(2):
+                session._flush_idle_tail(port)
+                collector.idle_flush()
+        session._flush_lines()
+        collector.flush()
+        check(f"半行 UTF-8 · {name}", live == run == expected and decoded == [b"".join(chunks)],
+              f"{live=} {run=} {decoded=}" if live != expected or run != expected else "")
+
+
+def check_interactive_idle() -> None:
+    """按输入、普通接收、换路和慢串口分别推进空读，不依赖系统调度速度。"""
+    from unittest.mock import patch
+    from observe import OBSERVE_CONNECTED, ObserveSession
+
+    def sample(action, *, elapsed=0.005, baud=115200, idle=0.012):
+        seen = []
+        def emit(kind, **event):
+            if kind == "raw":
+                seen.append(event["line"])
+
+        port = fake_target.FakePort("memory", baud)
+        session = ObserveSession(emit=emit, baud=baud)
+        session._port, session._state = port, OBSERVE_CONNECTED
+        with patch("observe.time.monotonic", return_value=10.0) as clock:
+            if action == "keys":
+                session.send_keys([{"key": "Enter"}])
+            elif action == "text":
+                session.send(mode="text", text="help")
+            elif action == "test":
+                session._write_tx(b"test", source="live_test", display="test")
+            elif action == "reset":
+                session.send_keys([{"key": "Enter"}])
+                session._flush_lines()
+            clock.return_value = 10.0 + elapsed
+            session._on_rx(port, b"prompt")
+            clock.return_value += idle
+            session._flush_idle_tail(port)
+            session._flush_idle_tail(port)
+        return seen
+
+    check("终端和命令框的短回应一次空读后可见且不重复",
+          sample("keys") == sample("text") == ["prompt"])
+    check("普通日志、受控命令、过期输入及新连接沿用普通等待",
+          sample(None) == sample("test") == sample("keys", elapsed=1) == sample("reset") == []
+          and sample(None, idle=0.035) == ["prompt"])
+    check("短等待不早于读周期，慢串口保留字符传输时间",
+          sample("keys", idle=0.005) == sample("keys", baud=1200, idle=0.04) == []
+          and sample("keys", baud=1200, idle=0.18) == ["prompt"])
+
+
 def check_live_lifecycle() -> None:
     """普通模式（配了候选口）：嗅探 → 连接 → 身份 → 断开 → 重连 + 不抢占。"""
     print("\n[3] 普通模式（有候选口）：嗅探 / 连接 / 身份 / 断开 / 重连 / 不抢占")
@@ -3702,6 +3778,8 @@ def main() -> int:
     check_live_identity_continuity()
     check_flash_consent()
     check_live_without_bench()
+    check_partial_utf8()
+    check_interactive_idle()
     check_live_lifecycle()
     check_multi_device_instances()
     check_multi_device_instances(recovery=True)

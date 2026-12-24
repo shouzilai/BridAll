@@ -14,8 +14,7 @@ split_complete_lines() 原来在 pipeline.py  ← 目标层（PlatformIO 编排�
 - `devices.utc_now` / `pipeline.split_complete_lines` 仍然可用，但已改成**转口**
   （`from .core_primitives import …`），所以老调用方一个都不用改；
   契约测试用 `is` 比对两个名字指向同一个函数对象，防止有人又抄一份。
-- 这个模块**不 import 任何东西**（连 `from __future__` 之外都没有），
-  所以它永远不会把目标层拖进 core。
+- 这个模块只依赖标准库，不把目标层拖进 core。
 
 两条不变量（都有测试）：
 
@@ -29,6 +28,7 @@ split_complete_lines() 原来在 pipeline.py  ← 目标层（PlatformIO 编排�
 
 from __future__ import annotations
 
+import codecs
 from datetime import datetime, timezone
 
 
@@ -107,7 +107,15 @@ def idle_partial(
     """
     if idle_s < threshold_s or shown >= len(buffer):
         return b""
-    return bytes(buffer[shown:])
+    tail = bytes(buffer[shown:])
+    if tail and tail[-1] >= 0x80:
+        # UTF-8 最多有 3 个字节待补齐。只检查末尾，已确定非法的字节照常交给
+        # 视图替换显示。未完成的字符留给下一段，换行或断开时由完整行路径收尾。
+        suffix = tail[-3:]
+        _, consumed = codecs.utf_8_decode(suffix, "replace", False)
+        if consumed < len(suffix):
+            return tail[:len(tail) - len(suffix) + consumed]
+    return tail
 
 
 def visible_line_remainder(line: bytes, shown: int = 0) -> bytes:
