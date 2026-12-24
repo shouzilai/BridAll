@@ -3637,6 +3637,36 @@ async function checkModeIsolation(a, b, rows) {
   }
 }
 
+async function checkSingleContinuation(page) {
+  // EchoTransport 分次回吐。等待半行已经可见，确保后续字节走续行路径。
+  const emit = async hex => {
+    const res = await page.request.post(new URL('/api/observe/send', url).href, {
+      data: {mode:'text', text:'@@RAW ' + hex, line_ending:'crlf'},
+    });
+    if (!res.ok()) throw Error('fixture write failed: ' + res.status());
+  };
+  await emit('4b4545500d0a50415254'); // KEEP\r\nPART
+  const rows = page.locator('#lines-raw .log-line');
+  const partial = rows.filter({hasText:/^PART$/});
+  await partial.waitFor();
+  const stamp = await partial.getAttribute('data-time');
+  const index = await partial.getAttribute('data-src');
+  await rows.filter({hasText:/^KEEP$/}).evaluate(row => {
+    const range = document.createRange();
+    range.selectNodeContents(row);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+  });
+  await emit('085820590d0a'); // 退格覆盖 T，补齐本行
+  const done = rows.filter({hasText:/^PARX Y$/});
+  await done.waitFor();
+  const selected = await page.evaluate(() => getSelection().toString());
+  check('单路续写保留旧行选区、原行号与时间，退格接在半行后',
+    selected === 'KEEP' && stamp && await done.getAttribute('data-time') === stamp
+    && await done.getAttribute('data-src') === index && !await partial.count(), JSON.stringify({selected,stamp,index}));
+  await page.evaluate(() => getSelection().removeAllRanges());
+}
+
 async function checkLiveIdentity(browser, width = 1280) {
   const page = await browser.newPage({ viewport: { width, height: 900 } });
   page.setDefaultTimeout(12000);
@@ -3731,6 +3761,7 @@ async function checkLiveIdentity(browser, width = 1280) {
     if (width >= 1200) {
       await checkTimestamp(page.locator('#pane-raw'), 'try-again');
       await checkReading(page, page.locator('#logGrid'));
+      await checkSingleContinuation(page);
     }
     await page.click('#observeDisconnect');
     await waitForText(page, 'identChip', '上次连接', 5000);

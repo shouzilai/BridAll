@@ -92,7 +92,7 @@ def main() -> int:
     parser.add_argument("--ports", type=int, choices=range(1, 7), nargs="+", default=[1, 3, 6])
     parser.add_argument("--rate", type=int, default=150)
     parser.add_argument("--seconds", type=int, default=10)
-    parser.add_argument("--profile", action="store_true", help="记录渲染、JS 堆和行数，多路至少 500 行时复验回读")
+    parser.add_argument("--profile", action="store_true", help="记录渲染、JS 堆和行数，单路达到保留上限或多路至少 500 行时复验回读")
     parser.add_argument("--mixed", action="store_true", help="混合长短行和中文，验证换行与回读")
     parser.add_argument("--interact", action="store_true", help="并排采集期间上翻、拖选和暂停，延迟含暂停时间")
     args = parser.parse_args()

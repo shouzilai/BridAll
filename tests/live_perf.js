@@ -135,9 +135,11 @@ async function readDuringLoad(page, routes) {
 
 // 在计时结束后复核保留行、跨屏选区、旧行定位与跳尾，期间不再注入数据。
 async function checkReading(page, route, limit) {
-  const pane = page.locator('#deviceStages [data-instance-id="' + route + '"]');
-  const host = pane.locator('[id^="lines-raw--"]');
-  const control = name => pane.locator('[id^="' + name + '-raw--"]');
+  const single = ports.length === 1;
+  const pane = page.locator(single ? '#logGrid' : '#deviceStages [data-instance-id="' + route + '"]');
+  const selector = name => single ? '#' + name + '-raw' : '[id^="' + name + '-raw--"]';
+  const control = name => pane.locator(selector(name));
+  const host = control('lines');
   const keep = Math.min(lines, limit);
   const elHandle = await host.elementHandle();
   const compact = async () => {
@@ -189,10 +191,10 @@ async function checkReading(page, route, limit) {
   await control('regex').click();
   await control('search').fill('[');
   await control('search').press('Enter');
-  await pane.locator('[id^="search-raw--"][data-error="1"]').waitFor();
+  await pane.locator(selector('search') + '[data-error="1"]').waitFor();
   await control('search').fill(query);
   await control('search').press('Enter');
-  await pane.locator('[id^="search-raw--"][data-error=""]').waitFor();
+  await pane.locator(selector('search') + '[data-error=""]').waitFor();
   await control('next').click();
   const visible = await host.evaluate(el=>{
     const row = el.querySelector('.log-line[data-current="1"]');
@@ -220,6 +222,29 @@ async function checkReading(page, route, limit) {
   const gap = await host.evaluate(el=>el.scrollHeight-el.scrollTop-el.clientHeight);
   if (gap > 8) throw Error('tail moved after layout: ' + gap);
   await compact();
+  if (single) {
+    // 用阶段卡实测保留区中部的屏外行，行号取证据坐标，不依赖当前 DOM 顺序。
+    const seq = lines - Math.floor(keep/2);
+    await page.evaluate(seq => {
+      const api = globalThis.PWLogWorkspace;
+      const source = api.store().sources.raw;
+      const i = source.lines.findIndex(s=>s.startsWith('PERF 0 '+seq+' '));
+      if (i < 0) throw Error('evidence row missing');
+      const n = source.baseIndex + i + 1;
+      api.receive({kind:'test_step', origin:'live', case_id:'perf-locate', label:'perf-locate',
+        evidence_refs:[{source:'raw',start_line:n-1,anchor_line:n,end_line:n+1}]});
+    }, seq);
+    await pane.locator('.stage').filter({hasText:'perf-locate'}).locator('.stage-locate').evaluate(b=>b.click());
+    await page.waitForFunction(({el,seq})=>{
+      const row = el.querySelector('.log-line[data-center="1"]');
+      if (!row?.textContent.startsWith('PERF 0 '+seq+' ')) return false;
+      const box = el.getBoundingClientRect(), hit = row.getBoundingClientRect();
+      return hit.bottom > box.top && hit.top < box.bottom;
+    }, {el:elHandle,seq});
+    await control('tail').click();
+    await compact();
+    if (await host.locator('.log-line[data-hit="1"]').count() !== 3) throw Error('lost evidence markers');
+  }
   return {selected:320, retained:keep, mounted};
 }
 
@@ -267,7 +292,7 @@ async function run() {
     }
     const metrics = await page.evaluate(() => window.finishLoad());
     if (finishProfile) metrics.profile = await finishProfile();
-    if ((profile || interact) && ports.length > 1 && lines >= 500) {
+    if ((profile || interact) && lines >= 500 && (ports.length > 1 || lines >= metrics.limit)) {
       metrics.reading = await checkReading(page, routes[0], metrics.limit);
     }
     console.log(JSON.stringify({...metrics, interact, page_errors:errors, chromium:browser.version()}));
