@@ -187,7 +187,16 @@
         entry.refreshQueued = true;
         setTimeout(() => { entry.refreshQueued = false; refreshControls(entry); }, 120);
       };
-      entry.schedule = scheduleRefresh;
+      // 正文不等控件重排。每个实例每帧最多补画一次，后台标签页停帧时由控件刷新兜底。
+      entry.lineFrame = null;
+      entry.schedule = () => {
+        scheduleRefresh();
+        if (entry.lineFrame !== null) return;
+        entry.lineFrame = requestAnimationFrame(() => {
+          entry.lineFrame = null;
+          settlePendingLines(entry);
+        });
+      };
       entry.domFeature = createStoreDomFeature({
         dom,
         groupRaw: () => name.startsWith("inst-"),
@@ -687,18 +696,22 @@
       }
     }
 
+    function settlePendingLines(entry) {
+      for (const id of SOURCE_IDS) {
+        const source = entry.store.sources[id];
+        // 与暂停恢复共用 settle，确保追加、裁剪和跟尾一起完成。
+        if (source && !source.paused && source.lines.length > source.rendered) {
+          entry.domFeature.settle(entry.store, id, source.lines.length - source.rendered);
+        }
+      }
+    }
+
     function refreshControls(entry) {
       if (!entry || !entry.controls) return;
+      settlePendingLines(entry);
       for (const id of SOURCE_IDS) {
         const source = entry.store.sources[id];
         if (!source) continue;
-        /* 还没画出来的行（批处理路径 / 暂停之后）：这一拍补画。
-           ⚠️ 必须是 `settle`而不是只 `renderPending`：`settle` 才带**行数上限裁剪**
-              （`MAX_LINES = 5000`）。只补画不裁剪的后果是实打实的：一台设备跑了十几分钟，
-              容器里那份 `原始串口` 长到 **7947 行 / 135105 px**，每 2 s 的补画都变成一次大扫除。 */
-        if (!source.paused && source.lines.length > source.rendered) {
-          entry.domFeature.settle(entry.store, id, source.lines.length - source.rendered);
-        }
         /* 跟尾的窗**每一拍都重新贴一次底**：三屏共用一份 DOM，切屏/重画期间这一份会被
            `display: none` 一段时间，而浏览器会把隐藏元素的 `scrollTop` 归零 ——
            回到可见之后没人再写过滚动位置，看起来就是“一直停在第 0 行 / 被顶到最上面”。
@@ -774,7 +787,7 @@
      * 一条行事件直接落到**它那一台**的窗口里（与主工作区同一条路径：先改模型、再 `settle`）。
      * @param {string} instanceId SSE 上的 `instance_id`（不带 `inst-` 前缀）
      * ⚠️ `defer` 保留在签名里（调用方会传）但**不再参与判断**：新行一律只进模型、标脏，
-     *    由 `scheduleRefresh()` 合并渲染 —— 逐行 settle 会把回放变成 O(n²)（见下面的注释）。
+     *    按帧合并渲染，避免逐行裁剪让回放变成 O(n²)。
      */
     function pushInstanceLine(instanceId, sourceId, text, { continuation = false, ts, lineNo } = {}) {
       const id = String(instanceId || "").trim();
@@ -831,8 +844,7 @@
          `settle` 里带裁剪：每来一行就把 5000 元素的 `lines` 数组 `splice` 一下、
          再扫一遍 DOM 删最旧的节点 —— 回放 N 行就是 O(N²)（实测：接上页面时回放 2600 行
          要把主线程堵 6.4 s，而 `domInteractive` 只有 161 ms，服务端 `/api/state` 才 48 ms）。
-         改法：进模型 → 标脏；由 `scheduleRefresh()` 合并（≤每 120 ms 一次）跑一次
-         `settle`（一次裁剪 + 一次渲染 + 一次贴尾）—— 与主工作区的批处理路径同一个口径。 */
+         同一帧到达的新行合在一起裁剪、渲染和贴尾。 */
       entry.schedule();
       return 0;
     }
@@ -869,6 +881,7 @@
       const name = String(key || "").trim();
       const entry = mounted.get(name);
       if (!entry) return false;
+      if (entry.lineFrame !== null) cancelAnimationFrame(entry.lineFrame);
       entry.domFeature.disposeRawWindow();
       if (entry.root && entry.root.parentNode) entry.root.parentNode.removeChild(entry.root);
       mounted.delete(name);
