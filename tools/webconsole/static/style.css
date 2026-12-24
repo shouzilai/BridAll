@@ -2003,11 +2003,6 @@ button.danger:hover:not(:disabled) { border-color: #a34b4b; color: #ffd0d0; }
 }
 /* 空行也是证据里的一行，不能塌成 0 高度。 */
 .log-line { min-height: var(--log-line-h); }
-/* 首块在裁剪，尾块在追加。中间整块才允许浏览器跳过屏外排版。 */
-.log-block:not(:first-child):not(:last-child) {
-  content-visibility: auto;
-  contain-intrinsic-block-size: auto calc(var(--block-rows) * var(--log-line-h));
-}
 
 /* 原始串口的终端视图（O14B）：按设备字节重放的显示层。
    ⚠️ 只是**另一种画法**：行模型、筛选、搜索与下载都不受影响；

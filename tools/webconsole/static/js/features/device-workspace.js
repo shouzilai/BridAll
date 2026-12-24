@@ -274,6 +274,7 @@
         state: entry.state,
         models: models.searchFilter,
         hooks: {
+          prepareSelection: entry.domFeature.prepareSelection,
           applyStageFilter: () => {},
           renderTerminalNow: () => entry.terminal.renderTerminalNow(),
           renderView: (target, id) => entry.domFeature.renderView(target, id),
@@ -410,11 +411,7 @@
           source.pauseBtn.addEventListener("click", () => {
             const paused = !source.paused;
             setPaused(store, id, paused);
-            if (!paused) {
-              /* 继续 = 补齐冻结期间到达的行（一行都不丢），再看要不要贴尾。 */
-              entry.domFeature.renderPending(store, id);
-              if (source.el && source.followTail) source.el.scrollTop = source.el.scrollHeight;
-            }
+            // 继续时由 refreshControls 一次补画并裁剪，停流后也不依赖下一批行。
             refreshControls(entry);
           });
         }
@@ -426,15 +423,20 @@
               （用户 2026-11-18 实测的真因）。往上一滚 = 在读旧行 ⇒ 不跟；
               再滚回底部 = 重新开始跟（判定仍是 `setFollowState` 那一份实现）。 */
         if (source.el) {
+          let wheelFrame = 0;
           source.el.addEventListener("wheel", (event) => {
             if (event.ctrlKey || !event.deltaY) return;
             const el = source.el;
-            if (event.deltaY < 0) setFollowState(store, id, false);
-            requestAnimationFrame(() => {
-              const bottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
-              setFollowState(store, id, bottom);
-              /* 记锚点：读旧行时靠它把位置放回去（见 `refreshControls`）。 */
-              source.topAnchor = bottom ? 0 : el.scrollTop;
+            const up = event.deltaY < 0;
+            if (up && el.scrollHeight > el.clientHeight) setFollowState(store, id, false);
+            source.topAnchor = 0;
+            // 首帧可能仍是滚动前的位置。上翻不能被这次旧读数判回跟尾。
+            cancelAnimationFrame(wheelFrame);
+            wheelFrame = requestAnimationFrame(() => {
+              wheelFrame = requestAnimationFrame(() => {
+                if (!up) setFollowState(store, id, el.scrollTop + el.clientHeight >= el.scrollHeight - 8);
+                source.topAnchor = source.followTail ? 0 : el.scrollTop;
+              });
             });
           }, { passive: true });
         }
@@ -595,7 +597,11 @@
     function jumpLatest(entry, id) {
       const source = entry.store.sources[id];
       if (!source) return;
-      entry.domFeature.renderPending(entry.store, id);
+      // 暂停时 settle 不主动补画，显式跳尾仍需补齐并执行同一套上限裁剪。
+      if (source.paused && source.lines.length > source.rendered) {
+        const added = entry.domFeature.renderPending(entry.store, id);
+        entry.domFeature.settle(entry.store, id, added);
+      }
       source.followTail = true;
       source.pending = 0;
       source.topAnchor = 0;
@@ -863,6 +869,7 @@
       const name = String(key || "").trim();
       const entry = mounted.get(name);
       if (!entry) return false;
+      entry.domFeature.disposeRawWindow();
       if (entry.root && entry.root.parentNode) entry.root.parentNode.removeChild(entry.root);
       mounted.delete(name);
       return true;

@@ -225,6 +225,7 @@ async function copyView(id) {
 function selectAllInPane(id) {
   const source = app.log.sources[id];
   if (!source || !source.el) return;
+  hooks.prepareSelection?.(id);
   const selection = window.getSelection();
   const range = document.createRange();
   range.selectNodeContents(source.el);
