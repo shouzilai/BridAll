@@ -1677,8 +1677,9 @@ async function runDesktop(browser) {
   /* 阅读能力不许“看得见窗口、看不见选项”（用户 2026-11-18：「这些窗口怎么全部看不见
      之前『选项』功能了」）：克隆里每一条行流窗都要有**能打开**的「选项」面板，
      而且点其中一项要真的改到这一份的视图（不是摆一个点了没反应的按钮）。
-     先按用户操作展开筛选，验证搜索与选项可以同时使用。 */
-  if (await page.getAttribute('#foldAll', 'aria-pressed') === 'true') await page.click('#foldAll');
+     沿用的偏好可能只展开了原始串口。此时总开关先收起，再一次展开所有筛选行。 */
+  if (await page.getAttribute('#foldAll', 'aria-pressed') === 'false') await page.click('#foldAll');
+  await page.click('#foldAll');
   const cloneMenu = await page.evaluate(() => {
     const stages = Array.from(document.querySelectorAll('.device-stage'));
     const other = stages.find((stage) => stage.dataset.focused !== '1');
@@ -1903,9 +1904,7 @@ async function runDesktop(browser) {
   );
 
   /* 「选项」面板必须贴着它自己的按钮（用户 2026-11-22：“窗口选项怎么发生严重错位”）。
-     真因：`.pane-menu` 是绝对定位，包含块本来是**窗头**；为了去掉容器窗头那条空白带
-     把窗头改成 `position: static` ⇒ 面板退到以整个窗格为包含块，`top: 100%` 落到**窗格底部**
-     （实测按钮 top 106、面板 top 573，相差 467 px）。
+     以整个窗格定位会跑到窗底，以整个窗头定位则会被展开的筛选行推远。
      ⚠️ 这条只能量坐标：错位时面板照样“存在、可见、尺寸正常”，任何“有没有面板”的判据都是绿的。 */
   const menuAnchored = await page.evaluate(() => {
     const stage = Array.from(document.querySelectorAll('.device-stage'))
@@ -3494,8 +3493,25 @@ async function checkIndependentDevices(browser) {
     const finds = a.locator('#deviceStages [id^="find-raw"]:visible');
     check('并排筛选默认收起，选项留在窗头', await finds.count() === 0
       && await a.locator('#deviceStages [id^="menu-raw"]:visible').count() === 2);
+    const menu = a.locator('#deviceStages [id^="menu-raw"]:visible').first();
+    const menuGap = async () => {
+      await menu.click();
+      const gap = await menu.evaluate(btn => {
+        const panel = btn.closest('.log-pane').querySelector('.pane-menu');
+        // 双击菜单留白不能触发标题行的折叠手势。
+        panel.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+        return panel.offsetHeight ? panel.getBoundingClientRect().top - btn.getBoundingClientRect().bottom : null;
+      });
+      await menu.click();
+      return gap;
+    };
+    const foldedGap = await menuGap();
     await a.click('#foldAll');
     check('一次展开所有设备筛选', await finds.count() === 2);
+    const expandedGap = await menuGap();
+    check('并排选项紧贴按钮，展开筛选不下移', [foldedGap, expandedGap].every(gap =>
+      gap !== null && gap >= 0 && gap <= 16) && Math.abs(foldedGap - expandedGap) <= 1,
+      JSON.stringify({ foldedGap, expandedGap }));
     await a.click('#foldAll');
     check('一次收起所有设备筛选', await finds.count() === 0);
     await a.locator('#deviceStages [id^="fold-raw"]').first().click();

@@ -605,8 +605,8 @@ function wirePaneRails(store) {
   grid.addEventListener("dblclick", (event) => {
     const row = event.target.closest ? event.target.closest(".pane-row") : null;
     if (!row) return;
-    // 工具栏里全是按钮：双击按钮不该把窗口收掉（那是用户想点它）。
-    if (event.target.closest("button, a, input, select, label")) return;
+    // 按钮和选项面板（含留白）都不属于标题行的折叠手势。
+    if (event.target.closest("button, a, input, select, label, .pane-menu")) return;
     const pane = row.closest(".log-pane");
     if (!pane || pane.dataset.collapsed === "1") return;     // 标签有自己的处理
     /* ⚠️ 窗口名读 `data-source`：额外工作区的 pane id 带命名空间（`pane-raw--inst-2`），

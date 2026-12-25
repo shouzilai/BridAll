@@ -2595,14 +2595,13 @@ label { user-select: none; }
    页面工作区里 `.pane-head { position: sticky; top: var(--ws-head-h) }` 是为了滚动时
    把窗头留在页面吸顶栏下面；容器里的“滚动容器”是窗格自己，这一条会把窗头**往下推
    整整 31 px**，于是窗格顶部空出一条和窗头等宽的带子（实测：窗格 top 63、窗头 top 95）。
-   ⚠️ 必须是 `relative` 而不是 `static`：`.pane-menu`（「选项」面板）是**绝对定位**的，
-      它的包含块就是窗头。改成 `static` 时面板会退到以整个窗格为包含块，`top: 100%`
-      于是落到**窗格底部**—— 用户在 2026-11-22 看到的就是“选项严重错位”（实测：按钮 top 106，
-      面板 top 573，相差 467 px）。`relative` + `top: auto` 不产生任何偏移，两件事一次满足。 */
+   保留 relative，让窗头的层级仍然生效。 */
 .device-stage-body .pane-head {
   position: relative;
   top: auto;
 }
+/* 并排原始串口和解码窗的「选项」以按钮行定位，下面的筛选行不参与计算。 */
+.device-stage-body .pane-row { position: relative; }
 /* 容器里三窗的“空态说明”：空着可以，但要说清为什么空
    （以前展开后全白，用户 2026-11-22：“这部分空间为什么要留下来？”）。 */
 .device-stage-body .pane-empty {
