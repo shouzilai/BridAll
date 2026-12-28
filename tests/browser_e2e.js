@@ -3087,7 +3087,7 @@ async function runDesktop(browser) {
       count: members.length,
       cards: members.filter((row) => row.classList.contains('device-stage')).length,
       eachHasMore: members.every((row) => Boolean(row.querySelector('.joint-member-download'))),
-      /* 时间对照是**独立的一段**（`jointTimeAxis` 统一时基），不挂在每个成员里。 */
+      /* 各路时间对照统一时基。 */
       times: document.querySelectorAll('#jointDetail .joint-time').length,
     };
   });
@@ -3619,6 +3619,60 @@ async function checkModeIsolation(a, b, rows) {
   await drafts[0].dispatchEvent('keydown', {key:'Enter', bubbles:true});
   await poll(a);
   check('离线延迟回车零请求', writes.length === 0, writes);
+  const joints = (await (await a.request.get(url + 'api/observe/joints')).json()).joints;
+  const newest = joints.at(-1);
+  check('联合清单默认选最新并按北京时间展示', await a.inputValue('#jointPick') === newest.joint_id
+    && (await a.innerText('#jointPick option:checked')).includes(
+      new Date(Date.parse(newest.opened_utc) + 8*3600000).toISOString().slice(5,16).replace('T',' ')));
+  const grouped = a.locator('#runsBody tr[data-history-action="joint"]').first();
+  check('离线历史按账本归组，最新一组只列一次', await grouped.getAttribute('data-history-id') === newest.joint_id
+    && await a.locator('#runsBody tr[data-history-id="' + newest.joint_id + '"]').count() === 1
+    && !await a.locator('#runsBody tr[data-history-id="' + rows[0].session_id + '"]').count());
+  await grouped.click();
+  const joint = a.locator('#jointDetail');
+  await joint.locator('.joint-member .log-line').first().waitFor();
+  for (const [i, row] of rows.entries()) {
+    const member = joint.locator('.joint-member').filter({
+      has: a.locator('.joint-member-download[href*="' + row.session_id + '"]'),
+    });
+    const body = member.locator('[id^="lines-raw"]');
+    const text = await body.innerText();
+    check('并排回看独立正文、时间与下载 ' + i, text.includes(markers[i]) && !text.includes(markers[1-i])
+      && (await member.locator('[id^="download-raw"]').getAttribute('href')).includes(row.session_id)
+      && await body.locator('.log-line[data-time]').count() > 0);
+  }
+  await joint.locator('.joint-align').first().click();
+  check('联合回看支持按主机时间定位且无命令输入', (await joint.innerText()).includes('已定位 1 路')
+    && !await a.isVisible('#logGrid') && !await joint.locator('.cmd-dock, .pane-capture').count()
+    && writes.length === 0);
+  await joint.getByText('单路查看', {exact:true}).first().click();
+  await a.locator('#logGrid').waitFor();
+  await a.selectOption('#sessionPick', history);
+  await a.locator('#offlineState').filter({hasText:history}).waitFor();
+  check('改选单路直接装载，旧联合正文已释放', !await joint.locator('.joint-member').count()
+    && (await a.innerText('#lines-raw')).includes('demo run finished'));
+  const jointPath = '**/api/observe/joints/' + newest.joint_id;
+  let resolveJoint;
+  const waiting = new Promise(resolve => { resolveJoint = resolve; });
+  await a.route(jointPath, async route => { await waiting; await route.continue(); });
+  const started = a.waitForRequest(jointPath);
+  await a.click('#jointLoad');
+  await started;
+  await a.click('#sessionLoad');
+  const finished = a.waitForResponse(jointPath);
+  resolveJoint();
+  await finished;
+  await a.unroute(jointPath);
+  await poll(a);
+  check('迟到的联合结果不覆盖后选单路', !await joint.isVisible()
+    && (await a.innerText('#offlineState')).includes(history));
+  const missingPath = '**/api/observe/sessions/' + rows[0].session_id + '?content=none';
+  await a.route(missingPath, route => route.fulfill({status:404, json:{error:'成员文件缺失'}}));
+  await a.click('#jointLoad');
+  await joint.locator('.joint-member').first().waitFor();
+  check('单路证据缺失时仍显示其他路并说明失败', (await joint.innerText()).includes('读取失败')
+    && (await joint.innerText()).includes(markers[1]) && await joint.locator('.device-stage-body').count() === 1);
+  await a.unroute(missingPath);
   await mode('auto');
   await poll(a);
   check('自动验证不混入设备容器', await a.isVisible('#logGrid') && !await a.isVisible('#deviceStages'));

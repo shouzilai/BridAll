@@ -233,6 +233,37 @@
     });
   }
 
+  // 只按账本中的会话号归组。端口复用或开始时间相近都不足以判定同一组。
+  function offlineRows(sessions, joints, now) {
+    const grouped = new Set();
+    const rows = [];
+    for (const joint of joints) {
+      const members = joint.members || [];
+      for (const member of members) if (member.session_id) grouped.add(member.session_id);
+      const id = joint.joint_id;
+      const duration = Date.parse(joint.closed_utc) - Date.parse(joint.opened_utc);
+      rows.push({
+        start: joint.opened_utc,
+        row: {
+          action: { kind: "joint", id },
+          cells: [
+            `<a href="#" data-history-action="joint" data-history-id="${escapeHtml(id)}">联合观察 · ${members.length} 路</a>`,
+            joint.closed_utc ? "已结束" : "无结束记录",
+            escapeHtml(members.map(m => m.port || m.label || m.session_id || "未知").join("、")),
+            Number.isFinite(duration) && duration >= 0 ? escapeHtml(formatDuration(duration)) : "—",
+            escapeHtml(shortTime(joint.opened_utc)), "—", escapeHtml(joint.reason || "—"),
+            `<a download href="/api/observe/joints/${encodeURIComponent(id)}/bundle">整包</a>`,
+          ],
+        },
+      });
+    }
+    for (const session of sessions) {
+      if (grouped.has(session.session_id)) continue;
+      rows.push({ start: session.opened_utc, row: sessionHistoryRows([session], now)[0] });
+    }
+    return rows.sort((a, b) => String(b.start || "").localeCompare(String(a.start || ""))).map(item => item.row);
+  }
+
   /* 三种模式共用的一份列表模型（纯函数）：给定模式与数据，说出标题、提示、列、行和状态行。 */
   function historyModel(mode, view) {
     const spec = view || {};
@@ -240,7 +271,9 @@
     const columns = historyColumns(kind);
     const rows = kind === "auto"
       ? runHistoryRows(spec.runs || [])
-      : sessionHistoryRows(spec.sessions || [], spec.now);
+      : kind === "offline" && spec.joints?.length
+        ? offlineRows(spec.sessions || [], spec.joints, spec.now)
+        : sessionHistoryRows(spec.sessions || [], spec.now);
     const state = spec.state || "ready";
     return {
       mode: kind,

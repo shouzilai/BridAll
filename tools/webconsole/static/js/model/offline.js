@@ -69,7 +69,43 @@
    * `review` = 已经装载的那份会话详情，`row` = 清单里选中的那一行，`sessionId` = 此刻指的会话号。
    * 装载与否只看**会话号对不对**（换了下拉框但没点装载，就不算已装载）。 */
 
+  // 按原始字节找行首，再对照接收事件。不能用解码后的字符串长度推算字节位置。
+  function jointLines(file, io, limit, toLines) {
+    if (!file) return [];
+    const { bytes, offset, base } = file;
+    const starts = [];
+    for (let i = bytes.length - 1; i >= 0 && starts.length < limit; i--) {
+      if (i === 0 || bytes[i - 1] === 10) starts.push(i);
+    }
+    if (!starts.length) return [];
+    starts.reverse();
+    const first = starts[0];
+    let line = base;
+    for (let i = 0; i < first; i++) if (bytes[i] === 10) line++;
+    const decoder = new TextDecoder();
+    const lines = toLines(decoder.decode(bytes.subarray(first))).map((text, i) => ({
+      text, lineNo: line + i + 1,
+    }));
+    if (!io || starts.length !== lines.length) return lines;
+    let i = 0;
+    for (const record of decoder.decode(io.bytes).split("\n")) {
+      if (!record || i === lines.length) continue;
+      let event;
+      try { event = JSON.parse(record); } catch { continue; }
+      if (event?.kind !== "rx" || !Number.isSafeInteger(event.raw_offset)
+          || event.raw_offset < 0 || !Number.isSafeInteger(event.length) || event.length <= 0) continue;
+      const end = event.raw_offset + event.length;
+      while (i < lines.length && offset + starts[i] < end) {
+        if (offset + starts[i] >= event.raw_offset && Number.isFinite(Date.parse(event.host_time))) {
+          lines[i].ts = event.host_time;
+        }
+        i++;
+      }
+    }
+    return lines;
+  }
+
   global.PWModelOffline = Object.freeze({
-    offlineSelectedId, omittedWindows, bundleLabel, bundleScopeNote
+    offlineSelectedId, omittedWindows, bundleLabel, bundleScopeNote, jointLines
   });
 })(typeof globalThis !== "undefined" ? globalThis : this);

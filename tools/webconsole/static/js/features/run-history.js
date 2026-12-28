@@ -41,7 +41,7 @@ function renderHistory() {
   const mode = MODE_IDS.includes(app.mode) ? app.mode : "auto";
   const view = mode === "auto"
     ? { runs: app.runs, state: app.runsState, error: app.runsError, now: Date.now() }
-    : { sessions: app.sessions, state: app.sessionsState, error: app.sessionsError, now: Date.now() };
+    : { sessions: app.sessions, joints: app.joints, state: app.sessionsState, error: app.sessionsError, now: Date.now() };
   const model = historyModel(mode, view);
   const titleEl = $("historyTitle");
   const hintEl = $("historyHint");
@@ -68,7 +68,7 @@ function renderHistory() {
     tr.className = "history-row";
     tr.dataset.historyAction = row.action.kind;
     tr.dataset.historyId = row.action.id;
-    tr.title = row.action.kind === "session"
+    tr.title = row.action.kind === "joint" ? "回看这几路" : row.action.kind === "session"
       ? "点这一行回看这次会话"
       : "点这一行回看这次 run 的证据";
     tr.innerHTML = row.cells.map((cell) => `<td>${cell}</td>`).join("");
@@ -76,7 +76,7 @@ function renderHistory() {
   }
 }
 
-/* 一次历史列表点击。**只有两件事**：打开该 run 的证据，或去离线诊断回看该会话。
+/* 一次历史列表点击：打开 run 证据，或回看单路、联合观察。
  * 证据下载链接（`<a>`）照旧走链接本身 —— 行点击不许把它的默认行为吃掉。 */
 function historyRowClick(event) {
   const trigger = event.target.closest("[data-history-action]");
@@ -86,7 +86,8 @@ function historyRowClick(event) {
   const id = trigger.dataset.historyId || "";
   if (!id) return;
   if (link) event.preventDefault();
-  if (trigger.dataset.historyAction === "session") openHistorySession(id);
+  if (trigger.dataset.historyAction === "joint") hooks.loadJoint(id);
+  else if (trigger.dataset.historyAction === "session") openHistorySession(id);
   else openHistoryRun(id);
 }
 

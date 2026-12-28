@@ -121,7 +121,7 @@
      * 立起一份工作区：克隆模板 → 造 store → 把**行容器**绑到这一份的 DOM 上 → 建渲染器。
      * 不挂样式类、不动 `#logGrid`，位置由调用方决定（`container.appendChild`）。
      */
-    function mount(template, key, container) {
+    function mount(template, key, container, { readOnly = false } = {}) {
       const name = String(key || "").trim();
       if (!name) throw new Error("额外工作区必须有 key（默认工作区就是页面上那一份）");
       const existing = mounted.get(name);
@@ -138,6 +138,9 @@
          `hidden` 会被一起克隆过来 ⇒ 容器里那份工作区永远不显示（看起来就是空容器：
          节点、行、控件全在，但尺寸是 0）。这一份必须自己露出来。 */
       root.hidden = false;
+      if (readOnly) {
+        for (const node of root.querySelectorAll(".pane-foot, .pane-capture, [id^='pause-'], [id^='terminal-']")) node.remove();
+      }
       if (container) container.appendChild(root);
       // 也兼容从其他模式取得的模板。只移动这一路自己的命令框。
       const rawFoot = root.querySelector('[id^="paneFootRaw"]');
@@ -214,6 +217,12 @@
       });
       /* 这一份的“状态片”：日志 store 与最近操作的窗口是自己的，其余照旧读主状态。 */
       entry.state = childState(store);
+      if (readOnly) {
+        Object.defineProperties(entry.state, {
+          review: { value: null }, viewing: { value: null }, observe: { value: {} },
+        });
+        entry.state.prefs.folded = { raw: true, decoded: true };
+      }
       /* 布局（形态 / 宽度 / 折叠）：**同一个引擎的又一份实例** —— 这一份工作区只认自己的
          `layout` 与自己的“用户动过哪几窗”，分隔条也只绑自己的那几根。
          ⚠️ `layout` 必须是自己的对象：主状态上那个是页面工作区的。 */
@@ -306,9 +315,44 @@
           savePrefs: () => {},
         },
       });
-      /* 命令输入（窗口内直接敲键）：发送落到**这一路自己的实例**，不是页面当前看的那一路。
-         ⚠️ `capturingId()` 在模型里闭包的是**页面全局 app**，所以这里换成读这一份自己的状态，
-         否则克隆里“谁拿着键盘”永远为空、按键一个也发不出去。 */
+      if (!readOnly) wireInput(entry, dom);
+      wireControls(root, entry);
+      /* 两个窗（测试阶段 / 解码日志）有“还没东西”的时候。空着可以，但不许：
+         （1）白占一块高度（用户 2026-11-22：“这部分空间为什么要留下来？”）；
+         （2）看不出是“没东西”还是“坏了” —— 每扇窗各有一句说明。
+         ⚠️ 「原始串口」不参与：shell 设备不主动发数据时窗口看着空，这是**正常**的，
+            那一窗保持原来的完整窗口（工具栏 + 正文 + 输入行），既不缩也不加说明。
+         ⚠️ 节点由 DOM 域造（`showEmptyHint`）：这一层不许自己 `createElement`，
+            否则“第二份工作区复用同一套行渲染”这条边界就破了（卫生判据就盯这句）。
+         ⚠️ 空/不空由 `refreshControls()` 每拍按**模型行数**重算：一有数据就恢复按份额分配。 */
+      entry.hints = {};
+      for (const id of PINNED_WHEN_EMPTY) {
+        entry.hints[id] = entry.domFeature.showEmptyHint(entry.dom(`pane-${id}`), EMPTY_HINTS[id]);
+      }
+      // 新设备沿用筛选偏好，之后逐窗调整只影响这一路。离线并排保留原来的展开行为。
+      for (const id of ["raw", "decoded"]) {
+        if (entry.store.sources[id]) {
+          const folded = (readOnly || name.startsWith("inst-")) && entry.state.prefs.folded[id] !== false;
+          entry.search.setFindFolded(entry.store, id, folded, { persist: false });
+        }
+      }
+      mounted.set(name, entry);
+      refreshControls(entry);
+      return entry;
+    }
+
+    function mountReview(template, key, container, sessionId, raw, decoded) {
+      const entry = mount(template, key, container, { readOnly: true });
+      setEvidence(key, { session_id: sessionId, decoded_lines: decoded.length });
+      syncLines(key, "raw", raw);
+      syncLines(key, "decoded", decoded);
+      const source = entry.store.sources.raw;
+      source.el.scrollTop = source.el.scrollHeight;
+      return source;
+    }
+
+    function wireInput(entry, dom) {
+      // 键盘捕获和命令队列只属于这一份实时窗口。
       const commandModels = {
         ...models.command,
         capturingId: () => {
@@ -348,29 +392,6 @@
       /* 刚立起来这一刻就按这一路的状态定一次可用性：否则要等下一拍 `setRoute()`（≤2 s），
          期间命令框还带着克隆来的旧 `disabled`。 */
       applySendState(entry);
-      wireControls(root, entry);
-      /* 两个窗（测试阶段 / 解码日志）有“还没东西”的时候。空着可以，但不许：
-         （1）白占一块高度（用户 2026-11-22：“这部分空间为什么要留下来？”）；
-         （2）看不出是“没东西”还是“坏了” —— 每扇窗各有一句说明。
-         ⚠️ 「原始串口」不参与：shell 设备不主动发数据时窗口看着空，这是**正常**的，
-            那一窗保持原来的完整窗口（工具栏 + 正文 + 输入行），既不缩也不加说明。
-         ⚠️ 节点由 DOM 域造（`showEmptyHint`）：这一层不许自己 `createElement`，
-            否则“第二份工作区复用同一套行渲染”这条边界就破了（卫生判据就盯这句）。
-         ⚠️ 空/不空由 `refreshControls()` 每拍按**模型行数**重算：一有数据就恢复按份额分配。 */
-      entry.hints = {};
-      for (const id of PINNED_WHEN_EMPTY) {
-        entry.hints[id] = entry.domFeature.showEmptyHint(entry.dom(`pane-${id}`), EMPTY_HINTS[id]);
-      }
-      // 新设备沿用筛选偏好，之后逐窗调整只影响这一路。离线并排保留原来的展开行为。
-      for (const id of ["raw", "decoded"]) {
-        if (entry.store.sources[id]) {
-          const folded = name.startsWith("inst-") && entry.state.prefs.folded[id] !== false;
-          entry.search.setFindFolded(entry.store, id, folded, { persist: false });
-        }
-      }
-      mounted.set(name, entry);
-      refreshControls(entry);
-      return entry;
     }
 
     /** 这一份工作区的状态片：`log`/`lastPane`/`observe`/`prefs.folded` 按实例，其余沿原型读主状态。 */
@@ -923,7 +944,7 @@
     return Object.freeze({
       domFor, lineCount, keys, mount, pushInstanceLine, pushLines, refreshControls, scopedClone,
       allLiveFindsFolded, feedTerminal, setEvidence, setLiveFindsFolded, setRoute,
-      syncLines, unmount,
+      mountReview, syncLines, unmount,
     });
   }
 

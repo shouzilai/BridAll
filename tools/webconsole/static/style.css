@@ -1857,7 +1857,26 @@ button.danger:hover:not(:disabled) { border-color: #a34b4b; color: #ffd0d0; }
 .joint-head[data-kind="none"] { color: var(--ok); }
 .joint-head[data-kind="running"] { color: var(--accent); }
 .joint-head[data-kind="crashed"], .joint-head[data-kind="crashed_after_seal"] { color: var(--warn); }
-.joint-members { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+#workbar:not([data-mode="offline"]) ~ main #jointDetail,
+#workbar[data-mode="offline"] ~ main #jointDetail:not([hidden]) ~ :is(.ws-head, #fullSearch, #logGrid),
+#workbar[data-mode="offline"] ~ main #cmdDock,
+#workbar[data-mode="offline"] ~ main .pane-capture { display: none; }
+#offlinePanel:has(#offlineState[data-joint]) .observe-meta { display: none; }
+.joint-members.device-stages {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  margin-top: 6px;
+}
+.joint-head { padding-top: 6px; }
+.joint-position { margin-left: 12px; color: var(--text); }
+.joint-member .device-stage-head {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px;
+}
+.joint-member .device-stage-head button { padding: 2px 6px; font-size: inherit; }
+.joint-member .joint-time { margin-left: auto; }
+.joint-member .device-stage-body > .log-grid { height: clamp(350px, 59vh, 900px); }
+.joint-member .log-pane[data-source="stage"],
+.joint-member .device-stage-body .log-grid > .split-bar[data-pair="0"] { display: none; }
 .joint-member {
   font-family: var(--mono);
   font-size: 11px;

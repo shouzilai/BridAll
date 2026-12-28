@@ -430,6 +430,7 @@
         port: String(member.port || ""),
         start_ms: okStart ? start : null,
         end_ms: Number.isFinite(end) ? end : null,
+        live: member.live, session_closed: member.session_closed,
         missing: !okStart,
       });
     }
@@ -456,7 +457,10 @@
   function jointTimeSay(row) {
     if (!row || row.missing) return "没有起点时刻（不拿别路顶上）";
     const offset = `+${row.offset_s}s`;
-    if (row.length_s === null) return `从 ${offset} 开始 · 还没收口`;
+    if (row.length_s === null) {
+      const state = row.live ? "进行中" : row.session_closed ? "会话已结束" : "结束时间未知";
+      return `从 ${offset} 开始 · ${state}`;
+    }
     return `从 ${offset} 开始 · 持续 ${row.length_s}s`;
   }
 

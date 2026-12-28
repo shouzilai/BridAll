@@ -353,6 +353,7 @@ const modeSwitch = createModeSwitchFeature({
     renderMetrics: (...args) => metricsFeature.render(...args),
     renderObserve: (...args) => liveTestPanel.renderObserve(...args),
     renderOffline: (...args) => offlineDiagnosis.renderOffline(...args),
+    leaveOffline: () => offlineDiagnosis.cancelReview(),
     renderSessionOptions: (...args) => offlineDiagnosis.renderSessionOptions(...args),
     renderStepCards: (...args) => stagePane.renderStepCards(...args),
   },
@@ -1078,9 +1079,11 @@ const {
 const offlineDiagnosis = createOfflineDiagnosisFeature({
   dom: (id) => document.getElementById(id),
   state: app,
-  api: { getJson, postJson, postBlob },
+  api: { getJson, postJson, postBlob, rangeGet },
   models: {
     IMPORT_POLL_MAX, IMPORT_POLL_MS, bundleLabel, bundleScopeNote,
+    beijingStamp, MAX_LINES, lineBaseIndex, windowContract, tailByteRange,
+    jointLines: globalThis.PWModelOffline.jointLines,
     byteText, importFailureText, importProgressModel, importResultText, offlineSelectedId,
     omittedWindows, sessionOptionLabel, sessionReviewLine, sessionReviewText, sessionRowLine,
     sessionRowText, toLines,
@@ -1091,6 +1094,8 @@ const offlineDiagnosis = createOfflineDiagnosisFeature({
     sessionEvidenceForPane: () => rangeWindow.SESSION_EVIDENCE_FOR_PANE,
   },
   hooks: {
+    mountReview: (...args) => deviceWorkspace.mountReview(...args),
+    unmountReview: (...args) => deviceWorkspace.unmount(...args),
     showMessage: (...args) => toast.showMessage(...args), updateLogIndicators: (...args) => paneControls.updateLogIndicators(...args),
     setMode: (...args) => modeSwitch.setMode(...args),
     /* 历史装载域装配在后 ⇒ 延迟取。 */
@@ -1303,6 +1308,7 @@ const runHistory = createRunHistoryFeature({
     renderDecodeWhy: (...args) => observeScreen.renderDecodeWhy(...args),
     renderFullSearchChoices: () => fullSearch.renderFullSearchChoices(),
     loadSession: (...args) => offlineDiagnosis.loadSession(...args),
+    loadJoint: (...args) => offlineDiagnosis.loadJoint(...args),
     refreshModuleOptions: (...args) => searchFilter.refreshModuleOptions(...args),
     rebuildSource: (...args) => storeDom.rebuildSource(...args),
     buildRunSources: (...args) => derivedViews.buildRunSources(...args),
@@ -2343,11 +2349,8 @@ function boot() {
     refreshJoints(true);
   });
   if ($("jointLoad")) $("jointLoad").addEventListener("click", () => loadJoint());
-  if ($("jointPick")) $("jointPick").addEventListener("change", () => {
-    app.jointDetail = null;
-    renderJoints();
-  });
-  if ($("sessionPick")) $("sessionPick").addEventListener("change", () => renderOffline());
+  if ($("jointPick")) $("jointPick").addEventListener("change", () => loadJoint());
+  if ($("sessionPick")) $("sessionPick").addEventListener("change", () => loadSession());
   // 模式化历史列表（RUNTIME_MODES §12）：行点击是委托的 —— 两件事：打开 run 证据 / 去离线诊断回看会话。
   if ($("runsBody")) $("runsBody").addEventListener("click", historyRowClick);
   renderHistory();
