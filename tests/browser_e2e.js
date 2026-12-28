@@ -917,6 +917,12 @@ async function runDesktop(browser) {
   check('按钮不可选，且两套主题都有选区色', selectBoundary.button === 'none' && Boolean(selectBoundary.selToken),
     selectBoundary.selToken);
 
+  const selectableControls = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('button, select, label, th, summary, [role=button], a[download], #runsBody a, .ws-fs-title'))
+      .filter(node => getComputedStyle(node).userSelect !== 'none')
+      .map(node => node.id || node.tagName));
+  check('操作入口、表头与折叠控件不可选', !selectableControls.length, selectableControls);
+
   // 双击窗格标题：只翻转折叠状态，**不形成选区**（这是“标题不可选”的用户可见结果）。
   const dbl = await page.evaluate(() => {
     const pane = document.querySelector('#pane-tool');
@@ -3477,6 +3483,17 @@ async function checkQuickFirstUse(browser) {
       && await button.count() === 1);
     await button.fill('stat');
     await content.fill('STAT?');
+    await dialog.locator('#quickHeading').dblclick();
+    check('双击快捷命令标题不形成选区', await page.evaluate(() => !getSelection().toString()));
+    await page.keyboard.press('Control+a');
+    const selection = await page.evaluate(() => getSelection().toString());
+    check('弹窗全选排除操作文字，保留字节预览',
+      !/快捷命令|各路共用命令库|新建命令集|保存/.test(selection) && selection.includes('53 54 41 54 3F'), selection);
+    for (const field of [name, button, content]) {
+      await field.press('Control+a');
+      check('输入框仍可独立全选 ' + await field.inputValue(),
+        await field.evaluate(el => el.selectionStart === 0 && el.selectionEnd === el.value.length));
+    }
     await action('save').click();
     await dialog.waitFor({state:'hidden'});
     await page.reload();
