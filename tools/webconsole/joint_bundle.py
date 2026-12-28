@@ -319,10 +319,11 @@ def import_bundle(data, imports_dir: Path, *, local_dir: Path | None = None) -> 
             if "sha256" in manifest and manifest["sha256"] != hashes:
                 raise BundleError("联合包文件哈希不一致")
             for sid, digests in files.items():
-                if "manifest.json" in digests:
-                    member = json.loads((stage / sid / "manifest.json").read_bytes())
-                    if not isinstance(member, dict) or member.get("session_id", sid) != sid:
-                        raise BundleError(f"成员清单与会话号不符：{sid}")
+                if "manifest.json" not in digests:
+                    raise BundleError(f"缺少成员清单：{sid}")
+                member = json.loads((stage / sid / "manifest.json").read_bytes())
+                if not isinstance(member, dict) or member.get("session_id", sid) != sid:
+                    raise BundleError(f"成员清单与会话号不符：{sid}")
                 record = dict(imported_utc=utc_now(), imported_from=detail["joint_id"],
                               bundle_sha256=digest, bundle_bytes=size, verified="sha256" in manifest,
                               declared={"files": [dict(name=n, sha256=h) for n, h in digests.items()]})

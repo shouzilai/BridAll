@@ -20,6 +20,7 @@ class BundleTests(unittest.TestCase):
             path = self.src / sid
             path.mkdir(parents=True)
             (path / "raw.bin").write_bytes(sid.encode())
+            (path / "manifest.json").write_text(json.dumps({"session_id": sid}), encoding="utf-8")
             self.detail["members"].append(dict(session_id=sid, instance_id=sid,
                                                 opened_utc="2026-01-01T00:00:00Z"))
 
@@ -53,6 +54,38 @@ class BundleTests(unittest.TestCase):
             with self.assertRaises(jb.BundleError):
                 jb.import_bundle(data, self.dest)
         self.assertFalse(list(self.dest.iterdir()))
+
+    def test_missing_member_manifest_is_not_importable(self):
+        (self.src / "two/manifest.json").unlink()
+        with self.assertRaisesRegex(jb.BundleError, "成员清单"):
+            self.load()
+        self.assertFalse(self.dest.exists())
+
+    def test_hash_mismatch_and_legacy_package(self):
+        from io import BytesIO
+        from zipfile import ZipFile
+        data = jb.build_bundle(self.src, self.detail)
+        with ZipFile(BytesIO(data)) as bundle:
+            entries = {name: bundle.read(name) for name in bundle.namelist()}
+
+        def repack():
+            result = BytesIO()
+            with ZipFile(result, "w") as out:
+                for name, content in entries.items():
+                    out.writestr(name, content)
+            return result.getvalue()
+
+        entries["sessions/two/raw.bin"] = b"changed"
+        with self.assertRaisesRegex(jb.BundleError, "哈希"):
+            jb.import_bundle(repack(), self.dest)
+        self.assertFalse(self.dest.exists())
+        entries["sessions/two/raw.bin"] = b"two"
+        manifest = json.loads(entries[jb.MANIFEST_NAME])
+        del manifest["sha256"]
+        entries[jb.MANIFEST_NAME] = json.dumps(manifest)
+        self.assertTrue(jb.import_bundle(repack(), self.dest)["imported"])
+        record = json.loads((self.dest / "two/import.json").read_text(encoding="utf-8"))
+        self.assertFalse(record["verified"])
 
     def test_origin_and_joint_start(self):
         self.load()
