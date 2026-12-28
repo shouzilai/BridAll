@@ -1181,6 +1181,15 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 if (body.get("view_mode") != "live" or not isinstance(expected_session, str)
                         or not expected_session or not body.get("instance_id")):
                     raise ObserveError("请在实时观察中确认当前设备和会话后再发送", status=409)
+        if path == "/api/observe/send" and (body.get("mode") == "quick" or "command" in body):
+            if (body.keys() != {"mode", "command", "view_mode", "instance_id", "session_id", "opens"}
+                    or body["mode"] != "quick" or not expected_session
+                    or not isinstance(body["instance_id"], str) or not body["instance_id"].strip()
+                    or type(body["opens"]) is not int or body["opens"] < 1):
+                raise ObserveError("快捷命令缺少有效的连接信息或参数", status=400)
+            _, session = self.observe.resolve(body["instance_id"])
+            sent = session.send_quick(body["command"], expected_session, body["opens"])
+            return self._send_json({"sent": sent}, status=202)
         if path == "/api/observe/send":
             # 一次发送：文本（正文 + 所选行结束符）或纯十六进制。
             # 非法输入会以 400 回来，并且**一个字节也不会发出去**。

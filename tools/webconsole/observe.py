@@ -39,6 +39,7 @@ try:  # imported as a package (``webconsole.observe``)
         MODIFIER_KEYS,
         TERMINAL_SOURCE,
         build_keys_payload,
+        build_quick_payload,
         build_payload,
         bytes_hex,
         normalize_backspace,
@@ -77,6 +78,7 @@ except ImportError:  # executed as a plain script
         MODIFIER_KEYS,
         TERMINAL_SOURCE,
         build_keys_payload,
+        build_quick_payload,
         build_payload,
         bytes_hex,
         normalize_backspace,
@@ -1114,6 +1116,14 @@ class ObserveSession:
             raise ObserveError(str(error), status=400) from None
         return self._write_tx(payload, source=source, display=display, expected_session=expected_session)
 
+    def send_quick(self, command: object, session_id: str, opens: int) -> dict[str, Any]:
+        try:
+            payload, display, quick = build_quick_payload(command)
+        except ValueError as error:
+            raise ObserveError(str(error), status=400) from None
+        return self._write_tx(payload, source="quick_command", display=display, quick=quick,
+                              expected_session=session_id, expected_opens=opens)
+
     def send_keys(self, keys: object, backspace: object = None, *,
                   expected_session: str | None = None) -> dict[str, Any]:
         """终端直输：一批按键 → 一段字节 → **一次** write（需求 §4.2 / §5.2）。
@@ -1149,6 +1159,8 @@ class ObserveSession:
         source: str,
         display: str,
         keys: list[str] | None = None,
+        quick: dict[str, Any] | None = None,
+        expected_opens: int | None = None,
         expected_session: str | None = None,
     ) -> dict[str, Any]:
         """**整个模块唯一写串口的地方**（命令框与终端直输都走这里）。
@@ -1172,19 +1184,34 @@ class ObserveSession:
                         "只有已连接时才能发送字节，请先连接",
                         status=409,
                     )
+                if quick is not None:
+                    if not expected_session or expected_opens != self._opens:
+                        raise ObserveError("连接已更换，已取消旧命令", status=409)
+                    if store is None or not self.capabilities().get("send"):
+                        raise ObserveError("当前连接不支持有证据的快捷发送", status=409)
+                    link = self._live_tests
+            if quick is not None and link is not None and link.batch.running is not None:
+                raise ObserveError("受控用例运行中，不能发送快捷命令", status=409)
             # 快速设备可能在 flush 返回前就回显。记录写前时刻，只在写成功后启用。
             started = time.monotonic()
             try:
-                port.write(payload)
+                written = port.write(payload)
                 port.flush()
             except Exception as error:
                 # 写失败就说失败：**不**记一条“发过了”的事件。
                 self._note_rx_error(error)
                 raise ObserveError(
-                    f"写入串口失败：{type(error).__name__}: {error}", status=502
+                    f"写入串口失败，实际发送量未知：{type(error).__name__}: {error}", status=502
                 ) from error
+            short = quick is not None and (type(written) is not int or written != len(payload))
+            if short:
+                if type(written) is not int or not 0 < written < len(payload):
+                    raise ObserveError("串口未确认写入字节数，请核对设备", status=502)
+                quick = {**quick, "requested_length": len(payload)}
+                payload = payload[:written]
+                display = f"部分写入 {written} B · {bytes_hex(payload)}"
             with self._lock:
-                if source in (TERMINAL_SOURCE, "command_text", "command_hex"):
+                if source in (TERMINAL_SOURCE, "command_text", "command_hex", "quick_command"):
                     self._last_input_mono = started
                 self._tx_bytes += len(payload)
                 self._tx_messages += 1
@@ -1193,13 +1220,18 @@ class ObserveSession:
             if store is not None:
                 try:
                     record = store.write_tx(
-                        payload, source=source, display=display, keys=keys
+                        payload, source=source, display=display, keys=keys,
+                        **({"quick": quick} if quick is not None else {}),
                     )
                 except Exception as error:
                     self._note_rx_error(error)
+                    if quick is not None:
+                        raise ObserveError(f"已写入 {len(payload)} B，发送证据保存失败", status=502) from error
 
         self._emit_tx_line(source, display, event_seq=(record or {}).get("seq"))
         self._publish()  # TX 计数与 io 事件数要立刻反映到页面上
+        if short:
+            raise ObserveError(f"仅写入 {written} B，请核对设备", status=502)
         return {
             "seq": (record or {}).get("seq"),
             "t_mono_us": (record or {}).get("t_mono_us"),
@@ -2552,6 +2584,7 @@ class ObserveSession:
             # 命令框要用到的“设备/项目配置”（需求 §8）：默认行结束符来自设备登记，
             # 不是平台写死的。平台也不提供任何命令建议或白名单。
             "commands": {
+                "quick": True,
                 "line_endings": list(LINE_ENDING_CHOICES),
                 "line_ending_default": normalize_line_ending(
                     getattr(target, "line_ending", None)

@@ -298,6 +298,52 @@ def check_live_without_bench() -> None:
               bool(handle) and any(b"hello" in chunk for chunk in handle.writes),
               str(getattr(handle, "writes", None)))
 
+        # 快捷命令必须绑定当前连接段，既不能走默认实例，也不能改变手输 HEX 语义。
+        sid = observe["session"]["session_id"]
+        quick = {"mode": "quick", "session_id": sid, "instance_id": observe["instance_id"],
+                 "view_mode": "live", "opens": observe["session"]["opens"],
+                 "command": {"name": "测试", "mode": "text", "content": "测", "line_ending": "none"}}
+        endpoint = "/api/observe/send"
+        before = len(handle.writes)
+        bad_requests = [dict(quick, **patch) for patch in (
+            {"session_id": "stale"}, {"opens": True}, {"instance_id": " "},
+            {"view_mode": "offline"}, {"instance_id": ""}, {"command": None})]
+        bad_requests.extend({k: v for k, v in quick.items() if k != key} for key in quick)
+        bad_requests.extend(dict(quick, command=dict(quick["command"], **patch)) for patch in (
+            {"name": " "}, {"mode": "unknown"}, {"line_ending": "auto"}, {"content": "a\nb"},
+            {"content": "F", "mode": "hex"}, {"content": "GG", "mode": "hex"}, {"extra": 4}))
+        statuses = [running.call("POST", endpoint, data)[0] for data in bad_requests]
+        check("无效快捷请求整条拒绝", all(s in (400, 409) for s in statuses)
+              and len(handle.writes) == before, str(statuses))
+        for mode, content, body in [("text", " 测 ", " 测 ".encode()), ("hex", "0x55 AA 00 0D", b"\x55\xaa\0\r")]:
+            for ending, suffix in [("none", b""), ("cr", b"\r"), ("lf", b"\n"), ("crlf", b"\r\n")]:
+                cmd = dict(quick["command"], mode=mode, content=content, line_ending=ending)
+                status, reply = running.call("POST", endpoint, dict(quick, command=cmd))
+                check(f"快捷 {mode}/{ending} 实际字节", status == 202 and handle.writes[-1] == body + suffix,
+                      str(reply)[:180])
+        timeline = work / "ses" / sid / "io_events.jsonl"
+        events = [json.loads(line) for line in timeline.read_text(encoding="utf-8").splitlines()]
+        tx = [e for e in events if e.get("source") == "quick_command"]
+        check("快捷发送保留实际字节与当时名称", len(tx) == 8 and tx[-1]["quick"] == {
+            "name": "测试", "mode": "hex", "line_ending": "crlf"} and
+            [bytes.fromhex(e["bytes_hex"]) for e in tx] == handle.writes[before:], str(tx[-1:]))
+        from unittest.mock import patch
+        session = assembled.observe.resolve(quick["instance_id"])[1]
+        count = len(handle.writes)
+        with patch.object(handle, "write", return_value=1):
+            status, _ = running.call("POST", endpoint, quick)
+            last = [json.loads(line) for line in timeline.read_text(encoding="utf8").splitlines()
+                    if '"quick_command"' in line][-1]
+            check("部分写入仅记录实际部分，返回失败", status == 502 and last["length"] == 1
+                  and last["bytes_hex"] == "E6" and last["quick"]["requested_length"] == 3)
+        with patch.object(session._store, "write_tx", side_effect=OSError("disk")):
+            status, reply = running.call("POST", endpoint, quick)
+            check("写入后证据失败不伪报成功", status == 502 and "证据" in reply.get("error", "")
+                  and len(handle.writes) == count + 1)
+        running.call("POST", "/api/observe/reconnect", {"instance_id": quick["instance_id"]})
+        status, _ = running.call("POST", endpoint, quick)
+        check("同一会话重连后拒绝旧连接段", status == 409, str(status))
+
         status, payload = running.call("POST", "/api/observe/disconnect", {})
         check("通用串口能断开", status == 200, str(status))
         status, payload = running.call("POST", "/api/observe/reconnect", {})

@@ -119,6 +119,27 @@ def render_text(text: str, line_ending: object = None) -> str:
     return "".join(out) + render_bytes(LINE_ENDINGS[normalize_line_ending(line_ending)])
 
 
+def build_quick_payload(command: object) -> tuple[bytes, str, dict[str, str]]:
+    """快捷按钮使用显式字段，不能套用手输模式的默认行尾或 HEX 规则。"""
+    if (not isinstance(command, dict)
+            or command.keys() != {"name", "mode", "content", "line_ending"}
+            or not all(isinstance(v, str) for v in command.values())):
+        raise ValueError("快捷命令字段错误")
+    name, mode = command["name"].strip(), command["mode"]
+    body, ending = command["content"], command["line_ending"]
+    if not name or mode not in ("text", "hex") or ending not in (*LINE_ENDINGS, "none"):
+        raise ValueError("请核对快捷命令的名称、格式和行尾")
+    name.encode("utf-8")
+    if mode == "text":
+        if not body.strip() or "\r" in body or "\n" in body:
+            raise ValueError("文本快捷命令应为非空单行")
+        raw = body.encode("utf-8")
+    else:
+        raw = parse_hex(body)
+    payload = raw + (b"" if ending == "none" else LINE_ENDINGS[ending])
+    return payload, render_bytes(payload), {"name": name, "mode": mode, "line_ending": ending}
+
+
 def build_payload(
     *, mode: str, text: str, line_ending: object = None
 ) -> tuple[bytes, str, str]:

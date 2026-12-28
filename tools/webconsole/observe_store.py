@@ -277,6 +277,7 @@ class ObserveSessionStore:
         source: str,
         display: str,
         keys: list[str] | None = None,
+        quick: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """记录**实际写进串口的字节**（需求 §5.2）。
 
@@ -295,6 +296,8 @@ class ObserveSessionStore:
                 "display": display,
                 "length": len(payload),
             }
+            if quick is not None:
+                fields["quick"] = dict(quick)
             if keys:
                 fields["keys"] = list(keys)
             return self.note("tx", **fields)
