@@ -76,7 +76,6 @@
   --bar-w: 6px;
   /* D8：设备卡片之间的间隙（卡片宽度 = 可用宽 − 两个间隙 再除以 3 ⇒
      这个值只有一处，JS 的“逐卡滚动”也用它算一步有多远）。 */
-  --sniff-gap: 8px;
   /* 所有滚动条的宽度（用户要求：缩到默认的一半）。
      实测本环境默认 12 px（页面与四个日志窗口一样）→ 6 px。 */
   --scrollbar-w: 6px;
@@ -318,9 +317,9 @@ h1, h2 { margin: 0; font-weight: 600; }
   align-items: start;
   min-width: 0;
 }
-.cp-pick { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.cp-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-width: 0; }
-.cp-title { font-size: 12px; color: var(--muted); }
+.cp-pick { display: flex; flex-direction: column; gap: 4px; min-width: 0; min-height: 74px; }
+.cp-head { display: flex; height: 30px; gap: 8px; align-items: center; min-width: 0; }
+.cp-title { flex: none; font-size: 12px; color: var(--muted); }
 .cp-side {
   display: flex; flex-direction: column; gap: 4px;
   min-width: 0; padding-left: 10px;
@@ -375,7 +374,7 @@ h1, h2 { margin: 0; font-weight: 600; }
 .serial-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .serial-row .field select { min-width: 4.5em; }
 /* 每一项是一个整体：空间不够就**整项换行**，不从中间断开（否则读数会被折成两截）。 */
-.port-status > .port-item { flex: 0 0 auto; white-space: nowrap; }
+.port-status > .port-item { flex: 0 0 auto; max-width: 100%; overflow-wrap: anywhere; }
 .port-status > .port-item[data-kind="ok"] { color: var(--pass); }
 .port-status > .port-item[data-kind="warn"] { color: var(--warn); }
 .port-status > .port-item[data-kind="fail"] { color: var(--fail); }
@@ -417,84 +416,63 @@ h1, h2 { margin: 0; font-weight: 600; }
 #sniffHint[data-kind="warn"] { color: var(--warn); }
 #sniffHint[data-kind="fail"] { color: var(--fail); }
 
-/* 每张卡片是一个原生 radio（`<label><input type=radio>`）⇒ 高亮/勾选/方向键/读屏器
- * 用浏览器自带的，不自己造一套交互。“选中”同时给三种线索：边框、底色、右上角的 ✓
- * —— 只靠颜色的话，色觉不同的用户看不出选中的是哪一个。
- * ⚠️ D8：这一条**一屏最多完整展示 3 张**，更多的在里面横向滚（滚轮逐卡移动 + 吸附），
- *    所以不再折行、也不摆左右移动按钮。 */
+/* 自动验证和实时观察共用一排端口。留出滚动条高度，嗅探时不移动下方内容。 */
 .sniff-cards {
-  /* ⚠️ D8-R：它现在住在**竖向**的 `.cp-pick` 里，所以 flex 只能是 `0 0 auto`
-   *（旧写法 `1 1 320px` 在竖向容器里是**高度** 320 px ⇒ 卡片被拉成 306 px 高）。 */
-  flex: 0 0 auto;
+  flex: none;
   min-width: 0;
-  display: flex; flex-wrap: nowrap; gap: var(--sniff-gap);
-  overflow-x: auto; overflow-y: hidden;
-  overscroll-behavior-x: contain;   /* 滚到两头不要把页面带走 */
+  height: 40px;
+  padding: 1px 0;
+  display: flex;
+  gap: 5px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
   scroll-snap-type: x mandatory;
-  padding: 6px 0 4px;
+  scrollbar-width: thin;
 }
 .sniff-cards[hidden] { display: none; }
-/* D8-R：设备卡只常驻**两层**主要信息（§11.1）：
- *   ① `通信口 + 设备名称`；② `身份状态 + 软件版本`。
- * 其余（序号说明、最近活动与历史会话、收到字节、可用固件清单、拒绝原因、逐份固件结论）
- * 全在悬停 `title` 里 —— 不再用五六行卡片挤占控制区。 */
 .sniff-card {
-  position: relative;
-  display: flex; flex-direction: column; gap: 1px;
-  /* “一次最多完整展示 3 张”：每张 = （可用宽 − 两个间隙）/ 3；
-     窄屏由 media query 改成 2 张 / 1 张。 */
-  flex: 0 0 calc((100% - 2 * var(--sniff-gap)) / 3);
-  min-width: 0; max-width: none;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: min(100%, 260px);
+  height: 30px;
+  padding: 0 8px;
   scroll-snap-align: start;
-  padding: 6px 10px 6px 30px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 5px;
   background: var(--panel);
   font-size: 12px;
   cursor: pointer;
 }
-
-.sniff-card input[type="radio"] {
-  position: absolute; left: 9px; top: 11px;
+.sniff-card input[type="checkbox"] {
+  flex: none;
+  margin: 0;
   accent-color: var(--accent);
-  cursor: pointer;
+  cursor: inherit;
 }
-
-.sniff-card:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
-
+.sniff-card:focus-within { outline: 2px solid var(--accent); outline-offset: -2px; }
 .sniff-card.selected { border-color: var(--accent); background: var(--panel-2); }
-/* ⚠️ 勾选不只靠颜色：选中的卡片右上角多一个 ✓（色觉不同也看得出来）。 */
-.sniff-card.selected::after {
-  content: "✓";
-  position: absolute; right: 8px; top: 6px;
-  color: var(--accent); font-weight: 700;
-}
-
+.sniff-card.selected .sniff-port { color: var(--accent); }
 .sniff-card.unusable { opacity: .6; cursor: not-allowed; }
-.sniff-card.unusable input[type="radio"] { cursor: not-allowed; }
-
-/* 还没轮到的口（本轮占位）：虚线、淡、不可点 —— 它**不是**一台设备，只是在说
- * “这一轮还剩几个口、卡在谁身上”。问完就地换成真卡片（用户口径 2026-11-08）。 */
-.sniff-card.pending {
-  border-style: dashed; opacity: .55; cursor: default;
-  padding-left: 12px;             /* 占位没有单选圈，左边那 30 px 缩进让出来 */
-}
+.sniff-card.pending { border-style: dashed; opacity: .55; cursor: default; }
 .sniff-card.pending .sniff-port { color: var(--muted); }
-.sniff-card.pending .sniff-name { color: var(--muted); }
-
-.sniff-card .sniff-head { display: flex; gap: 5px; align-items: baseline; min-width: 0; }
-.sniff-card .sniff-num { font-family: var(--mono); font-size: 11px; color: var(--muted); flex: 0 0 auto; }
-.sniff-card .sniff-port { font-weight: 600; font-family: var(--mono); flex: 0 0 auto; }
-/* 设备名称（设备自报的芯片 + 项目，一个字都没改造）：一行、过长就省略，细节在悬停里。 */
-.sniff-card .sniff-name {
-  font-family: var(--mono); font-size: 11px; color: var(--text);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+.sniff-card .sniff-head {
+  display: flex; align-items: baseline; gap: 5px; min-width: 0; font-family: var(--mono);
 }
-.sniff-card .sniff-state { font-size: 12px; color: var(--muted); }
-.sniff-card[data-state="confirmed"] .sniff-state { color: var(--pass); }
+.sniff-card .sniff-num,
+.sniff-card .sniff-state:empty,
+.sniff-card .sniff-name:empty { display: none; }
+.sniff-card .sniff-port, .sniff-card .sniff-name, .sniff-card .sniff-state {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sniff-card .sniff-port { flex: none; max-width: 100%; font-weight: 600; }
+.sniff-card .sniff-name { min-width: 0; font-size: 11px; color: var(--muted); }
+.sniff-card .sniff-state { flex: none; color: var(--muted); }
+.sniff-card[data-state="confirmed"]:not(.unusable) .sniff-state { color: var(--pass); }
 .sniff-card[data-state="conflict"] .sniff-state { color: var(--fail); }
-.sniff-card .sniff-state { font-size: 12px; color: var(--muted); }
-
 
 /* --------------------------------------------------------------- 运行模式 */
 .autotest-picker { padding: 0 10px 9px; overflow-x: auto; }
@@ -658,10 +636,6 @@ h1, h2 { margin: 0; font-weight: 600; }
   /* §11.1：窄屏允许把左右两区改上下排列 —— 但**仍属同一个控制面板**（不另起面板）。 */
   .cp-top { grid-template-columns: minmax(0, 1fr); }
   .cp-side { padding-left: 0; border-left: 0; border-top: 1px solid var(--line); padding-top: 6px; }
-  .sniff-card { flex-basis: calc((100% - var(--sniff-gap)) / 2); }
-}
-@media (max-width: 640px) {
-  .sniff-card { flex-basis: 100%; }
 }
 
 /* 四个入口在窄屏上排成 2×2：等宽等高那条不变（同一对 --nav-w/--nav-h），
@@ -970,49 +944,6 @@ body.dock-resizing * { cursor: row-resize !important; }
 /* 实时操作区高度不随端口、勾选或反馈变化。 */
 #workbar[data-mode="live"] .cp-top {
   grid-template-columns: minmax(0, 1fr) clamp(500px, 36%, 600px);
-}
-#workbar[data-mode="live"] .cp-head { flex-wrap: nowrap; height: 30px; }
-#workbar[data-mode="live"] .cp-title { flex: none; }
-#workbar[data-mode="live"] .cp-pick { min-height: 74px; }
-#workbar[data-mode="live"] .sniff-cards {
-  height: 40px;
-  padding: 1px 0;
-  gap: 5px;
-  scrollbar-width: thin;
-}
-#workbar[data-mode="live"] .sniff-card {
-  flex: 0 0 auto;
-  max-width: min(100%, 260px);
-  flex-direction: row;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 8px;
-  border-radius: 5px;
-}
-#workbar[data-mode="live"] .sniff-card input[type="checkbox"] {
-  flex: none;
-  accent-color: var(--accent);
-  margin: 0;
-}
-#workbar[data-mode="live"] .sniff-num,
-#workbar[data-mode="live"] .pending .sniff-state,
-#workbar[data-mode="live"] .sniff-state:empty,
-#workbar[data-mode="live"] .sniff-name:empty { display: none; }
-#workbar[data-mode="live"] .sniff-port {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-#workbar[data-mode="live"] .sniff-name { color: var(--muted); }
-#workbar[data-mode="live"] .selected .sniff-port { color: var(--accent); }
-#workbar[data-mode="live"] .sniff-card.selected::after { content: none; }
-#workbar[data-mode="live"] .sniff-state {
-  flex: none;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .live-connections {
   display: flex;

@@ -105,7 +105,7 @@ function renderSniffCards() {
     const stateLabel = live && state === "confirmed"
       ? "嗅探已回应"
       : SNIFF_IDENTITY_LABEL[state] || "身份未知";
-    // 实时只常驻端口、自报名称与异常。自动验证保留身份状态和版本行。
+    // 两种模式都只常驻端口、自报名称和异常，完整结果放在悬停与读屏信息中。
     const fields = (card.observation && card.observation.identity_fields) || {};
     const name = [fields.mcu, fields.project].filter(Boolean).join(" · ");
     let compact = "?";
@@ -113,11 +113,6 @@ function renderSniffCards() {
     if (state === "unqueryable") compact = "不可查";
     if (unusable) compact = "不可用";
     if (state === "conflict") compact = unusable ? "冲突 · 不可用" : "冲突";
-    const line2 = [
-      stateLabel,
-      card.software_version ? String(card.software_version) : "",
-      unusable ? "不可用" : "",
-    ].filter(Boolean).join(" · ");
     const activity = card.last_activity_utc
       ? `最近活动 ${shortTime(card.last_activity_utc)}${card.last_activity_note ? " · " + card.last_activity_note : ""}`
       : "最近活动：没有记录";
@@ -133,12 +128,9 @@ function renderSniffCards() {
     label.className = `sniff-card${selected ? " selected" : ""}${unusable ? " unusable" : ""}`;
     label.dataset.state = state;
     label.dataset.key = key;
-    /* 悬停里把**被卡片省掉的那些事实**给出来（一个都没删）：硬件版本、可用固件清单。
-     * ⚠️ 用户口径 2026-10-12：序号的含义与“逐份固件判定”这类开发信息不再进悬停 ——
-     * 屏幕上那个 `#N` 就是卡片自己的显示编号，不需要解释一句原理。 */
     label.title = [
       `#${Number(card.num) || 0} ${String(card.port || "")}`.trim(),
-      live ? [name, stateLabel].filter(Boolean).join(" · ") : "",
+      [name, stateLabel].filter(Boolean).join(" · "),
       card.hardware_version ? `硬件 ${card.hardware_version}` : "",
       card.software_version ? `版本 ${card.software_version}` : "",
       activity,
@@ -153,11 +145,9 @@ function renderSniffCards() {
         <span class="sniff-port">${escapeHtml(String(card.port || ""))}</span>
         <span class="sniff-name">${escapeHtml(name)}</span>
       </span>
-      <span class="sniff-state">${escapeHtml(live ? compact : line2)}</span>`;
-    if (live) {
-      label.querySelector("input").setAttribute("aria-label",
-        [card.port, name, stateLabel, card.software_version, unusable ? why : ""].filter(Boolean).join(" · "));
-    }
+      <span class="sniff-state">${escapeHtml(compact)}</span>`;
+    label.querySelector("input").setAttribute("aria-label",
+      [card.port, name, stateLabel, card.software_version, unusable ? why : ""].filter(Boolean).join(" · "));
     host.appendChild(label);
   }
   /* 还没轮到的口：占位卡（不可选、不进选择）。正在问的那一个写“正在问…”，
@@ -176,8 +166,7 @@ function renderSniffCards() {
           <span class="sniff-num">#${cards.length + index + 1}</span>
           <span class="sniff-port">${escapeHtml(name)}</span>
           <span class="sniff-name">${now ? "正在问…" : "等待中"}</span>
-        </span>
-        <span class="sniff-state">${now ? "正在查询身份" : "还没轮到"}</span>`;
+        </span>`;
       host.appendChild(ghost);
     });
   }
@@ -417,7 +406,7 @@ function wireSniffCardsWheel() {
     if (max <= 1) return;                       // 装得下：滚轮照旧滚页面
     const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
     if (!delta) return;
-    // 实时选项随名称变宽，按实际起点走一个端口，不能再用第一张的宽度估算。
+    // 端口选项随名称变宽，按实际起点走一个端口，不能再用第一张的宽度估算。
     const left = host.getBoundingClientRect().left;
     const starts = Array.from(host.children, el => el.getBoundingClientRect().left - left);
     const step = delta > 0 ? starts.find(x => x > 1) : starts.reverse().find(x => x < -1);
@@ -453,6 +442,7 @@ function renderPortStatus() {
   const block = app.sniff;
   const cards = (block?.progress?.state === "running" ? block.partial : block?.last)?.cards || [];
   const card = selectedSniffCard() || app.selectedCard;
+  const targetPort = runTargetPort();
   /* 用户口径（2026-10-11）：「还是很多调试语句」——这一格的铁律现在是：
    * 屏幕上只回答三个问题（**能不能做 / 结果是什么 / 此刻的数字**），其余不进常驻屏幕：
    *   ① **怎么做**（教学语）：按钮自己写着“嗅探”，它的 title 里也说了“只读…不烧录”；
@@ -464,10 +454,10 @@ function renderPortStatus() {
   } else if (!card) {
     add("还没选设备", "warn");
   } else {
-    const port = add(String(card.port || ""), "ok", "port-port");
+    const port = add((card.port === targetPort ? "验证端口 " : "已选 ") + String(card.port || ""), "", "port-port");
     port.title = `#${Number(card.num) || 0} ${String(card.port || "")}`.trim();
     const state = SNIFF_IDENTITY_LABEL[card.identity_state] || String(card.identity_state || "未报告");
-    add(state, card.identity_state === "confirmed" ? "ok" : (card.identity_state === "conflict" ? "fail" : ""));
+    if (card.identity_state !== "confirmed") add(state, card.identity_state === "conflict" ? "fail" : "warn");
     if (!card.available) {
       add(card.available_reason || "这个口现在不能用", "fail", "port-why");
     } else {
@@ -477,9 +467,8 @@ function renderPortStatus() {
     }
   }
   // 这次 run 会用哪个口（选卡片就点名卡片，没选就按本机登记的端口）+ 它是不是被占着。
-  const port = runTargetPort();
-  add(`本次 run 的通信口 ${port || "未声明"}`);
-  const conflict = liveRunConflict(app.observe || {}, port);
+  if (!card || card.port !== targetPort) add(`验证端口 ${targetPort || "未声明"}`);
+  const conflict = liveRunConflict(app.observe || {}, targetPort);
   if (conflict) add(conflict, "warn", "port-why");
 }
 

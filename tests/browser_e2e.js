@@ -3763,6 +3763,58 @@ async function checkSingleContinuation(page) {
   await page.evaluate(() => getSelection().removeAllRanges());
 }
 
+async function checkCompactPorts(page, mode, width, logTop) {
+  const chips = await page.evaluate(() => {
+    const api = globalThis.PWLogWorkspace.observe;
+    const saved = api.sniffBlock();
+    const cards = ['confirmed','confirmed','confirmed','unknown','unknown','conflict','unqueryable']
+      .map((state,i) => ({port:'P'+i, num:i+1, software_version:"v1.2", available:i!==6, identity_state:state,
+        observation:{identity_fields:i<3 ? {project:'module-demo'} : {}}}));
+    try {
+      api.showSniffProgress({progress:{state:'running'}, partial:{cards,pending:[]}}, true);
+      const host = document.getElementById('sniffCards');
+      const rows = [...host.querySelectorAll('.sniff-card')];
+      return {visible:rows.filter(r => r.getBoundingClientRect().right <= host.getBoundingClientRect().right+1).length,
+        top:Math.round(document.getElementById('logWorkspace').getBoundingClientRect().top+scrollY),
+        widths:rows.map(r=>r.offsetWidth), heights:rows.map(r=>r.offsetHeight),
+        title:rows[0].title, aria:rows[0].querySelector('input').getAttribute('aria-label'),
+        names:rows.map(r=>r.innerText), disabled:rows.map(r=>r.querySelector('input').disabled)};
+    } finally { api.showSniffProgress(saved, false); }
+  });
+  check(mode + ' 单行端口紧凑排列且不移动日志 ' + width, chips.heights.every(h=>h>0 && h<=34)
+    && chips.widths.every(w=>w<190) && chips.visible >= (width>=1200 ? 5 : 2)
+    && chips.top === logTop, JSON.stringify({logTop, ...chips}));
+  check(mode + ' 无身份可选，冲突和不可用仍清晰', chips.names[3].includes('?') && !chips.disabled[3]
+    && chips.names[5].includes('冲突') && chips.names[6].includes('不可用') && chips.disabled[6], JSON.stringify(chips));
+  check(mode + ' 具名设备只显示端口和名称，版本可核对',
+    chips.names[0].replace(/\s/g, '') === 'P0module-demo' && chips.title.includes('v1.2')
+    && chips.aria?.includes('module-demo') && chips.aria.includes('v1.2'), JSON.stringify(chips));
+}
+
+async function checkAutoPorts(browser, width) {
+  const page = await browser.newPage({ viewport: { width, height: 900 } });
+  const runs = [];
+  page.on('request', r => { if (new URL(r.url()).pathname === '/api/run') runs.push(r.url()); });
+  try {
+    // 前面的实时测试可留下会话。显式加载同一份历史，等步骤栏就绪再测嗅探。
+    await page.goto(url + '#run=20260101-120000-demo-demo');
+    await waitForText(page, 'lines-raw', 'demo run finished', 5000);
+    const top = () => page.locator('#logWorkspace').evaluate(el => Math.round(el.getBoundingClientRect().top + scrollY));
+    const before = await top();
+    await page.click('#sniffBtn');
+    await page.locator('#sniffCards .sniff-card:not(.pending) input:enabled').nth(1).waitFor();
+    await page.waitForFunction(() => !document.getElementById('sniffBtn').disabled);
+    await checkCompactPorts(page, 'auto', width, before);
+    const card = await cardByPort(page, declaredPort);
+    await card.click();
+    await page.waitForResponse(r => new URL(r.url()).pathname === '/api/state');
+    check('自动验证选口刷新后保留目标且不启动 ' + width,
+      await card.locator('input').isChecked() && (await page.innerText('#portStatus')).includes(declaredPort)
+      && !runs.length && await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2));
+    await shot(page, 'auto-ports-' + width + '.png');
+  } finally { await page.close(); }
+}
+
 async function checkLiveIdentity(browser, width = 1280) {
   const page = await browser.newPage({ viewport: { width, height: 900 } });
   page.setDefaultTimeout(12000);
@@ -3781,27 +3833,7 @@ async function checkLiveIdentity(browser, width = 1280) {
     const card = await cardByPort(page, declaredPort);
     check('端口选择区保留嗅探依据且不重复常驻状态',
       !(await card.innerText()).includes('嗅探已回应') && (await card.getAttribute('title')).includes('嗅探已回应'));
-    const chips = await page.evaluate(() => {
-      const api = globalThis.PWLogWorkspace.observe;
-      const saved = api.sniffBlock();
-      const cards = ['confirmed','confirmed','confirmed','unknown','unknown','conflict','unqueryable']
-        .map((state,i) => ({port:'P'+i, num:i+1, available:i!==6, identity_state:state,
-          observation:{identity_fields:i<3 ? {project:'module-demo'} : {}}}));
-      try {
-        api.showSniffProgress({progress:{state:'running'}, partial:{cards,pending:[]}}, true);
-        const host = document.getElementById('sniffCards');
-        const rows = [...host.querySelectorAll('.sniff-card')];
-        return {visible:rows.filter(r => r.getBoundingClientRect().right <= host.getBoundingClientRect().right+1).length,
-          top:Math.round(document.getElementById('logWorkspace').getBoundingClientRect().top+scrollY),
-          widths:rows.map(r=>r.offsetWidth), heights:rows.map(r=>r.offsetHeight),
-          names:rows.map(r=>r.innerText), disabled:rows.map(r=>r.querySelector('input').disabled)};
-      } finally { api.showSniffProgress(saved, false); }
-    });
-    check('单行端口紧凑排列且不移动日志 ' + width, chips.heights.every(h=>h>0 && h<=34)
-      && chips.widths.every(w=>w<190) && chips.visible >= (width>=1200 ? 5 : 2)
-      && chips.top===initial.logs, JSON.stringify(chips));
-    check('无身份可选，冲突和不可用仍清晰', chips.names[3].includes('?') && !chips.disabled[3]
-      && chips.names[5].includes('冲突') && chips.names[6].includes('不可用') && chips.disabled[6], JSON.stringify(chips));
+    await checkCompactPorts(page, 'live', width, initial.logs);
     await pickCard(page, card, '复核身份');
     const picked = await position();
     await page.click('#observeConnect');
@@ -3946,6 +3978,8 @@ async function launchBrowser() {
     await checkIndependentDevices(browser);
     await checkLiveIdentity(browser);
     await checkLiveIdentity(browser, 390);
+    await checkAutoPorts(browser, 1280);
+    await checkAutoPorts(browser, 390);
     await checkFlashConsent(browser);
   } finally {
     await browser.close();
