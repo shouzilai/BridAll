@@ -1174,7 +1174,7 @@ const stagePane = createStagePaneFeature({
   dom: (id) => document.getElementById(id),
   state: app,
   models: {
-    STEP_ORDER, STEP_STATUS_TEXT, describeRawRef, escapeHtml, formatDuration, frozenLiveTestSteps,
+    STEP_ORDER, STEP_STATUS_TEXT, describeRawRef, formatDuration, frozenLiveTestSteps,
     layoutTouched, liveDurationMs, liveTestStatusText, mergeEvidenceRefs, setPaused,
     /* 工作台那一份 log store 是组合根里的常量（回看/导入会换成另一个会话）⇒ 现取现用。 */
     logStore: () => attachedLog,
@@ -2221,6 +2221,7 @@ function boot() {
     $("moreToggle").addEventListener("click", () => moreOptionsOpen($("moreOptions").hidden));
   }
   moreOptionsOpen(false);
+  renderSteps(null);  // 历史详情异步到达，先按同一份步骤顺序排版，不预判结果。
   applyMode();   // 先把记住的模式画出来（纯显示，不发任何动作）
   app.layout.split = { ...normalizeSplit(app.prefs.split), on: false };
   app.layout.collapsed = normalizeCollapsed(app.prefs.workspace && app.prefs.workspace.collapsed);

@@ -49,6 +49,10 @@ function showMessage(text, kind, channel) {
       continue;
     }
     el.hidden = false;
+    if (id === "runMessage") {
+      el.title = text;
+      if (el.textContent !== text) el.scrollTop = 0;
+    }
     el.textContent = text;
     el.dataset.kind = kind || "";
   }

@@ -296,7 +296,7 @@ h1, h2 { margin: 0; font-weight: 600; }
 #workbar[data-mode="auto"] #deviceBar { grid-column: 1; grid-row: 1; }
 #workbar[data-mode="auto"] #autoPanel { grid-column: 1; grid-row: 2; }
 #workbar[data-mode="live"] #deviceBar { grid-column: 1; grid-row: 1; }
-#workbar[data-mode="live"] :is(#runPreview, #runMessage),
+#workbar[data-mode="live"] .run-feedback,
 #workbar[data-mode="auto"] #observeMessage { display: none; }
 #workbar[data-mode="offline"] #offlinePanel { grid-column: 1; grid-row: 1; }
 
@@ -1217,10 +1217,42 @@ button.primary:hover:not(:disabled) { background: #63adfb; }
 button.danger { border-color: #7d3a3a; color: #ffb4b4; }
 button.danger:hover:not(:disabled) { border-color: #a34b4b; color: #ffd0d0; }
 
-/* ------------------------------------------------------------------- steps */
-.steps {
+/* 读取历史时只更新内容。运行摘要和步骤条从首屏起就有相同的高度。 */
+#autoPanel .run-meta {
+  min-width: 0;
+  max-width: 100%;
+  height: 36px;
+  line-height: 18px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}
+.run-feedback {
   display: flex;
-  flex-wrap: wrap;
+  gap: 6px;
+  height: 30px;
+  margin: 8px 10px 0;
+  min-width: 0;
+}
+.run-feedback #runPreview, .run-feedback #runMessage {
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0;
+  padding: 5px 8px;
+  line-height: 18px;
+}
+.run-feedback #runMessage {
+  flex-grow: 2;
+  padding-block: 0;
+  line-height: 28px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}
+.steps {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-auto-rows: 74px;
   gap: 6px;
   margin: 0;
   padding: 8px 10px;
@@ -1228,9 +1260,11 @@ button.danger:hover:not(:disabled) { border-color: #a34b4b; color: #ffd0d0; }
 }
 
 .steps li {
-  flex: 1 1 120px;
-  min-width: 120px;
-  padding: 6px 8px;
+  min-width: 0;
+  display: grid;
+  grid-template-rows: 16px 16px minmax(0, 1fr);
+  line-height: 16px;
+  padding: 5px 7px;
   border: 1px solid var(--line);
   border-left-width: 3px;
   border-radius: 9px;
@@ -1243,8 +1277,17 @@ button.danger:hover:not(:disabled) { border-color: #a34b4b; color: #ffd0d0; }
 .steps li[data-status="fail"] { border-left-color: var(--fail); }
 
 .steps .step-name { font-family: var(--mono); font-size: 12px; text-transform: uppercase; letter-spacing: .4px; }
-.steps .step-value { font-size: 12px; }
-.steps .step-detail { font-size: 11px; color: var(--muted); word-break: break-word; }
+.steps .step-value { font-size: 12px; white-space: nowrap; overflow-x: auto; scrollbar-width: none; }
+.steps .step-detail {
+  font-size: 11px; line-height: 15px; color: var(--muted);
+  overflow-wrap: anywhere; overflow: auto; scrollbar-width: thin;
+}
+@media (max-width: 900px) {
+  .steps { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 360px) {
+  .steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 
 /* --------------------------------------------------------- 阶段卡片（T3） */
 /* 被测阶段（用例或受控序列的每一步）。
@@ -1357,8 +1400,6 @@ button.danger:hover:not(:disabled) { border-color: #a34b4b; color: #ffd0d0; }
 /* 本次将执行：稳定摘要。**始终占一行**（NOWRAP + 定高），内容长短只影响省略号，
    不动下面步骤卡与工作台的垂直位置。 */
 .run-preview {
-  margin: 8px 10px 0;
-  padding: 5px 8px;
   border-left: 3px solid var(--accent);
   border-radius: 3px;
   background: var(--log-surface-3);

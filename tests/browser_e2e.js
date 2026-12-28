@@ -3791,6 +3791,69 @@ async function checkCompactPorts(page, mode, width, logTop) {
     && chips.aria?.includes('module-demo') && chips.aria.includes('v1.2'), JSON.stringify(chips));
 }
 
+async function checkHistoryLayout(browser, width) {
+  const page = await browser.newPage({viewport:{width, height:900}});
+  page.setDefaultTimeout(10000);
+  const id = '20260101-120000-demo-demo';
+  const measure = () => page.evaluate(() => {
+    const box = document.getElementById('logWorkspace').getBoundingClientRect();
+    return { top: box.top + scrollY, overflow: document.documentElement.scrollWidth - innerWidth };
+  });
+  try {
+    for (const failed of [false, true]) {
+      let release;
+      const gate = new Promise(resolve => { release = resolve; });
+      const pending = page.waitForRequest("**/api/runs/" + id);
+      await page.route('**/api/runs/' + id, async route => {
+        const response = await route.fetch();
+        const body = await response.json();
+        if (failed) {
+          body.report.result = 'FAIL';
+          body.report.failure_reason = '失败原因'.repeat(60);
+          Object.assign(body.report.steps[1], {status:'fail', detail:'长说明'.repeat(80) + 'END'});
+        }
+        await gate;
+        await route.fulfill({response, json:body});
+      }, {times:1});
+      let before;
+      try {
+        if (failed) await page.reload();
+        else await page.goto(url + '#run=' + id);
+        await pending;
+        await page.locator('#autoPanel').waitFor();
+        before = await measure();
+        check('历史返回前步骤不预判 ' + width,
+          await page.locator('#steps li[data-status="unknown"]').count() === 6);
+      } finally { release(); }
+      await page.locator('#runSub[data-result="' + (failed ? 'FAIL' : 'PASS') + '"]').waitFor();
+      await waitForText(page, 'lines-raw', 'demo run finished', 5000);
+      if (failed) {
+        const message = page.locator('#runMessage').filter({hasText:'失败原因'});
+        await message.waitFor();
+        check('失败原因可读到末尾 ' + width, await message.evaluate(el => {
+          el.scrollTop = el.scrollHeight;
+          return el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+        }));
+        const readable = await page.locator('#steps li[data-status="fail"] .step-detail').evaluate(el => {
+          el.scrollTop = el.scrollHeight;
+          return el.textContent.endsWith('END') && el.clientHeight > 0
+            && el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+        });
+        check('长步骤说明可读到末尾 ' + width, readable);
+      }
+      const after = await measure();
+      await page.waitForResponse(r => new URL(r.url()).pathname === '/api/state');
+      const polled = await measure();
+      const metrics = JSON.stringify({width,failed,before,after,polled});
+      console.log('自动验证历史位置 ' + metrics);
+      check('历史步骤和结果加载不移动日志 ' + width + (failed ? ' 失败' : ' 通过'),
+        [after,polled].every(m => m.top === before.top && m.overflow <= 2)
+        && await page.locator('#steps li:visible').count() === 6, metrics);
+      await shot(page, 'auto-history-' + width + (failed ? '-fail' : '-pass') + '.png');
+    }
+  } finally { await page.close(); }
+}
+
 async function checkAutoPorts(browser, width) {
   const page = await browser.newPage({ viewport: { width, height: 900 } });
   const runs = [];
@@ -3978,6 +4041,8 @@ async function launchBrowser() {
     await checkIndependentDevices(browser);
     await checkLiveIdentity(browser);
     await checkLiveIdentity(browser, 390);
+    await checkHistoryLayout(browser, 1280);
+    await checkHistoryLayout(browser, 390);
     await checkAutoPorts(browser, 1280);
     await checkAutoPorts(browser, 390);
     await checkFlashConsent(browser);
