@@ -288,8 +288,8 @@ function alignReadingPosition() {
   const containerGrid = visible ? visible.querySelector(".log-grid") : null;
   if (containerGrid && containerGrid.getBoundingClientRect().height > 0) {
     clearReadingHeight();
-    const host = $("deviceStages");
-    if (app.mode === "live" && host.contains(visible)) {
+    const host = visible.closest(".device-stages");
+    if (host) {
       // 常规布局已把底边放进首屏。阅读时把连接区占用的空间也还给日志。
       // 用第一排测公共开销，聚焦设备可以在后续任意一排。
       const first = stages[0].querySelector(".log-grid");

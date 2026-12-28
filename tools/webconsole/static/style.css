@@ -1867,14 +1867,18 @@ button.danger:hover:not(:disabled) { border-color: #a34b4b; color: #ffd0d0; }
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
   margin-top: 6px;
 }
-.joint-head { padding-top: 6px; }
+.joint-head { padding-top: 6px; line-height: 21px; }
+.joint-head #alignWorkspace { float: right; margin-left: 8px; }
 .joint-position { margin-left: 12px; color: var(--text); }
 .joint-member .device-stage-head {
   display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px;
 }
 .joint-member .device-stage-head button { padding: 2px 6px; font-size: inherit; }
 .joint-member .joint-time { margin-left: auto; }
-.joint-member .device-stage-body > .log-grid { height: clamp(350px, 59vh, 900px); }
+.joint-member .device-stage-body > .log-grid {
+  /* 未点阅读位时沿用 59vh、最高 900px。点击后扣除实测窗头高度。 */
+  height: max(350px, calc(100vh - var(--stage-reading-offset, max(41vh, 100vh - 900px))));
+}
 .joint-member .log-pane[data-source="stage"],
 .joint-member .device-stage-body .log-grid > .split-bar[data-pair="0"] { display: none; }
 .joint-member {

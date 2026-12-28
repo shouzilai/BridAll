@@ -3363,7 +3363,7 @@ async function checkPaneWheels(page, grid) {
   }
 }
 
-async function checkReading(page, grid) {
+async function checkReading(page, grid, { joint = false } = {}) {
   const measure = () => grid.evaluate(el => {
     const rect = el.getBoundingClientRect();
     return [document.getElementById('logWorkspace').getBoundingClientRect().top,
@@ -3379,7 +3379,13 @@ async function checkReading(page, grid) {
   check('阅读位实际扩大日志区，重复点击和刷新保持对齐',
     Math.abs(aligned[0]) <= 2 && Math.abs(aligned[1] - 4) <= 2 && aligned[2] > before[2]
     && aligned.every((n,i) => Math.abs(n-again[i]) <= 1), JSON.stringify({before,aligned,again}));
-  await checkPaneWheels(page, grid);
+  if (joint) {
+    const heights = await page.locator('#jointDetail .log-grid').evaluateAll(grids =>
+      grids.map(el => Math.round(el.getBoundingClientRect().height)));
+    check('联合阅读位将同排各路一起扩展', heights.length === 2 && heights.every(h => h === aligned[2]), heights);
+  } else {
+    await checkPaneWheels(page, grid);
+  }
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.waitForResponse(r => new URL(r.url()).pathname === '/api/state');
   check('读完滚回连接区后轮询不抢位置', await page.evaluate(() => scrollY === 0));
@@ -3631,6 +3637,7 @@ async function checkModeIsolation(a, b, rows) {
   await grouped.click();
   const joint = a.locator('#jointDetail');
   await joint.locator('.joint-member .log-line').first().waitFor();
+  await checkReading(a, joint.locator('.log-grid').first(), {joint:true});
   for (const [i, row] of rows.entries()) {
     const member = joint.locator('.joint-member').filter({
       has: a.locator('.joint-member-download[href*="' + row.session_id + '"]'),
@@ -3647,6 +3654,7 @@ async function checkModeIsolation(a, b, rows) {
     && writes.length === 0);
   await joint.getByText('单路查看', {exact:true}).first().click();
   await a.locator('#logGrid').waitFor();
+  check('返回单路后阅读位仍在工具栏', await a.isVisible('.ws-head #alignWorkspace'));
   await a.selectOption('#sessionPick', history);
   await a.locator('#offlineState').filter({hasText:history}).waitFor();
   check('改选单路直接装载，旧联合正文已释放', !await joint.locator('.joint-member').count()

@@ -271,6 +271,17 @@ function renderJoints() {
   }
 }
 
+// 同一个阅读位按钮随当前工作台移动，保留原有快捷提示和点击处理。
+function placeReadingButton(head) {
+  const button = $("alignWorkspace");
+  if (!button) return;
+  if (head) {
+    if (button.parentElement !== head) head.prepend(button);
+  } else if ($("jointDetail")?.contains(button)) {
+    $("foldAll").before(button);
+  }
+}
+
 function renderJointDetail(results) {
   const host = $("jointDetail");
   if (!host) return;
@@ -356,6 +367,7 @@ function renderJointDetail(results) {
     time.textContent = row ? jointTimeSay(row) : "时间未知";
     header.appendChild(time);
   }
+  placeReadingButton(head);
   host.replaceChildren(head, list);
   // 子窗通过有作用域的 id 绑定，必须先挂进文档再创建。
   results.forEach((result, index) => renderMember(list.children[index], result, index));
@@ -480,6 +492,7 @@ function alignMembers(source) {
 
 function cancelReview() {
   reviewGeneration++;
+  placeReadingButton(null);
 }
 
 async function loadJoint(jointId) {
@@ -508,6 +521,7 @@ async function loadJoint(jointId) {
 
 function renderOffline() {
   if (!$("offlinePanel")) return;
+  if (app.mode === "offline" && app.jointDetail) placeReadingButton($("jointDetail").querySelector(".joint-head"));
   if (!app.jointsLoaded) refreshJoints(false);
   renderJoints();
   const select = $("sessionPick");
