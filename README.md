@@ -162,6 +162,7 @@ bench.example.json          本机台架文件的形状（抄成 bench.local.jso
 | [docs/USING-WITH-AI.md](docs/USING-WITH-AI.md) | **用 AI 上手**：按场景可复制的提示词 + 别让 AI 做的事 |
 | [docs/adapter-guide.md](docs/adapter-guide.md) | 接入一条新硬件 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 想改核心 / 想知道边界在哪 |
+| [快捷命令需求](docs/quick-commands.md) · [任务编排](docs/quick-commands-tasks.md) | 实时观察命令栏设计评审 |
 | [docs/COMMANDS.md](docs/COMMANDS.md) | 记不住某个开关是什么意思 |
 | [docs/RELEASE-INFO.md](docs/RELEASE-INFO.md) | 版本、生成方式、校验和、已知限制 |
 
