@@ -369,6 +369,7 @@ def assemble(
         )
     observe = ObserveCenter(
         {row.firmware_id: row.session for row in rows},
+        lifecycle_lock=runners.lifecycle_lock,
         targets=tuple(
             ObserveTarget(
                 firmware_id=row.firmware_id,

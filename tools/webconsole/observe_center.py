@@ -100,6 +100,7 @@ class ObserveCenter:
         primary: str = "",
         disk_probe: disk_guard.Probe | None = None,
         clock: Any = None,
+        lifecycle_lock: Any = None,
     ) -> None:
         rows = {str(row.firmware_id): row for row in targets}
         table = {str(key): value for key, value in dict(sessions).items()}
@@ -127,7 +128,7 @@ class ObserveCenter:
             )
         self._selected = self._primary
         self._lock = threading.RLock()
-        self._lifecycle_lock = threading.RLock()
+        self._lifecycle_lock = lifecycle_lock if lifecycle_lock is not None else threading.RLock()
         # ---- 设备实例（MULTIOBS-001 / M1）-------------------------------------
         #: 一次连接 = 一个实例。键是实例号（`inst-1` …），值是**这一路自己的会话**。
         self._instances: dict[str, ObserveSession] = {}

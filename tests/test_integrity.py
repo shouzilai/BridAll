@@ -62,5 +62,79 @@ class BundleTests(unittest.TestCase):
         self.assertTrue(record["bundle_sha256"])
 
 
+class RunTests(unittest.TestCase):
+    def test_single_run_across_firmwares(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from unittest.mock import Mock
+        from webconsole.runner_registry import Runner, RunnerRegistry, RequestError
+        entered, release, attempted = Event(), Event(), Event()
+        bus = object()
+
+        def make_runner(name):
+            runner = Mock(event_bus=bus)
+            runner.store.runs_dir = Path("runs")
+            runner.active_run_port.return_value = None
+
+            def start():
+                if name == "a":
+                    entered.set()
+                    release.wait(2)
+                runner.active_run_port.return_value = {"run_id": name}
+                return {"run_id": name}
+            runner.start.side_effect = start
+            return Runner(name, runner)
+
+        registry = RunnerRegistry([make_runner("a"), make_runner("b")], primary="a")
+
+        def second():
+            attempted.set()
+            return registry.start("b")
+
+        with ThreadPoolExecutor(2) as pool:
+            first = pool.submit(registry.start, "a")
+            self.assertTrue(entered.wait(1))
+            other = pool.submit(second)
+            self.assertTrue(attempted.wait(1))
+            try:
+                with self.assertRaises(TimeoutError):
+                    other.result(timeout=0.1)
+                self.assertFalse(registry.require("b").start.called)
+            finally:
+                release.set()
+            self.assertEqual(first.result()["run_id"], "a")
+            with self.assertRaises(RequestError):
+                other.result()
+
+    def test_invalid_options(self):
+        from webconsole import server
+        with self.assertRaisesRegex(server.RequestError, "reset.*project_options"):
+            server._run_options({"reset": "false", "project_options": []}, False)
+        self.assertEqual(server._run_options({}, True), (True, {}))
+        self.assertEqual(server._run_options({"reset": False}, True), (False, {}))
+
+    def test_refused_begin_never_sends_a_chunk(self):
+        from unittest.mock import Mock, call
+        from webconsole.host_scenario_runner import execute_image_roundtrip, TestRunError
+        protocol, transport, store = Mock(), Mock(), Mock()
+        store.read_json.return_value = None
+        for x in ("list", "begin", "chunk", "cancel"):
+            getattr(protocol, x + "_command").return_value = x
+        protocol.validate_listing.return_value = []
+        protocol.parse_line.side_effect = lambda line: line
+        transport.read_line.side_effect = [
+            dict(event="LIST", complete=True),
+            dict(run_id="r", case_id="x", version=1, event="ERROR", reason="begin refused"),
+        ]
+        with self.assertRaisesRegex(TestRunError, "begin refused"):
+            execute_image_roundtrip(
+                protocol=protocol, transport=transport, store=store, run_id="r",
+                prepared={"case": dict(id="x", version=1, timeout_s=2),
+                          "safety": {"limits": dict(input_bytes=16, total_bytes=16, chunk_bytes=8)}},
+                input_bytes=b"abc",
+            )
+        self.assertEqual(transport.write_line.call_args_list, [call("list"), call("begin"), call("cancel")])
+
+
 if __name__ == "__main__":
     unittest.main()

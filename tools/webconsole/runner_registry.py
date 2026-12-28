@@ -57,7 +57,7 @@ class RunnerRegistry:
         if primary not in self._runners:
             raise RunnerRegistryError(f"primary runner {primary!r} 未登记")
         self.primary_id = primary
-        self._lock = threading.RLock()
+        self.lifecycle_lock = threading.RLock()
         stores = {str(row.store.runs_dir.resolve()) for row in self._runners.values()}
         buses = {id(row.event_bus) for row in self._runners.values()}
         if len(stores) != 1:
@@ -122,7 +122,7 @@ class RunnerRegistry:
         self, firmware_id: str, *, confirm_flash: bool = False, allow_overwrite: bool = False,
         **kwargs: Any,
     ) -> dict[str, Any]:
-        with self._lock:
+        with self.lifecycle_lock:
             active = self._active()
             if active is not None:
                 run = active.active_run_port() or {}
@@ -146,12 +146,13 @@ class RunnerRegistry:
                         "此固件会覆盖设备 Flash，请逐次确认。缺少有效授权：" + "、".join(missing),
                         status=403,
                     )
-        # 只转发明确授予的权限，缺省值在编排层仍为 False。
-        if confirm_flash is True:
-            kwargs["confirm_flash"] = True
-        if allow_overwrite is True:
-            kwargs["allow_overwrite"] = True
-        return runner.start(**kwargs)
+            # 持锁到 Pipeline 登记 running，观察中心在同一把锁下检查和连接。
+            # 只转发明确授予的权限，缺省值在编排层仍为 False。
+            if confirm_flash is True:
+                kwargs["confirm_flash"] = True
+            if allow_overwrite is True:
+                kwargs["allow_overwrite"] = True
+            return runner.start(**kwargs)
 
     def recorded_digests(self, run_id: str) -> dict[str, str]:
         """run 报告里**已经记下来**的产物哈希（L4 的稀疏索引拿它当指纹用）。

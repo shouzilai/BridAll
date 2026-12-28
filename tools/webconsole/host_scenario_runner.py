@@ -107,7 +107,9 @@ def _execute_image_roundtrip(
     deadline = now() + float(case["timeout_s"])
     transport.write_line(protocol.begin_command(run_id, case["id"], case["version"], len(input_bytes), digest))
     identity = {"run_id": run_id, "case_id": case["id"], "version": int(case["version"])}
-    _event(transport, protocol, deadline, now, {"START", "ERROR"}, **identity)
+    started_event = _event(transport, protocol, deadline, now, {"START", "ERROR"}, **identity)
+    if started_event["event"] != "START":
+        raise TestRunError(f"设备拒绝 BEGIN：{started_event!r}")
     store.append_event(run_id, {"kind": "autotest.stage", "stage": "SEND_CHUNKS"})
     for seq, offset in enumerate(range(0, len(input_bytes), chunk_bytes)):
         if cancelled():

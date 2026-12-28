@@ -338,6 +338,19 @@ def _drain_before_close(sock, wait_s: float = DRAIN_WAIT_S) -> None:
         pass
 
 
+def _run_options(body: dict, reset_default: bool) -> tuple[bool, dict]:
+    reset = body.get("reset", reset_default)
+    options = body.get("project_options", {})
+    errors = []
+    if not isinstance(reset, bool):
+        errors.append("reset 必须是布尔值")
+    if not isinstance(options, dict):
+        errors.append("project_options 必须是对象")
+    if errors:
+        raise RequestError("，".join(errors))
+    return reset, options
+
+
 class ConsoleHandler(BaseHTTPRequestHandler):
     server_version = "WorkbenchConsole/0.1"
     protocol_version = "HTTP/1.1"
@@ -889,7 +902,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                     # 串口调制线复位默认开（A1 要完整启动横幅），走 SWD 探针的复位默认关
                     # （：附加会占住探针）。调用方没明说时就按这个默认，而不是
                     # 平台写死一个 True —— 那等于替用户决定去动一块板的复位。
-                    reset_default = self._reset_default(selection.firmware_id)
+                    reset, options = _run_options(body, self._reset_default(selection.firmware_id))
                     #  / D2：页面如果没有点名“哪个设备”，就按老路径跑（静态登记里
                     # 那一块板的口）；点名了就由服务端复核成 `RunTarget` 再交进去。
                     run_target = self.server._run_target(selection, body.get("device"))
@@ -901,13 +914,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                         target=selection.device_key,
                         run_target=run_target,
                         observe_seconds=body.get("observe_seconds"),
-                        reset=bool(
-                            body["reset"] if "reset" in body else reset_default
-                        ),
-                        project_options=(
-                            body.get("project_options")
-                            if isinstance(body.get("project_options"), dict) else {}
-                        ),
+                        reset=reset,
+                        project_options=options,
                         test_selections=list(prepared_tests),
                         test_inputs=test_inputs,
                         client=body.get("client") if isinstance(body.get("client"), dict) else None,
