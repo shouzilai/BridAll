@@ -208,5 +208,46 @@ class StageTests(unittest.TestCase):
         self.assertEqual(results[0]["status"], "FAIL")
 
 
+class BoundaryTests(unittest.TestCase):
+    def test_orchestrators_reject_target_knowledge(self):
+        from unittest.mock import patch
+        from webconsole import platform_boundary as b
+        self.assertEqual(b.module_layer("pipeline"), b.LAYER_CORE)
+        self.assertFalse(b.orchestration_problems())
+        with tempfile.TemporaryDirectory() as folder:
+            for module in ("pipeline", "hwops_runner"):
+                files = b.module_files()
+                path = Path(folder) / (module + ".py")
+                original = files[module].read_text(encoding="utf-8")
+                files[module] = path
+                with patch.object(b, "module_files", return_value=files):
+                    for injection in ("from targets import telink_target",
+                                      "import targets.stm32_target",
+                                      "if platform == 'TL721X': pass",
+                                      "if tool == 'platformio': pass",
+                                      "if broken"):
+                        with self.subTest(module=module, injection=injection):
+                            path.write_text(original + "\n" + injection + "\n", encoding="utf-8")
+                            self.assertTrue(b.orchestration_problems())
+
+    def test_orchestrators_cannot_opt_out(self):
+        from unittest.mock import patch
+        from webconsole import platform_boundary as b
+        with patch.dict(b.MODULE_LAYERS, {"pipeline": b.LAYER_TARGET_ESP32}):
+            self.assertTrue(b.orchestration_problems())
+        with patch.object(b, "COMPOSITION_MODULES", (*b.COMPOSITION_MODULES, "hwops_runner")):
+            self.assertTrue(b.orchestration_problems())
+
+    def test_missing_declaration_or_file(self):
+        from webconsole import platform_boundary as b
+        files = b.module_files()
+        self.assertIn("telink_target", files)
+        files.pop("pipeline")
+        files["unregistered"] = Path("unregistered.py")
+        problems = " ".join(b.module_layer_problems(files))
+        self.assertIn("pipeline", problems)
+        self.assertIn("unregistered", problems)
+
+
 if __name__ == "__main__":
     unittest.main()

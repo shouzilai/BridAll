@@ -1,4 +1,4 @@
-"""The run state machine: the only owner of PlatformIO and the COM port.
+"""The run state machine coordinates the selected adapters and transport.
 
 The browser never touches the serial port. It POSTs an intent, and this module
 executes ``precheck -> build -> upload -> observe -> decode -> assert`` in a
