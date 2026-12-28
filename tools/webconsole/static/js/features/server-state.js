@@ -296,6 +296,7 @@ function updateButtons() {
   }
   // 窗口内直敲：没连着就不把键盘给窗口（没设备可收字节）；连着时窗口自己的状态说了算。
   if (!captureConnected()) releaseCapture();
+  hooks.refreshQuick();
   //  / D8：端口/身份就绪那一格要跟着“选中的卡片 / 撞不撞口”一起动。
   // 它由状态轮询、切模式、选卡片三处驱动 —— 放在 `updateButtons()` 末尾就只算一处。
   renderPortStatus();

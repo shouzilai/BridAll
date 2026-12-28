@@ -3451,6 +3451,165 @@ function readingEvidence() {
   };
 }
 
+async function checkQuickCommands(browser) {
+  const ctx = await browser.newContext({viewport:{width:1280,height:850}});
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(18000);
+  page.on('pageerror', e => console.log('快捷脚本异常', e.message));
+  const stage = i => page.locator('#deviceStages .device-stage').nth(i);
+  const buttons = i => stage(i).locator('.quick-strip button');
+  const dialog = page.locator('#quickManager');
+  const action = key => dialog.locator('[data-q="' + key + '"]');
+  const requests = [], replies = [];
+  try {
+    await page.goto(url);
+    const state = async () => (await (await page.request.get(url + 'api/state')).json()).observe;
+    for (const row of (await state()).instances.filter(r => r.holding)) {
+      await page.request.post(url + 'api/observe/disconnect', {data:{instance_id:row.instance_id}});
+    }
+    await page.click('.mode-btn[data-mode="live"]');
+    await page.click('#sniffBtn');
+    const boxes = page.locator('#sniffCards .sniff-card:not(.pending) input:enabled');
+    await boxes.nth(1).waitFor();
+    await boxes.nth(0).check();
+    await boxes.nth(1).check();
+    await page.click('#observeConnect');
+    await stage(1).locator('.quick-open').waitFor();
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    await page.route('**/api/observe/send', async route => {
+      const body = route.request().postDataJSON();
+      requests.push(body);
+      if (requests.length === 1) await gate;
+      const response = await route.fetch();
+      const reply = await response.json();
+      replies.push(reply.sent?.bytes_hex || reply.error);
+      await route.fulfill({response});
+    });
+    await stage(0).locator('.quick-open').click();
+    await dialog.getByLabel('命令集名称').fill('调试');
+    await dialog.getByLabel('按钮名称').fill('查询');
+    await dialog.getByLabel('命令内容').fill('测');
+    await action('add').click();
+    await dialog.getByLabel('按钮名称').last().fill('读帧');
+    await dialog.getByLabel('命令格式').last().selectOption('hex');
+    await dialog.getByLabel('命令内容').last().fill('55 AA 00');
+    check('快捷预览区分正文和追加行尾', (await dialog.locator('output').first().textContent()).includes('E6 B5 8B + 0D 0A'));
+    await shot(page, 'quick-editor.png');
+    await action('save').click();
+    await buttons(0).nth(1).waitFor();
+    await stage(1).locator('.quick-open').click();
+    await stage(1).getByText('管理', {exact:true}).click();
+    await action('new').click();
+    await dialog.getByLabel('命令集名称').fill('采样');
+    await dialog.getByLabel('按钮名称').fill('查询');
+    await dialog.getByLabel('命令内容').fill('B');
+    await dialog.getByLabel('命令行尾').selectOption('lf');
+    await action('save').click();
+    await buttons(1).first().waitFor();
+    check('编辑与选择快捷命令零发送', requests.length === 0);
+    const input = stage(0).locator('.cmd-input');
+    await input.fill('草稿');
+    await buttons(0).first().click();
+    await buttons(0).nth(1).click();
+    await buttons(0).first().click();
+    const done = page.waitForResponse('**/api/observe/send');
+    await buttons(1).first().click();
+    await done;
+    check('另一路不等首路，在途连点没有抢跑', requests.length === 2
+      && requests[0].instance_id !== requests[1].instance_id && replies[0] === '42 0A', replies);
+    release();
+    for (let i = 0; replies.length < 4 && i < 80; i++) await page.waitForTimeout(50);
+    check('同路连点逐条有序、重复项保留、草稿不变',
+      replies.join('|') === '42 0A|E6 B5 8B 0D 0A|55 AA 00|E6 B5 8B 0D 0A' &&
+      requests[0].session_id === requests[2].session_id && await input.inputValue() === '草稿', replies);
+    await shot(page, 'quick-multiple.png');
+    await page.reload();
+    await buttons(0).nth(1).waitFor();
+    await buttons(1).first().waitFor();
+    check('刷新按通信口恢复两套选择，不补发', await buttons(1).count() === 1 && requests.length === 4);
+    await stage(0).getByText('管理', {exact:true}).click();
+    const downloading = page.waitForEvent('download');
+    await action('all').click();
+    const download = await downloading;
+    const json = JSON.parse(fs.readFileSync(await download.path(), 'utf8'));
+    check('JSON 导出只有命令与顺序', json.sets.length === 2 && json.sets[0].commands[1].line_ending === 'none'
+      && !JSON.stringify(json).includes(requests[0].session_id));
+    const upload = obj => dialog.locator('input[type=file]').setInputFiles({
+      name:'commands.json', mimeType:'application/json', buffer:Buffer.from(JSON.stringify(obj))});
+    const snapshot = () => page.evaluate(() => localStorage.getItem('ba.quick.v1'));
+    const baseline = await snapshot();
+    const bad = structuredClone(json);
+    bad.sets[0].commands[1].content = 'F';
+    bad.sets[1].commands[0].line_ending = 'bad';
+    await upload(bad);
+    await dialog.getByText(/未导入/).waitFor();
+    check('整份拒绝，列出两处错误', (await dialog.locator('.quick-error').textContent()).includes('第 2 套')
+      && await snapshot() === baseline);
+    await upload(json);
+    await dialog.getByText('确认导入').waitFor();
+    await action('save').click();
+    await dialog.getByText(/名称重复/).waitFor();
+    check('同名拒绝默认覆盖', await snapshot() === baseline);
+    await dialog.getByLabel('导入集名').first().fill('另存');
+    await dialog.locator('[type=checkbox]').last().check();
+    await action('save').click();
+    await dialog.waitFor({state:'hidden'});
+    check('改名与显式替换一次提交，导入无发送', JSON.parse(await snapshot()).library.sets.length === 3 && requests.length === 4);
+    await stage(0).getByText('管理', {exact:true}).click();
+    const stored = await snapshot();
+    await dialog.getByLabel('命令集名称').fill('保留草稿');
+    await page.evaluate(() => {
+      Storage.prototype.setItem = () => { throw new DOMException('空间不足', 'QuotaExceededError'); };
+    });
+    await action('save').click();
+    await dialog.getByText(/空间不足/).waitFor();
+    check('本地存储失败保留原库和草稿', await snapshot() === stored
+      && await dialog.getByLabel('命令集名称').inputValue() === '保留草稿');
+    await action('cancel').click();
+    await page.reload();
+    await buttons(0).nth(1).waitFor();
+
+    // 延迟第一条到达服务端，在同一个会话里重开串口。第二条绝不能落进新连接。
+    const stale = requests[0];
+    let releaseOld, started;
+    const held = new Promise(resolve => { releaseOld = resolve; });
+    const first = new Promise(resolve => { started = resolve; });
+    await page.route('**/api/observe/send', async route => {
+      started();
+      await held;
+      await route.fallback();
+    }, {times:1});
+    await buttons(0).first().click();
+    await first;
+    await buttons(0).nth(1).click();
+    const reopened = await page.request.post(url + 'api/observe/reconnect',
+      {data:{instance_id:stale.instance_id}});
+    check('模拟同口重连成功', reopened.status() === 202);
+    const rejected = page.waitForResponse('**/api/observe/send');
+    releaseOld();
+    check('旧请求被写锁拒绝', (await rejected).status() === 409);
+    await page.waitForResponse(r => new URL(r.url()).pathname === '/api/state');
+    await buttons(0).nth(1).waitFor();
+    check('同口重连保留选择，没有补发', requests.length === 5 &&
+      (await stage(0).locator('.quick-bar select').evaluate(el => el.selectedOptions[0].text)) === '调试');
+    await page.setViewportSize({width:390,height:850});
+    await shot(page, 'quick-narrow.png');
+    check('快捷栏窄屏不撑宽页面', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2));
+    const late = await buttons(0).first().elementHandle();
+    check('窄屏并排仍有可点的快捷按钮', await stage(0).locator('.quick-strip').evaluate(
+      strip => strip.clientWidth >= strip.firstElementChild.offsetWidth));
+    await page.click('.mode-btn[data-mode="offline"]');
+    await late.evaluate(btn => btn.click());
+    await page.waitForTimeout(100);
+    check('跨模式点击零发送', requests.length === 5);
+  } catch (err) {
+    await shot(page, 'quick-error.png');
+    console.log('快捷命令失败', await dialog.innerText().catch(() => ''), replies);
+    throw err;
+  } finally { await ctx.close(); }
+}
+
 async function checkIndependentDevices(browser) {
   const ctx = await browser.newContext();
   try {
@@ -4046,6 +4205,7 @@ async function launchBrowser() {
     await checkAutoPorts(browser, 1280);
     await checkAutoPorts(browser, 390);
     await checkFlashConsent(browser);
+    await checkQuickCommands(browser);
   } finally {
     await browser.close();
   }

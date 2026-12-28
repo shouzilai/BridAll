@@ -19,7 +19,61 @@
     const { dom, state, api, models, hooks } = deps;
     const $ = dom;
     const app = state;
-    const { postJson } = api;
+    // 每个输入窗口各自串行。只等待主机写入，不等待设备回显。
+    const waiting = [];
+    let active = false;
+    let quickView;
+    function currentRoute() {
+      if (!captureConnected()) return null;
+      const session = app.observe.session;
+      return { instance_id: instanceId(app.observe), session_id: session.session_id, opens: session.opens };
+    }
+    function matches(route) {
+      const current = currentRoute();
+      return current && current.instance_id === route.instance_id
+        && current.session_id === route.session_id && current.opens === route.opens;
+    }
+    function cancelWaiting(reason) {
+      for (const item of waiting.splice(0)) item.reject(Error(reason));
+    }
+    async function drain() {
+      if (active) return;
+      active = true;
+      try {
+        while (waiting.length) {
+          const item = waiting.shift();
+          try {
+            if (!matches(item.route)) throw Error("连接已变化，已取消发送");
+            const result = await api.postJson(item.url, item.body);
+            if (item.body.mode === "quick" && result.sent?.source !== "quick_command") {
+              throw Error("未收到有效写入记录，请核对设备");
+            }
+            item.resolve(result);
+          } catch (error) {
+            const count = matches(item.route) ? waiting.length : 0;
+            if (count) cancelWaiting("前一笔发送失败，已取消后续发送");
+            item.reject(count ? Error(error.message + "，已取消后续 " + count + " 条") : error);
+          }
+        }
+      } finally { active = false; }
+    }
+    function postJson(url, body) {
+      return new Promise((resolve, reject) => {
+        const route = currentRoute();
+        if (!route) return reject(Error("当前窗口未连接"));
+        if (waiting.length >= 32) return reject(Error("待发已满，本次未发送"));
+        waiting.push({ url, body, route, resolve, reject });
+        drain();
+      });
+    }
+    function refreshQuick() {
+      if (waiting.length && !matches(waiting[0].route)) cancelWaiting("连接已变化，已取消发送");
+      quickView?.refresh();
+    }
+    function disposeQuick() {
+      cancelWaiting("窗口已关闭");
+      quickView?.dispose();
+    }
     const {
       CAPTURE_PANES, captureClickDecision, captureStateText, capturingId, cmdHint, cmdRequest,
       enqueueTerminalKey, historyStep, keyDescriptor, parseHexText, shouldFlushTerminal,
@@ -178,6 +232,16 @@ async function consoleSend() {
 }
 
 function wireConsoleInput() {
+  quickView = models.quickCommands?.attach({
+    dock: $("cmdDock"), state: app, refreshQuick,
+    send: (command) => {
+      const route = currentRoute();
+      if (!route) throw Error("当前窗口未连接");
+      return postJson("/api/observe/send", {
+        mode: "quick", command, opens: route.opens, instance_id: route.instance_id, ...sendContext(),
+      });
+    },
+  });
   const input = $("observeCmdInput");
   if (input) {
     input.addEventListener("input", refreshCmdHint);
@@ -460,7 +524,7 @@ function wirePaneCapture() {
 
     return Object.freeze({
       applyBackspaceDefault, applyLineEndingDefault, currentBackspace, currentCmdMode,
-      refreshCmdHint, wireConsoleInput, captureConnected, isModifierKeyOnly, paneCaptureOwns,
+      refreshQuick, disposeQuick, refreshCmdHint, wireConsoleInput, captureConnected, isModifierKeyOnly, paneCaptureOwns,
       releaseCapture, renderCapture, resetTerminal, setCapture, terminalKeyIsSendable,
       wirePaneCapture,
     });

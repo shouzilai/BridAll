@@ -633,7 +633,7 @@ function renderDeviceStages(rows, focused) {
       );
       routeWorkspace(`inst-${routeId}`, {
         instance_id: routeId,
-        session: row && row.session ? { session_id: row.session, port: row.port } : null,
+        session: row && row.session ? { session_id: row.session, port: row.port, opens: row.opens } : null,
         state: row ? String(row.stateCode || "") : "",
         port: row ? String(row.port || "") : "",
       });

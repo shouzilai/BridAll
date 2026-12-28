@@ -895,8 +895,8 @@ def check_multi_device_instances(*, recovery=False) -> None:
         )
         addressed = page_text.count("instance_id: instanceId(app.observe)")
         check(
-            "断开 / 重连 / 发送 / 按键 / 受控测试共 7 处都带实例号",
-            addressed == 7,
+            "断开 / 重连 / 发送 / 快捷连接段 / 按键 / 受控测试共 8 处都带实例号",
+            addressed == 8,
             str(addressed),
         )
         posts = re.findall(
@@ -2886,7 +2886,8 @@ def check_preferences_keep_the_old_key_working() -> None:
         "页面有键别名与读写封装",
         "function prefAliasKey(key)" in prefs_js
         and 'replace(/^pw\\./, "ba.")' in prefs_js
-        and "function readPref(key)" in prefs_js and "function writePref(key, value)" in prefs_js
+        and "function readPref(key, strict = false)" in prefs_js
+        and "function writePref(key, value, strict = false)" in prefs_js
         and "function readPref(" not in app_js and "function writePref(" not in app_js,
         "",
     )

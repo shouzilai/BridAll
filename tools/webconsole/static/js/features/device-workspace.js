@@ -595,7 +595,10 @@
       const target = entry.state.observe;
       if (route && typeof route === "object") Object.assign(target, route);
       applySendState(entry);
-      if (entry.command) entry.command.renderCapture();
+      if (entry.command) {
+        entry.command.renderCapture();
+        entry.command.refreshQuick();
+      }
       return true;
     }
 
@@ -903,6 +906,7 @@
       const entry = mounted.get(name);
       if (!entry) return false;
       if (entry.lineFrame !== null) cancelAnimationFrame(entry.lineFrame);
+      entry.command?.disposeQuick();
       entry.domFeature.disposeRawWindow();
       if (entry.root && entry.root.parentNode) entry.root.parentNode.removeChild(entry.root);
       mounted.delete(name);

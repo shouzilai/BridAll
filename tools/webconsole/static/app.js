@@ -11,7 +11,10 @@ function viewHeaders() {
   return id ? { "X-Observe-Instance": id } : {};
 }
 function getJson(url) { return jsonGet(url, viewHeaders()); }
-function postJson(url, body) { return jsonPost(url, body, viewHeaders()); }
+function postJson(url, body) {
+  if (body?.mode === "quick") return jsonPost(url, body, viewHeaders(), AbortSignal.timeout(10000));
+  return jsonPost(url, body, viewHeaders());
+}
 
 /* 功能域：设备嗅探与卡片（实现在 `static/js/features/devices.js`）。 */
 const { createDevicesFeature } = globalThis.PWFeatureDevices;
@@ -290,6 +293,10 @@ const prefs = createPrefsFeature({
   },
 });
 const { PREFS_KEY, loadPrefs, prefAliasKey, readPref, writePref } = prefs;
+const quickCommands = globalThis.PWFeatureQuick.create({
+  readPref, writePref, model: globalThis.PWModelQuick,
+  dialog: document.getElementById("quickManager"),
+});
 /* 分栏宽度的上下限（比例）与最大栏数：初始化读偏好、以及 normalizeSplit 都会用到，
  * 所以必须声明在 `app` 之前（踩过  的 TDZ 坑）。 */
 /* 最大栏数 = 窗口数（2026-10-10 起是 5：测试阶段也是一个窗口）。
@@ -891,7 +898,7 @@ const deviceWorkspace = createDeviceWorkspaceFeature({
     /* 命令输入域：模型整个命名空间 + 发送口（与主工作区同一实现）。
        ⚠️ 这三个口所在的 const 可能晚于本块定义 ⇒ 一律延迟取。 */
     command: {
-      ...globalThis.PWModelCommand,
+      ...globalThis.PWModelCommand, quickCommands,
       instanceId: (...args) => instanceId(...args),
     },
     api: { postJson: (...args) => postJson(...args) },
@@ -1130,7 +1137,7 @@ const commandInput = createCommandInputFeature({
   models: {
     CAPTURE_PANES, captureClickDecision, captureStateText, capturingId, cmdHint, cmdRequest,
     enqueueTerminalKey, historyStep, keyDescriptor, parseHexText, shouldFlushTerminal,
-    takeTerminalBatch, instanceId,
+    takeTerminalBatch, instanceId, quickCommands,
   },
   hooks: {
     showMessage: (...args) => toast.showMessage(...args), updateButtons: (...args) => serverState.updateButtons(...args),
@@ -1482,6 +1489,7 @@ const serverState = createServerStateFeature({
     /* 下面这些是各功能域的 const 别名（装配在前）⇒ 延迟取。 */
     applyDecodeRailDefault: (...args) => observeScreen.applyDecodeRailDefault(...args),
     applyDevicesSnapshot: (...args) => devices.applySnapshot(...args),
+    refreshQuick: () => quickCommands.refresh(),
     captureConnected: (...args) => commandInput.captureConnected(...args),
     currentCmdMode: (...args) => commandInput.currentCmdMode(...args),
     liveRunConflict: (...args) => runs.runConflict(...args),
