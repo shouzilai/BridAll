@@ -306,14 +306,16 @@ class _LineCollector:
         decode_line: Callable[[bytes], bytes],
         limit: int = 8192,
         sink: Any = None,
+        on_line: Callable[[str, str], None] | None = None,
     ) -> None:
         self._buffer = bytearray()
         self._emit_raw = emit_raw
         self._emit_decoded = emit_decoded
         self._decode_line = decode_line
         self._limit = limit
-        # Optional durability sink: gets the raw line before it is interpreted.
         self._sink = sink
+        self._on_line = on_line
+        self._continued = False
         # 这一行的前多少字节已经当"半行"推给窗口了（见 `idle_flush`）。
         self._shown = 0
         self._last_rx_mono: float | None = None
@@ -321,13 +323,25 @@ class _LineCollector:
         self._partial_idle_s = partial_idle_s(SERIAL_BAUD)
 
     def feed(self, chunk: bytes) -> None:
+        if self._sink is not None:
+            self._sink.raw_chunk(chunk)
         self._buffer.extend(chunk)
         self._last_rx_mono = time.monotonic()
         for line in split_complete_lines(self._buffer):
             shown, self._shown = self._shown, 0
-            self._emit(line, shown=shown)
+            self._emit(line, shown=shown, complete=not self._continued and len(line) <= self._limit + 1)
+            self._continued = False
         if len(self._buffer) > self._limit:
-            self.flush()
+            # 超长行只推预览，后续分段不能冒充下一条协议回应。
+            self._emit(bytes(self._buffer), shown=self._shown, complete=False, preview=True)
+            self._continued = True
+            self._buffer.clear()
+            self._shown = 0
+
+    def begin_exchange(self) -> None:
+        # 已在本次发送前开始的行，即使稍后补上换行也不用于本次判定。
+        if self._buffer:
+            self._continued = True
 
     def idle_flush(self) -> bool:
         """这一秒没有新字节 ⇒ 把"半行"（还没等到换行的尾巴）照实显示出来。
@@ -357,23 +371,27 @@ class _LineCollector:
         shown, self._shown = self._shown, 0
         self._buffer.clear()
         self._last_rx_mono = None
-        self._emit(line, shown=shown)
+        self._emit(line, shown=shown, complete=False)
 
-    def _emit(self, line: bytes, *, shown: int = 0) -> None:
-        if self._sink is not None:
-            self._sink.raw_line(line)
+    def _emit(self, line: bytes, *, shown: int, complete: bool, preview: bool = False) -> None:
+        if self._sink is not None and not preview:
+            self._sink.count_raw_line()
         remainder = visible_line_remainder(line, shown)
         if remainder:             # 纯 CR/LF 只闭合已显示的半行，不另画空行
             self._emit_raw(
                 remainder.decode("utf-8", "replace").rstrip("\r\n"),
                 continuation=shown > 0,
             )
+        if preview:
+            return
         try:
             decoded = self._decode_line(line)
         except Exception:  # decoding must never break the capture
-            self._emit_decoded(line.decode("utf-8", "replace").rstrip("\r\n"))
-            return
-        self._emit_decoded(decoded.decode("utf-8", "replace").rstrip("\r\n"))
+            decoded = line
+        text = decoded.decode("utf-8", "replace").rstrip("\r\n")
+        self._emit_decoded(text)
+        if complete and self._on_line is not None:
+            self._on_line(line.decode("utf-8", "replace").rstrip("\r\n"), text)
 
 
 class CaptureSink:
@@ -382,7 +400,7 @@ class CaptureSink:
     The observation window used to buffer everything in memory and write ``raw.bin``
     in a ``finally`` block. That is fine until the process dies -- ``taskkill``, a
     crash, a power cut -- and then the run has no bytes at all, which is exactly the
-    run whose evidence is worth most. Now every complete line is appended and
+    run whose evidence is worth most. Now every received chunk is appended and
     flushed as it is seen.
 
     ``decoded.log`` written here is a *best-effort live view*: the decode step
@@ -403,11 +421,13 @@ class CaptureSink:
         self.lines = 0
         self.closed = False
 
-    def raw_line(self, line: bytes) -> None:
-        self.bytes += len(line)
-        self.lines += 1
-        self._raw.write(line)
+    def raw_chunk(self, chunk: bytes) -> None:
+        self._raw.write(chunk)
         self._raw.flush()
+        self.bytes += len(chunk)
+
+    def count_raw_line(self) -> None:
+        self.lines += 1
         if self._cursor is not None:
             self._cursor.advance("raw")
 
@@ -2719,7 +2739,7 @@ class Pipeline:
         run = self._run  # type: ignore[assignment]
         run_id = run["run_id"]
         seconds = float(run["observe_seconds"])
-        # Incremental durability: raw.bin / decoded.log are appended and flushed per
+        # Incremental durability: raw.bin is flushed per chunk, decoded.log per
         # line, so an interrupted run still has the bytes it already saw. There is no
         # in-memory buffer of the whole capture any more (it also used to hold every
         # decoded line in a list nobody read -- unbounded memory in a long soak).
@@ -2795,27 +2815,26 @@ class Pipeline:
             if line <= 0:
                 return
             for marker in seen:
-                if marker in text and not seen[marker]:
+                if marker in text:
                     seen[marker] = True
-                    marker_lines.setdefault(marker, {})[source] = int(line)
+                    marker_lines.setdefault(marker, {}).setdefault(source, int(line))
+
+        def on_line(text: str, decoded: str) -> None:
+            note_marker(text, "raw", cursor_line("raw"))
+            if decode_supported:
+                note_marker(decoded, "decoded", cursor_line("decoded"))
+            identity_lines.append(text)
 
         def emit_raw(text: str, *, continuation: bool = False) -> None:
-            # `emit_raw` 只在**完整行写进 raw.bin 之后**被调（`_LineCollector._emit` 里
-            # `sink.raw_line` 先走）⇒ 游标的当前行号就是这一行。半行（`idle_flush`）不算一行，
-            # 那时记到的是最后一条完整行 —— 宁可回退，不编一个行号。
-            note_marker(text, "raw", cursor_line("raw"))
-            identity_lines.append(text)
             self._emit("raw", line=text, continuation=continuation)
 
         def emit_decoded(text: str) -> None:
             if not decode_supported:
                 return
             sink.decoded_line(text)
-            # decoded 自己一份行号（与 raw 的那一份可能不同 —— 解码会改写/合并行）。
-            note_marker(text, "decoded", cursor_line("decoded"))
             self._emit("decoded", line=text)
 
-        collector = _LineCollector(emit_raw, emit_decoded, decode_line, sink=sink)
+        collector = _LineCollector(emit_raw, emit_decoded, decode_line, sink=sink, on_line=on_line)
 
         # Deliberately do NOT assign dtr/rts here: doing so resets the board
         # (I-022). A reset is only performed when the run explicitly asked.
@@ -2970,6 +2989,10 @@ class Pipeline:
                     # 命令（或者设备中途重启了），那时整轮存储证据都不是我们以为的那回事。
                     sent_clock = text
                     self._record_clock_sent(text)
+                if exchange.wait_for:
+                    seen[exchange.wait_for] = False
+                    marker_lines[exchange.wait_for] = {}
+                    collector.begin_exchange()
                 port.write(text.encode("ascii", "replace") + b"\n")
                 port.flush()
                 if exchange.notice:
@@ -3037,7 +3060,6 @@ class Pipeline:
                 arrived = False
                 used = 0
                 # 这一阶段等的那一行在**四类证据各自**的行号（没等到就是空表 ⇒ 退回区间末行）。
-                anchors = marker_lines.get(wait_for, {}) if wait_for else {}
                 try:
                     for attempt in range(1, attempts + 1):
                         used = attempt
@@ -3068,7 +3090,7 @@ class Pipeline:
                                 mono=time.monotonic(),
                                 utc=utc_now(),
                                 refs=self._record_stage_refs(
-                                    run, stage_id, stage_before, anchors=anchors
+                                    run, stage_id, stage_before, anchors=marker_lines.get(wait_for)
                                 ),
                             )
                         ),
@@ -3100,7 +3122,7 @@ class Pipeline:
                             mono=time.monotonic(),
                             utc=utc_now(),
                             refs=self._record_stage_refs(
-                                run, stage_id, stage_before, anchors=anchors
+                                run, stage_id, stage_before, anchors=marker_lines.get(wait_for)
                             ),
                         )
                     ),
