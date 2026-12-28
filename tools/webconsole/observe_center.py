@@ -888,7 +888,10 @@ class ObserveCenter:
 
         `interrupted=True` = 这次联合观察**没有收口记录**（进程异常退出，或此刻还在进行）。
         """
-        return joint_session.read_joints(self.sessions_dir)
+        rows = [{**row, "origin": origin}
+                for root, origin in ((self.sessions_dir, "local"), (self.imports_dir, "import"))
+                if root is not None for row in joint_session.read_joints(root)]
+        return sorted(rows, key=lambda row: (row["opened_utc"], row["joint_id"]))
 
     def joint_detail(self, joint_id: str) -> dict[str, Any] | None:
         """一份联合观察的详情：成员 + 每路证据状态 + **这次到底该怎么解释**。
@@ -897,9 +900,10 @@ class ObserveCenter:
         只有**本进程**知道自己还在写哪一路。所以这一条事实从实例表拿，
         不写进账本：写进去就会过期，而“过期的事实”比没有更糟。
         """
-        row = joint_session.read_joint(self.sessions_dir, joint_id)
+        row = next((item for item in self.joint_sessions() if item["joint_id"] == joint_id), None)
         if row is None:
             return None
+        root = self.imports_dir if row["origin"] == "import" else self.sessions_dir
         with self._lock:
             sessions = list(self._instances.values())
         # ⚠️ “正在写”只看**真握着串口**的那几路：`active_session_id()` 断开之后仍返回
@@ -918,7 +922,7 @@ class ObserveCenter:
             if not isinstance(member, dict):
                 continue
             facts = joint_session.member_evidence_facts(
-                self.sessions_dir, str(member.get("session_id") or "")
+                root, str(member.get("session_id") or "")
             )
             members.append({**member, **facts, "live": str(member.get("session_id") or "") in live})
         detail = {**row, "members": members}

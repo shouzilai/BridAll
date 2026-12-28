@@ -202,7 +202,7 @@ function jointOptionLabel(row) {
   const members = Array.isArray(row.members) ? row.members.length : 0;
   const state = closed ? "已结束" : "无结束记录";
   const span = opened && closed ? `${shortStamp(opened)} → ${shortStamp(closed)}` : shortStamp(opened);
-  return `${span || String(row.joint_id || "")} · ${members} 路 · ${state}`;
+  return `${row.origin === "import" ? "导入 · " : ""}${span || String(row.joint_id || "")} · ${members} 路 · ${state}`;
 }
 
 /* `2026-11-15T14:30:12Z` 这类时刻只留「11-15 14:30」：清单里一行要读完。 */
@@ -267,7 +267,7 @@ function renderJoints() {
   }
   if ($("jointCount")) {
     const interrupted = rows.filter((row) => !row.closed_utc).length;
-    $("jointCount").textContent = `本机 ${rows.length} 次联合观察${interrupted ? ` · ${interrupted} 次没有收口记录` : ""}`;
+    $("jointCount").textContent = `共 ${rows.length} 次联合观察${interrupted ? ` · ${interrupted} 次没有收口记录` : ""}`;
   }
 }
 
@@ -299,6 +299,7 @@ function renderJointDetail(results) {
   const head = document.createElement("div");
   head.className = "joint-head";
   head.textContent = [
+    detail.origin === "import" ? "导入" : "",
     String(detail.joint_id || ""),
     shortStamp(detail.opened_utc) + (detail.closed_utc ? ` → ${shortStamp(detail.closed_utc)}` : ""),
     say,
@@ -472,21 +473,32 @@ function alignMembers(source) {
   }
   const target = Date.parse(stamp);
   let aligned = 0;
+  let outside = 0;
+  let maxDelta = 0;
   for (const other of routes.values()) {
     if (other === source) continue;
     if (!other.el.clientHeight) continue;
     let best = null;
     let distance = Infinity;
+    let min = Infinity, max = -Infinity;
     for (const node of other.el.querySelectorAll(".log-line")) {
-      const diff = Math.abs(Date.parse(other.times.get(Number(node.dataset.src))) - target);
+      const time = Date.parse(other.times.get(Number(node.dataset.src)));
+      if (!Number.isFinite(time)) continue;
+      min = Math.min(min, time);
+      max = Math.max(max, time);
+      const diff = Math.abs(time - target);
       if (diff < distance) { best = node; distance = diff; }
     }
     if (!best) continue;
+    if (target < min || target > max) { outside++; continue; }
+    maxDelta = Math.max(maxDelta, distance);
     other.el.scrollTop += best.getBoundingClientRect().top - other.el.getBoundingClientRect().top;
     aligned++;
   }
-  const skipped = app.jointDetail.members.length - 1 - aligned;
+  const skipped = app.jointDetail.members.length - 1 - aligned - outside;
   status.textContent = `${beijingStamp(stamp)} · 已定位 ${aligned} 路`
+    + (maxDelta ? ' · 最大偏差 ' + maxDelta + ' ms' : "")
+    + (outside ? ' · ' + outside + ' 路超出时间范围，位置未变' : "")
     + (skipped ? ` · ${skipped} 路无可见的带时间原始行` : "");
 }
 

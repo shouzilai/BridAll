@@ -3634,6 +3634,18 @@ async function checkModeIsolation(a, b, rows) {
   check('离线历史按账本归组，最新一组只列一次', await grouped.getAttribute('data-history-id') === newest.joint_id
     && await a.locator('#runsBody tr[data-history-id="' + newest.joint_id + '"]').count() === 1
     && !await a.locator('#runsBody tr[data-history-id="' + rows[0].session_id + '"]').count());
+  // 固定两路接收时刻，让第一路在第二路覆盖范围内，再模拟相隔一天的旧记录。
+  const ioRoute = '**/api/observe/sessions/*/evidence/io_events.jsonl*';
+  let outside = false;
+  await a.route(ioRoute, async route => {
+    const response = await route.fetch();
+    const first = route.request().url().includes(rows[0].session_id);
+    const body = (await response.text()).replace(/("host_time"\s*:\s*")[^"]+"/g, (_, prefix) => {
+      const stamp = !first && outside ? '2026-01-01T01:00:00.000Z' : '2026-01-02T01:00:00.000Z';
+      return prefix + stamp + '"';
+    });
+    await route.fulfill({response, body});
+  });
   await grouped.click();
   const joint = a.locator('#jointDetail');
   await joint.locator('.joint-member .log-line').first().waitFor();
@@ -3652,6 +3664,12 @@ async function checkModeIsolation(a, b, rows) {
   check('联合回看支持按主机时间定位且无命令输入', (await joint.innerText()).includes('已定位 1 路')
     && !await a.isVisible('#logGrid') && !await joint.locator('.cmd-dock, .pane-capture').count()
     && writes.length === 0);
+  outside = true;
+  await grouped.click();
+  await joint.locator('.joint-position').filter({hasText:'已定位'}).waitFor({state:'hidden'});
+  await joint.locator('.joint-align').first().click();
+  check('超出另一条日志时间范围时不能声称已定位', (await joint.innerText()).includes('1 路超出时间范围，位置未变'));
+  await a.unroute(ioRoute);
   await joint.getByText('单路查看', {exact:true}).first().click();
   await a.locator('#logGrid').waitFor();
   check('返回单路后阅读位仍在工具栏', await a.isVisible('.ws-head #alignWorkspace'));

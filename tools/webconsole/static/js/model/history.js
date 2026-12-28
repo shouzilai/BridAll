@@ -247,7 +247,7 @@
         row: {
           action: { kind: "joint", id },
           cells: [
-            `<a href="#" data-history-action="joint" data-history-id="${escapeHtml(id)}">联合观察 · ${members.length} 路</a>`,
+            `<a href="#" data-history-action="joint" data-history-id="${escapeHtml(id)}">${joint.origin === "import" ? "导入 · " : ""}联合观察 · ${members.length} 路</a>`,
             joint.closed_utc ? "已结束" : "无结束记录",
             escapeHtml(members.map(m => m.port || m.label || m.session_id || "未知").join("、")),
             Number.isFinite(duration) && duration >= 0 ? escapeHtml(formatDuration(duration)) : "—",

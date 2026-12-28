@@ -84,6 +84,7 @@ def main() -> int:
         for name in ("test_telink_uart_tests.py", "test_telink_i2s_tests.py", "test_telink_project_tests.py")
     )
     # Web 验收（需求 §6.8/§6.9/§6.10/§6.11）：与上面几项一样是**必绿**入口。
+    scripts.append(("证据与资源", [sys.executable, str(ROOT / "tests" / "test_integrity.py")]))
     scripts.append(
         ("Web 验收", [sys.executable, str(ROOT / "tests" / "test_web_acceptance.py")])
     )

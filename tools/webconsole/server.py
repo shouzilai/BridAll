@@ -23,6 +23,7 @@ import shutil
 import socket
 import sys
 import threading
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -629,7 +630,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 if detail is None:
                     return self._send_error_json(404, f"没有这次联合观察：{segment[3]}")
                 try:
-                    body = joint_bundle.build_bundle(self.sessions_dir, detail)
+                    root = self.imports_dir if detail.get("origin") == "import" else self.sessions_dir
+                    body = joint_bundle.build_bundle(root, detail)
                 except joint_bundle.BundleError as error:
                     return self._send_error_json(409, str(error))
                 return self._send_bytes(
@@ -968,10 +970,16 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return self._send_error_json(400, "请求体是空的：这里要的是联合整包的 zip")
         if length > joint_bundle.MAX_TOTAL_BYTES:
             return self._send_error_json(413, "这一包超过单个包的上限")
-        body = self.rfile.read(length)
         try:
-            result = joint_bundle.import_bundle(body, self.sessions_dir)
-        except joint_bundle.BundleError as error:
+            with tempfile.TemporaryFile() as upload:
+                while length:
+                    chunk = self.rfile.read(min(length, 1024 * 1024))
+                    if not chunk:
+                        raise joint_bundle.BundleError("联合包未收完整")
+                    upload.write(chunk)
+                    length -= len(chunk)
+                result = joint_bundle.import_bundle(upload, self.imports_dir, local_dir=self.sessions_dir)
+        except (OSError, joint_bundle.BundleError) as error:
             return self._send_error_json(400, str(error))
         return self._send_json(dict(result), status=201)
 
