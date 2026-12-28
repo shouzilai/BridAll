@@ -43,8 +43,11 @@
     if (input.schema !== 1) errors.push("需要 schema 1");
     if (!Array.isArray(input.sets)) errors.push("sets 应为数组");
     const names = new Set(), sets = [];
+    let firstInvalid;
     if (Array.isArray(input.sets)) input.sets.forEach((row, i) => {
       const at = "第 " + (i + 1) + " 套 · ";
+      // 进入下一套时若已有错误，保留首次出错的下标。界面不解析报错文案。
+      if (!errors.length) firstInvalid = i;
       if (!checkFields(row, ["name", "commands"], at)) return;
       const set = { name: named(row, names, at), commands: [] };
       if (!Array.isArray(row.commands)) { errors.push(at + "commands 应为数组"); return; }
@@ -58,7 +61,11 @@
       });
       sets.push(set);
     });
-    if (errors.length) throw Error(errors.join("\n"));
+    if (errors.length) {
+      const error = Error(errors.join("\n"));
+      error.setIndex = firstInvalid;
+      throw error;
+    }
     return { schema: 1, sets };
   }
 

@@ -199,6 +199,7 @@
     const save = action("save");
     const blank = () => ({ name: "", mode: "text", content: "", line_ending: "crlf" });
     const fresh = () => ({ name: "", commands: [blank()] });
+    const pristine = cmd => !cmd.name && !cmd.content && cmd.mode === "text" && cmd.line_ending === "crlf";
     let base, draft, index, pending;
     error.textContent = "";
     find(".quick-port").textContent = [port, "各路共用命令库"].filter(Boolean).join(" · ");
@@ -285,11 +286,19 @@
       draft[index].name = title.value;
       list.options[index].text = title.value || "未命名";
     };
-    action("new").onclick = () => { index = draft.push(fresh()) - 1; render(); title.focus(); };
-    action("add").onclick = () => {
-      draft[index].commands.push(blank());
+    // 空库会先给出一个可直接填写的草稿。新建只复用全空的默认项，保留任何已编辑的内容。
+    action("new").onclick = () => {
+      const empty = draft.findIndex(set => !set.name && set.commands.length === 1 && pristine(set.commands[0]));
+      index = empty < 0 ? draft.push(fresh()) - 1 : empty;
       render();
-      rows.lastElementChild.firstElementChild.focus();
+      title.focus();
+    };
+    action("add").onclick = () => {
+      const commands = draft[index].commands;
+      const empty = commands.findIndex(pristine);
+      const target = empty < 0 ? commands.push(blank()) - 1 : empty;
+      render();
+      rows.children[target].firstElementChild.focus();
     };
     action("delete").onclick = () => {
       if (draft[index].commands.length && !confirm("删除这套命令？保存后对所有窗口生效。")) return;
@@ -368,7 +377,13 @@
         invalidate();
         if (!pending && port) onSaved(versions[index]);
         dialog.close();
-      } catch (err) { error.textContent = "未保存 · " + err.message; }
+      } catch (err) {
+        if (!pending && Number.isInteger(err.setIndex) && index !== err.setIndex) {
+          index = err.setIndex;
+          render();
+        }
+        error.textContent = "未保存 · " + err.message;
+      }
       finally { save.disabled = false; }
     };
     render();

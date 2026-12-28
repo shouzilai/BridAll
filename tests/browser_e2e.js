@@ -3451,6 +3451,55 @@ function readingEvidence() {
   };
 }
 
+async function checkQuickFirstUse(browser) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(6000);
+  const dialog = page.locator('#quickManager');
+  const action = key => dialog.locator('[data-q="' + key + '"]');
+  const pick = dialog.getByLabel('编辑命令集');
+  const name = dialog.getByLabel('命令集名称');
+  const button = dialog.getByLabel('按钮名称');
+  const content = dialog.getByLabel('命令内容');
+  const writes = [];
+  page.on('request', request => {
+    if (request.method() === 'POST') writes.push(request.url());
+  });
+  try {
+    await page.goto(url);
+    await page.click('.mode-btn[data-mode="live"]');
+    await page.click('#cmdQuickOpen');
+    await action('new').click();
+    await action('new').click();
+    await name.fill('debug1');
+    await action('add').click();
+    await action('add').click();
+    check('首次新建及重复点击复用空白项', await pick.locator('option').count() === 1
+      && await button.count() === 1);
+    await button.fill('stat');
+    await content.fill('STAT?');
+    await action('save').click();
+    await dialog.waitFor({state:'hidden'});
+    await page.reload();
+    await page.click('#cmdQuickOpen');
+    await page.click('#cmdDock-quick-manage');
+    check('刷新后只保留已填写的一套一条', await pick.locator('option').count() === 1
+      && await name.inputValue() === 'debug1' && await button.inputValue() === 'stat'
+      && await content.inputValue() === 'STAT?' && await dialog.locator('output').textContent() === '7 B · 53 54 41 54 3F + 0D 0A');
+    await action('new').click();
+    await name.fill('未填完');
+    await button.fill('待补正文');
+    await pick.selectOption({label:'debug1'});
+    await action('save').click();
+    await dialog.getByText(/未保存/).waitFor();
+    check('整库拒绝时定位问题集并保留草稿', await name.inputValue() === '未填完'
+      && await button.inputValue() === '待补正文' && await content.inputValue() === '');
+    await action('cancel').click();
+    await page.click('#cmdDock-quick-manage');
+    check('保存失败不改原库，编辑全程无发送', await pick.locator('option').count() === 1
+      && await name.inputValue() === 'debug1' && writes.length === 0, writes);
+  } finally { await page.close(); }
+}
+
 async function checkQuickCommands(browser) {
   const ctx = await browser.newContext({viewport:{width:1280,height:850}});
   const page = await ctx.newPage();
@@ -4195,6 +4244,7 @@ async function launchBrowser() {
     process.exit(0);
   }
   try {
+    await checkQuickFirstUse(browser);
     await runDesktop(browser);
     await runNarrow(browser);
     await checkIndependentDevices(browser);
