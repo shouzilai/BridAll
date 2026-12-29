@@ -25,7 +25,7 @@ def make_line(port: int, seq: int, stamp: int, mixed: bool) -> bytes:
 
 
 def measure(work: Path, node: str, modules: str, count: int, rate: int, seconds: int,
-            profile: bool = False, mixed: bool = False, interact: bool = False) -> dict:
+            profile: bool = False, mixed: bool = False, interact: bool = False, *, byte_view=None) -> dict:
     ports = tuple(f"socket://127.0.0.1:878{i}" for i in range(count))
     fake = fixtures.FakeTransport({p: fixtures.IDENTITY_LINE for p in ports}, enumerated=ports)
     bench = work / "bench.local.json"
@@ -41,12 +41,16 @@ def measure(work: Path, node: str, modules: str, count: int, rate: int, seconds:
     config = {"url": f"http://127.0.0.1:{running.port}/", "ports": ports,
               "lines": rate * seconds, "seconds": seconds, "profile": profile, "mixed": mixed,
               "interact": interact}
+    if byte_view:
+        config["byteView"] = byte_view.mode
     try:
         with subprocess.Popen([node, str(driver), json.dumps(config)], cwd=work,
                               env=dict(os.environ, NODE_PATH=modules), stdout=subprocess.PIPE,
                               text=True, encoding="utf-8") as proc:
             try:
-                deadline = time.monotonic() + 45
+                deadline = time.monotonic() + (120 if byte_view else 45)
+                if byte_view:
+                    byte_view.prepare(work, proc, fake, ports, deadline)
                 while not (work / "ready").exists():
                     if proc.poll() is not None or time.monotonic() > deadline:
                         raise RuntimeError("浏览器未完成模拟端口连接")
@@ -55,6 +59,8 @@ def measure(work: Path, node: str, modules: str, count: int, rate: int, seconds:
                             if row["holding"]}
                 if set(sessions) != set(ports) or any(p not in fake.handles for p in ports):
                     raise RuntimeError("模拟端口与实时会话不一致")
+                if byte_view:
+                    byte_view.start(work)
                 start = time.monotonic()
                 for tick in range(1, seconds * 20 + 1):
                     time.sleep(max(0, start + tick / 20 - time.monotonic()))
@@ -65,11 +71,15 @@ def measure(work: Path, node: str, modules: str, count: int, rate: int, seconds:
                         if batch:
                             expected[i].extend(batch)
                             fake.handles[port].feed(batch)
+                    if byte_view and tick % 10 == 0:
+                        byte_view.sample()
                 feed_seconds = time.monotonic() - start
                 output, _ = proc.communicate(timeout=35)
                 if proc.returncode:
                     raise RuntimeError(f"浏览器测量失败 {proc.returncode}")
                 metrics = json.loads(output)
+                if byte_view:
+                    metrics.update(byte_view.report())
             finally:
                 if proc.poll() is None:
                     proc.kill()
@@ -82,6 +92,8 @@ def measure(work: Path, node: str, modules: str, count: int, rate: int, seconds:
     for i, port in enumerate(ports):
         raw = (work / "sessions" / sessions[port] / "raw.bin").read_bytes()
         matched.append(raw[raw.find(b"PERF "):] == expected[i])
+    if byte_view:
+        metrics["session_ids"] = list(sessions.values())
     return {"ports": count, "lines_per_port": rate * seconds, "rate_per_port": rate,
             "feed_seconds": round(feed_seconds, 3), "bytes": sum(map(len, expected)),
             "mixed": mixed, "raw_match": matched, **metrics}

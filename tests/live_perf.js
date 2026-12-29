@@ -3,7 +3,7 @@
 const fs = require('fs');
 const {chromium} = require('playwright');
 require('./live_stream_timing.js');
-const {url, ports, lines, seconds, profile, mixed, interact} = JSON.parse(process.argv[2]);
+const {url, ports, lines, seconds, profile, mixed, interact, byteView} = JSON.parse(process.argv[2]);
 
 // 只在投递前后取样。计时器是渲染进程累计值，堆大小是快照，不能当作进程内存。
 async function startProfile(page) {
@@ -307,6 +307,8 @@ async function run() {
       if (Date.now() > deadline) throw Error('connection timeout: ' + JSON.stringify(routes));
     } while (!routes.every(Boolean));
     if (ports.length > 1) await page.locator('#deviceStages .device-stage').nth(ports.length-1).waitFor();
+    const finishBytes = byteView
+      ? await require('./raw_bytes_perf.js')(browser, page, routes, byteView) : null;
     await page.evaluate(instrument, {routes, lines});
     const finishProfile = profile ? await startProfile(page) : null;
     fs.writeFileSync('ready', '1');
@@ -317,6 +319,7 @@ async function run() {
       if (error.name !== 'TimeoutError') throw error; // 超时仍报告缺行和落盘结果
     }
     const metrics = await page.evaluate(() => window.finishLoad());
+    if (finishBytes) metrics.byte_view = await finishBytes();
     if (finishProfile) metrics.profile = await finishProfile();
     if ((profile || interact) && lines >= 500 && (ports.length > 1 || lines >= metrics.limit)) {
       metrics.reading = await checkReading(page, routes[0], metrics.limit);
