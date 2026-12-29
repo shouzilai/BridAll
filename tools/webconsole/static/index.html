@@ -545,7 +545,7 @@
           <div class="quick-bar" hidden></div>
           <div class="cmd-line">
             <button id="cmdQuickOpen" class="quick-open" type="button" title="快捷命令" hidden>快捷</button>
-            <label class="field" title="文本：把你输入的内容 + 行结束符发出去；HEX：把你输入的十六进制字节原样发出去（不追加任何结束符）">格式
+            <label class="field cmd-format" title="文本：把你输入的内容 + 行结束符发出去；HEX：把你输入的十六进制字节原样发出去（不追加任何结束符）"><span>格式</span>
               <select id="observeCmdMode" aria-label="输入格式">
                 <option value="text">文本</option>
                 <option value="hex">HEX</option>
@@ -554,14 +554,14 @@
             <textarea id="observeCmdInput" class="cmd-input" rows="1" autocomplete="off"
                       spellcheck="false" aria-label="要发送的命令"
                       placeholder="输入命令，回车发送" title="Shift+回车换行，文本模式下按 ↑ / ↓ 查看历史命令"></textarea>
-            <label class="field" id="observeEndingField" title="文本模式追加的行结束符。实际发出去的那个结束符会写进 io_events.jsonl（0D / 0A / 0D 0A）">结束符
+            <label class="field cmd-ending" id="observeEndingField" title="文本模式追加的行结束符。实际发出去的那个结束符会写进 io_events.jsonl（0D / 0A / 0D 0A）"><span>结束符</span>
               <select id="observeLineEnding" aria-label="行结束符">
                 <option value="cr">CR</option>
                 <option value="lf">LF</option>
                 <option value="crlf">CRLF</option>
               </select>
             </label>
-            <label class="field" id="observeBackspaceField" title="退格键发哪个字节：嵌入式 shell 多数只认 BS（0x08），现代终端用 DEL（0x7F）">退格
+            <label class="field cmd-backspace" id="observeBackspaceField" title="退格键发哪个字节：嵌入式 shell 多数只认 BS（0x08），现代终端用 DEL（0x7F）"><span>退格</span>
               <select id="observeBackspace" aria-label="退格键发哪个字节">
                 <option value="del">退格 DEL</option>
                 <option value="bs">退格 BS</option>

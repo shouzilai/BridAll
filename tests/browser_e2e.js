@@ -3517,6 +3517,40 @@ async function checkQuickFirstUse(browser) {
   } finally { await page.close(); }
 }
 
+async function checkCommandDensity(page, pane) {
+  const input = pane.locator('.cmd-input');
+  const mode = pane.locator('[id^="observeCmdMode"]');
+  const measure = () => pane.locator('.cmd-dock').evaluate(dock => {
+    const box = selector => dock.querySelector(selector).getBoundingClientRect();
+    const frame = dock.getBoundingClientRect(), send = box('.cmd-line .primary');
+    const edit = box('.cmd-input'), quick = box('.quick-strip button');
+    return {
+      width: frame.width, height: frame.height, input: edit.width,
+      sameRow: quick.bottom > edit.top && quick.top < edit.bottom,
+      x: send.left - frame.left, y: send.top - frame.top,
+      overflow: dock.scrollWidth - dock.clientWidth,
+    };
+  });
+  for (const width of [1920, 1280, 390]) {
+    await page.setViewportSize({width, height:850});
+    const initial = await measure();
+    await input.fill('55 AA '.repeat(60));
+    await mode.selectOption('hex');
+    const preview = await measure();
+    check('命令栏适应本路宽度 ' + width,
+      (width === 1920 ? initial.sameRow && initial.height <= 50 && initial.input >= 300
+        : !initial.sameRow && initial.height <= (width === 1280 ? 85 : 180))
+      && initial.overflow <= 1, JSON.stringify(initial));
+    check('长 HEX 预览不移动发送按钮 ' + width,
+      preview.height === initial.height && preview.x === initial.x && preview.y === initial.y
+      && preview.input >= 90 && preview.overflow <= 1,
+      JSON.stringify({initial, preview}));
+    await mode.selectOption('text');
+    await input.fill('');
+  }
+  await page.setViewportSize({width:1280,height:850});
+}
+
 async function checkQuickCommands(browser) {
   const ctx = await browser.newContext({viewport:{width:1280,height:850}});
   const page = await ctx.newPage();
@@ -3573,6 +3607,7 @@ async function checkQuickCommands(browser) {
     await dialog.getByLabel('命令行尾').selectOption('lf');
     await action('save').click();
     await buttons(1).first().waitFor();
+    await checkCommandDensity(page, stage(0));
     check('编辑与选择快捷命令零发送', requests.length === 0);
     const input = stage(0).locator('.cmd-input');
     await input.fill('草稿');

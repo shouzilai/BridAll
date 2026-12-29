@@ -2664,11 +2664,48 @@ label { user-select: none; }
   display: none;
 }
 
-/* 快捷栏只占本路底栏的一行。过长的命令在行内横向浏览。 */
+/* 实时观察按本路窗口宽度排版。先为手输预留空间，放不下时整组换行。
+   快捷栏用按钮的实际宽度参与换行，不受提示文字或当前输入内容影响。 */
+[data-source="raw"] .cmd-dock {
+  container: command / inline-size;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.cmd-resize { flex: 0 0 100%; }
+[data-source="raw"] .cmd-line {
+  flex: 1 1 550px;
+  flex-wrap: nowrap;
+  min-width: 0;
+  padding: 2px 7px 6px;
+  gap: 5px;
+  align-items: center;
+}
+[data-source="raw"] .cmd-line .field > span { display: none; }
+[data-source="raw"] .cmd-input { flex: 1 1 0; border-radius: 5px; }
+/* 长 HEX 预览可悬停查看全文，不能把可编辑区域挤成窄缝。 */
+[data-source="raw"] .cmd-hint { flex: 0 1 auto; max-width: clamp(92px, 100% - 480px, 14em); }
+[data-source="raw"] .cmd-hint:empty { display: none; }
+[data-source="raw"] .cmd-line :is(.cmd-ending, .cmd-backspace),
+[data-source="raw"] .cmd-line .primary { order: 1; }
+[data-source="raw"] .cmd-line .primary { padding: 3px 11px; }
+[data-source="raw"] .cmd-line select {
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  padding: 2px 4px;
+  font-size: 12px;
+}
+[data-source="raw"] .cmd-line :is(button, select) {
+  height: 28px;
+  border-radius: 5px;
+}
+
 .cmd-dock[data-collapsed="1"] .quick-bar { display: none; }
 .quick-open, .quick-bar button, .quick-bar select {
   padding: 3px 7px;
-  min-height: 24px;
+  height: 28px;
+  border-radius: 5px;
   font-size: 12px;
   white-space: nowrap;
 }
@@ -2678,12 +2715,13 @@ label { user-select: none; }
   position: relative;
   align-items: center;
   gap: 5px;
-  padding: 1px 8px 3px;
+  padding: 2px 7px 4px;
+  max-width: 100%;
   min-width: 0;
 }
-.quick-strip { display: flex; flex: 1 1 0; gap: 4px; overflow-x: auto; scrollbar-width: thin; }
+.quick-strip { display: flex; flex: 0 1 auto; min-width: 0; gap: 4px; overflow-x: auto; scrollbar-width: thin; }
 .quick-strip button { flex: none; max-width: 15em; overflow: hidden; text-overflow: ellipsis; }
-.quick-bar select { max-width: 29%; }
+.quick-bar select { flex: none; max-width: min(135px, 34cqi); }
 .quick-issue {
   position: absolute;
   bottom: 100%;
@@ -2747,10 +2785,36 @@ label { user-select: none; }
   .quick-row span { justify-content: end; grid-column: 2; }
 }
 
-.quick-bar { container-type: inline-size; }
-@container (max-width: 295px) {
+@container command (max-width: 510px) {
+  [data-source="raw"] .cmd-line {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    grid-template-areas: "mode input input send" "ending erase hint quick";
+  }
+  .cmd-format { grid-area: mode; }
+  .cmd-input { grid-area: input; width: 100%; }
+  .cmd-ending { grid-area: ending; }
+  .cmd-backspace { grid-area: erase; }
+  .cmd-line .field select { width: 100%; }
+  .cmd-line .primary { grid-area: send; }
+  .cmd-line .quick-open { grid-area: quick; }
+  [data-source="raw"] .cmd-hint { grid-area: hint; max-width: 100%; }
+}
+@container command (max-width: 295px) {
+  [data-source="raw"] .cmd-line {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas: "input input" "mode ending" "erase send" "hint quick";
+    grid-template-rows: auto auto auto minmax(18px, auto);
+    padding-inline: 4px;
+    gap: 3px;
+  }
+  .cmd-line .field, .cmd-line select { min-width: 0; }
+  [data-source="raw"] .cmd-line select { padding-inline: 0; }
+  .cmd-line:has(.quick-open[hidden]) .cmd-hint { grid-column: 1 / -1; }
+  .quick-bar { width: 100%; }
   .quick-bar > button:first-of-type { display: none; }
   .quick-bar > select { padding-inline: 0; max-width: 36%; }
+  .quick-strip { flex: 1 1 0; }
   .quick-bar > button { padding-inline: 4px; }
   .quick-strip button { padding-inline: 4px; }
 }
