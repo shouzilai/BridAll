@@ -111,6 +111,8 @@ python tools\hwops.py [全局开关] [子命令] [子命令开关]
 | `python tests\test_stm32_target.py` / `test_esp32_target.py` | 参考适配的契约测试 |
 | `python tests\target_contract_harness.py` | 共用夹具的自检 |
 | `python tests\test_web_acceptance.py` | Web 验收：页面 / 静态资源 / 三种模式 / 历史回放 / 嗅探 / 连接生命周期 / 空候选口 / 未知身份 / 串口参数 / 公共传输实现与失败面（无需硬件与 pyserial） |
+| `python tests/raw_bytes_perf.py --output artifacts/row-bytes --rounds 3 --rate 100 --seconds 10` | Windows、Node 和 Playwright。两路模拟串口，五种查看状态，按组保留会话和采样。每次使用新目录 |
+| `python tests/raw_bytes_perf.py --output artifacts/row-repeat --repeat --rounds 1 --seconds 3` | 同一页面固定日志，反复展开五行后全部收起，共 20 次，随后复核收数 |
 | `python tests\test_repo_hygiene.py` | 仓库卫生：随发布的文本文件不许带 UTF-8 BOM |
 | `python tests\browser_e2e.py` | **真实浏览器** E2E：桌面 1280×800 + 窄屏 390×844（嗅探 / 选择 / 连接 / 终端收发 / 断开重连 / 三种模式）。需本机有 `node` + `playwright`；没有就如实打 `SKIP`（`run_all` 会把它单独记成跳过，**不算通过**） |
 
