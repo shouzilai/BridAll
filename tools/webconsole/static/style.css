@@ -747,7 +747,6 @@ h1, h2 { margin: 0; font-weight: 600; }
   color: var(--muted);
 }
 .cmd-hint[data-kind="fail"] { color: var(--fail); }
-.cmd-hint[data-kind="ok"] { color: var(--pass); }
 
 /* ------------------------------------------------- 窗口内直接敲键（W6）
    点窗口正文的空白处 ⇒ 这个窗口拿到键盘，按键直接变成字节发给设备；
@@ -2683,7 +2682,7 @@ label { user-select: none; }
 }
 [data-source="raw"] .cmd-line .field > span { display: none; }
 [data-source="raw"] .cmd-input { flex: 1 1 0; border-radius: 5px; }
-/* 长 HEX 预览可悬停查看全文，不能把可编辑区域挤成窄缝。 */
+/* 长错误提示可悬停查看全文，给输入框留足空间。 */
 [data-source="raw"] .cmd-hint { flex: 0 1 auto; max-width: clamp(92px, 100% - 480px, 14em); }
 [data-source="raw"] .cmd-hint:empty { display: none; }
 [data-source="raw"] .cmd-line :is(.cmd-ending, .cmd-backspace),

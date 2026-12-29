@@ -106,8 +106,6 @@ function saveCmdHistory() {
 /* 十六进制本地预检：与服务端同一套规则（服务端仍是权威）。
  * ⚠️ 只说"行不行 + 为什么"：绝不修正、绝不部分发送。 */
 
-/* 输入框下面的提示：HEX 模式给出字节预览或错误；文本模式只说会发多少字节。 */
-
 /* ↑/↓ 翻历史：`cursor=null` 表示"还没翻"，再往下翻回到空白（与 shell 一致）。 */
 
 function commandPort() {
@@ -208,7 +206,7 @@ async function consoleSend() {
     return;
   }
   if (mode === "hex") {
-    const parsed = parseHexText(text);
+    const parsed = parseHexText(text, false);
     if (!parsed.ok) {
       // 本地就知道不合法：**一个字节也不发**，只说为什么。
       showMessage(`没有发送：${parsed.error}`, "fail", "observe");

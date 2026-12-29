@@ -18,7 +18,7 @@
   }
 
   // 只在点击后读取时序尾窗。没有连续覆盖时仍能核对字节，但不能假设分包。
-  async function timeline(rangeGet, url, signal) {
+  async function timeline(rangeGet, url, signal, start, length) {
     const block = await read(rangeGet, url, { Range: "bytes=-" + IO_WINDOW }, signal, IO_WINDOW);
     const records = new TextDecoder().decode(block.bytes).split("\n");
     if (block.start) records.shift();
@@ -26,7 +26,8 @@
     for (const line of records) {
       if (!line) continue;
       const event = JSON.parse(line);
-      if (event.kind === "rx") events.push(event);
+      if (event.kind === "rx" && event.raw_offset < start + length
+          && event.raw_offset + event.length > start) events.push(event);
     }
     return events;
   }
@@ -116,7 +117,9 @@
 
   function wireRawBytes(pane, context, rangeGet, clock) {
     if (!pane) return;
-    let current = null, over = null, eye = null;
+    // 每个展开项独立持有原行、请求和页码，整窗仍共享一个观察器和悬停按钮。
+    const expanded = new Set();
+    let over = null, eye = null;
     const observer = new MutationObserver(restore);
 
     function clearHover() {
@@ -134,44 +137,52 @@
     function escape(event) {
       if (event.key !== "Escape" || event.target.closest("input, textarea, dialog")) return;
       event.stopPropagation();
-      close();
+      closeAll();
     }
-    function close() {
-      if (!current) return;
-      observer.disconnect();
-      document.removeEventListener("keydown", escape, true);
-      current.controller.abort();
-      current.row.classList.remove("byte-picked");
-      current.panel.remove();
-      current = null;
+    function collapse(item) {
+      if (!expanded.delete(item)) return;
+      if (!expanded.size) {
+        observer.disconnect();
+        document.removeEventListener("keydown", escape, true);
+      }
+      item.controller.abort();
+      item.row.classList.remove("byte-picked");
+      item.panel.remove();
+    }
+    function closeAll() {
+      expanded.forEach(collapse);
     }
 
-    // 终端重画会换掉所有节点。仅在展开期间跟随同一路的同一条原始行。
+    // 终端重画会换掉所有节点。只恢复仍属于同一会话、同一原始行的快照。
     function restore() {
-      if (!current) return;
-      const { host, panel, row, line, session, source, terminal } = current;
+      if (!expanded.size) return;
       const ctx = context();
-      if (ctx.session !== session || ctx.source !== source || terminal !== (pane.dataset.terminal === "1")) {
-        close();
-        return;
+      if (over && !pane.contains(over)) clearHover();
+      for (const item of expanded) {
+        const { host, panel, row, line, session, source, terminal } = item;
+        if (ctx.session !== session || ctx.source !== source || terminal !== (pane.dataset.terminal === "1")) {
+          collapse(item);
+          continue;
+        }
+        if (host.contains(panel)) continue;
+        const target = host.contains(row) ? row : line && host.querySelector(
+          terminal ? '.term-row[data-ln="' + line + ' "]' : '.log-line[data-src="' + (line - 1) + '"]'
+        );
+        if (!target || !line || target.dataset.repeat || (!terminal && source.baseTrust !== "exact")) {
+          collapse(item);
+          continue;
+        }
+        item.row = target;
+        target.classList.add("byte-picked");
+        target.append(panel);
       }
-      if (host.contains(panel)) return;
-      if (!terminal && source.baseTrust !== "exact") return close();
-      if (over && !host.contains(over)) clearHover();
-      const target = host.contains(row) ? row : line && host.querySelector(
-        terminal ? '.term-row[data-ln="' + line + ' "]' : '.log-line[data-src="' + (line - 1) + '"]'
-      );
-      if (!target || !line || target.dataset.repeat) return close();
-      current.row = target;
-      target.classList.add("byte-picked");
-      target.append(panel);
     }
 
     async function open(row) {
       if (!row) return;
-      const same = current?.row === row;
-      close();
-      if (same) return;
+      for (const item of expanded) {
+        if (item.row === row) return collapse(item);
+      }
       const { session, source } = context();
       if (!session || !source) return;
       const terminal = row.classList.contains("term-row");
@@ -180,15 +191,19 @@
       panel.className = "byte-detail";
       panel.tabIndex = -1;
       isolate(panel);
-      document.addEventListener("keydown", escape, true);
       panel.attachShadow({ mode: "open" });
       row.classList.add("byte-picked");
       const controller = new AbortController();
       const signal = controller.signal;
       const host = row.closest(".term-lines, .log-lines");
-      current = { panel, row, host, session, source, terminal, line, controller };
-      observer.observe(host, { childList: true, subtree: true });
-      observer.observe(pane, { attributes: true, attributeFilter: ["data-terminal"] });
+      const item = { panel, row, host, session, source, terminal, line, controller };
+      const close = () => collapse(item);
+      if (!expanded.size) {
+        document.addEventListener("keydown", escape, true);
+        observer.observe(host, { childList: true, subtree: true });
+        observer.observe(pane, { attributes: true, attributeFilter: ["data-terminal"] });
+      }
+      expanded.add(item);
       const message = text => draw(panel, null, 0, [], text, 0, null, close, clock);
       if (row.dataset.repeat) return message("请先展开重复行");
       if (!Number.isSafeInteger(line) || line < 1 || (!terminal && source.baseTrust !== "exact")) {
@@ -200,7 +215,7 @@
       try {
         const first = await read(rangeGet, url, { "X-Line-Range": line + "-" + line }, signal, PAGE);
         if (signal.aborted) return;
-        const events = await timeline(rangeGet, base + "io_events.jsonl", signal).catch(() => []);
+        const events = await timeline(rangeGet, base + "io_events.jsonl", signal, first.start, first.length).catch(() => []);
         async function change(page) {
           if (signal.aborted) return;
           message("读取中…");
@@ -257,7 +272,7 @@
       row.append(eye);
     });
     pane.addEventListener("pointerleave", clearHover);
-    return () => { close(); clearHover(); };
+    return () => { closeAll(); clearHover(); };
   }
 
   global.PWFeatureRawBytes = Object.freeze({ wireRawBytes });

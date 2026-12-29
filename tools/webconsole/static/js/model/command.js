@@ -41,7 +41,7 @@
 
   /* 十六进制本地预检：与服务端同一套规则（服务端仍是权威）。
    * ⚠️ 只说"行不行 + 为什么"：绝不修正、绝不部分发送。 */
-  function parseHexText(text) {
+  function parseHexText(text, preview = true) {
     const raw = String(text ?? "").trim();
     if (!raw) return { ok: false, error: "十六进制输入不能为空" };
     const cleaned = raw.replace(/0[xX]/g, "").replace(/[\s,;:]+/g, "");
@@ -51,18 +51,18 @@
     if (cleaned.length % 2) {
       return { ok: false, error: `十六进制必须是偶数个字符（现在 ${cleaned.length} 个）` };
     }
-    const hex = (cleaned.toUpperCase().match(/../g) || []).join(" ");
+    const hex = preview ? (cleaned.toUpperCase().match(/../g) || []).join(" ") : "";
     return { ok: true, hex, bytes: cleaned.length / 2, error: "" };
   }
 
-  /* 输入框下面的提示：HEX 模式给出字节预览或错误；文本模式只说会发多少字节。 */
+  /* 手输 HEX 只报错，快捷命令编辑器仍可核对最终字节。 */
   function cmdHint(mode, text, lineEnding) {
     const body = String(text ?? "");
     if (!body.trim()) return { text: "", kind: "" };
     if (mode === "hex") {
-      const parsed = parseHexText(body);
+      const parsed = parseHexText(body, false);
       if (!parsed.ok) return { text: parsed.error, kind: "fail" };
-      return { text: `${parsed.bytes} 字节 · ${parsed.hex}`, kind: "ok" };
+      return { text: "", kind: "" };
     }
     const ending = { cr: 1, lf: 1, crlf: 2 }[lineEnding] || 1;
     const endingName = { cr: "CR", lf: "LF", crlf: "CRLF" }[lineEnding] || "CRLF";

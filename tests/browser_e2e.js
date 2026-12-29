@@ -3551,6 +3551,24 @@ async function checkRowBytes(browser) {
     check('中间行展开后，后文顺排且不遮挡', before[2] === after[2]
       && after[3] >= box.y + box.height - 1 && after[3] > before[3]
       && after[4]-after[3] === before[4]-before[3], JSON.stringify({before,after,box}));
+    const other = rows.nth(3);
+    const toggle = async target => {
+      await target.hover({position:{x:4,y:5}});
+      await target.locator('.byte-eye').click();
+    };
+    await toggle(other);
+    await other.locator('.byte-detail code').first().waitFor();
+    check('相邻行同时展开，原始字节各自独立', await detail.count() === 2
+      && (await row.locator('.byte-detail code').allTextContents()).join(' ') === hex
+      && (await other.locator('.byte-detail code').allTextContents()).join(' ') !== hex);
+    await toggle(row);
+    check('眼睛只收起本行', !await row.locator('.byte-detail').count() && await detail.count() === 1);
+    await toggle(row);
+    await row.locator('.byte-detail code').first().waitFor();
+    await other.getByRole('button',{name:'收起字节'}).click();
+    check('关闭按钮不影响其他行', await row.locator('.byte-detail').count() === 1 && await detail.count() === 1);
+    await toggle(other);
+    await other.locator('.byte-detail code').first().waitFor();
     await page.keyboard.press('Escape');
     check('收起恢复阅读位置', !await detail.count() && String(before) === String(await pos()));
 
@@ -3602,7 +3620,15 @@ async function checkCommandDensity(page, pane) {
       (width === 1920 ? initial.sameRow && initial.height <= 50 && initial.input >= 300
         : !initial.sameRow && initial.height <= (width === 1280 ? 85 : 180))
       && initial.overflow <= 1, JSON.stringify(initial));
-    check('长 HEX 预览不移动发送按钮 ' + width,
+    const hint = pane.locator('.cmd-hint');
+    check('有效 HEX 不显示重复预览或挤窄输入框 ' + width,
+      !await hint.isVisible() && !await hint.textContent() && preview.input === initial.input);
+    await input.fill('AA G');
+    check('非法 HEX 仍显示错误 ' + width, await hint.isVisible()
+      && await hint.getAttribute('data-kind') === 'fail');
+    await input.fill('AA 01');
+    check('修正 HEX 后提示消失 ' + width, !await hint.isVisible());
+    check('长 HEX 输入不移动发送按钮 ' + width,
       preview.height === initial.height && preview.x === initial.x && preview.y === initial.y
       && preview.input >= 90 && preview.overflow <= 1,
       JSON.stringify({initial, preview}));
