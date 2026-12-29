@@ -123,7 +123,7 @@ function createRawWindow(source) {
   function park(block) {
     if (!block.firstElementChild || block === host.lastElementChild || !block.offsetHeight) return;
     // 定位标记随行保留，下一次定位会先清掉旧标记并重新观察。
-    if (block.querySelector('[data-hit="1"]')) return;
+    if (block.querySelector('[data-hit="1"], .byte-detail')) return;
     const start = Number(block.firstElementChild.dataset.src);
     const heights = Array.from(block.children, row => row.offsetHeight);
     gaps.set(block, { start, heights });

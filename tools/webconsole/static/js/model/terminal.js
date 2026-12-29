@@ -43,6 +43,9 @@
     if (!chars.length) {
       state.lns[state.row] = state.nextLn;
       state.times[state.row] = state.nextTs;
+    } else if (state.lns[state.row] !== state.nextLn) {
+      // CSI 跨行覆盖后，同一屏幕行无法再唯一对应原始证据。
+      state.lns[state.row] = null;
     }
     if (state.col > chars.length) {
       while (chars.length < state.col) chars.push(" ");
@@ -155,6 +158,8 @@
       }
       if (byte === 0x0a) {
         termNewline(state);
+        // 一个串口读取块可以跨多行，事件只标出了第一行。
+        if (state.nextLn) state.nextLn++;
         index += 1;
         continue;
       }

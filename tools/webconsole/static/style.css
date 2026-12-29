@@ -2818,3 +2818,21 @@ label { user-select: none; }
   .quick-bar > button { padding-inline: 4px; }
   .quick-strip button { padding-inline: 4px; }
 }
+
+/* 只把眼睛靠到行末。详情随原行占位，后续日志正常顺排。 */
+.byte-hover, .byte-picked { position:relative; background:var(--log-row-hover); }
+.byte-picked { box-shadow:inset 2px 0 var(--accent); }
+.byte-eye {
+  position:absolute; top:0; right:0; padding:0; width:24px; height:var(--log-line-h);
+  display:grid; place-items:center; border:0; border-radius:4px; background:var(--panel-2);
+  color:var(--accent); cursor:pointer;
+}
+.byte-eye.byte-suspect { color:var(--warn); }
+.byte-eye::before, .byte-eye::after { content:""; grid-area:1/1; }
+.byte-eye::before { width:13px; height:9px; border:1px solid; border-radius:80% 20%; transform:rotate(45deg); }
+.byte-eye::after { width:5px; height:5px; background:currentColor; border-radius:50%; }
+.byte-detail {
+  box-sizing:border-box; width:100%; border:1px solid var(--accent-line);
+  border-radius:5px; margin:3px 0; background:var(--panel); cursor:auto;
+  text-align:left; user-select:text; overflow-anchor:none;
+}

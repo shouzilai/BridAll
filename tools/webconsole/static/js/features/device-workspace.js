@@ -74,7 +74,7 @@
          **另一台设备的 2618 行**（真机实测：COM13 / COM10 的容器显示的是 ESP32 的
          `[DHT] Temp…`），而且那些节点不受模型管：不清空就永远停在那儿，
          看着就是“一直在看最陈旧的数据”。行只能由模型（`lines-*` 数组 → renderPending）画。 */
-      for (const host of root.querySelectorAll(".log-lines")) host.textContent = "";
+      for (const host of root.querySelectorAll(".log-lines, .term-lines")) host.textContent = "";
       /* ⚠️ 还没接的功能域**连节点都不要克隆**：结果层点一次就会改状态，克隆一份等于
          第二套没人接的节点。搜索/筛选行、「选项」面板、键盘接管圆点（`pane-capture`）
          与窗口底部命令输入行（`.pane-foot`）**已经接了**。 */
@@ -315,6 +315,9 @@
           savePrefs: () => {},
         },
       });
+      entry.disposeBytes = models.dom.bindRawBytes?.(dom("pane-raw"), () => ({
+        source: entry.store.sources.raw, session: entry.evidence?.session_id,
+      }));
       if (!readOnly) wireInput(entry, dom);
       wireControls(root, entry);
       /* 两个窗（测试阶段 / 解码日志）有“还没东西”的时候。空着可以，但不许：
@@ -565,6 +568,7 @@
     function setEvidence(key, session) {
       const entry = mounted.get(String(key || "").trim());
       if (!entry) return false;
+      if (entry.evidence?.session_id !== session?.session_id) entry.disposeBytes?.();
       entry.evidence = session && typeof session === "object" ? session : null;
       refreshControls(entry);
       return true;
@@ -906,6 +910,7 @@
       const entry = mounted.get(name);
       if (!entry) return false;
       if (entry.lineFrame !== null) cancelAnimationFrame(entry.lineFrame);
+      entry.disposeBytes?.();
       entry.command?.disposeQuick();
       entry.domFeature.disposeRawWindow();
       if (entry.root && entry.root.parentNode) entry.root.parentNode.removeChild(entry.root);

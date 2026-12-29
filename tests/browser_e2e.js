@@ -3517,6 +3517,67 @@ async function checkQuickFirstUse(browser) {
   } finally { await page.close(); }
 }
 
+async function checkRowBytes(browser) {
+  const page = await browser.newPage({viewport:{width:1600,height:900}});
+  page.setDefaultTimeout(6000);
+  const sid = '20260101-120500-live-fake';
+  const raw = page.locator('#lines-raw');
+  const rows = raw.locator('.log-line');
+  const detail = raw.locator('.byte-detail');
+  const reads = [];
+  page.on('request', r => {
+    if (r.url().includes('/sessions/' + sid + '/evidence/')) reads.push(r);
+  });
+  try {
+    await page.goto(url);
+    await page.click('.mode-btn[data-mode="offline"]');
+    await page.selectOption('#sessionPick', sid);
+    await page.click('#sessionLoad');
+    await page.locator('#offlineState').filter({hasText:sid}).waitFor();
+    await rows.nth(3).waitFor();
+    const row = rows.nth(2);
+    await raw.evaluate(el => el.scrollTop = 0);
+    const pos = () => rows.evaluateAll(nodes => nodes.slice(0,5).map(n=>n.getBoundingClientRect().top));
+    const before = await pos(), text = await row.textContent(), count = reads.length;
+    await row.hover();
+    await row.locator('.byte-eye').waitFor();
+    check('悬停不读取证据或挪动日志', reads.length === count && String(before) === String(await pos()));
+    await row.locator('.byte-eye').click();
+    await detail.locator('code').first().waitFor();
+    const after = await pos(), box = await detail.boundingBox();
+    const hex = (await detail.locator('code').allTextContents()).join(' ');
+    check('按行核对实际字节，原文保留', hex.startsWith('62 6F 6F 74 20')
+      && hex.endsWith('0A') && text === await row.textContent(), hex);
+    check('中间行展开后，后文顺排且不遮挡', before[2] === after[2]
+      && after[3] >= box.y + box.height - 1 && after[3] > before[3]
+      && after[4]-after[3] === before[4]-before[3], JSON.stringify({before,after,box}));
+    await page.keyboard.press('Escape');
+    check('收起恢复阅读位置', !await detail.count() && String(before) === String(await pos()));
+
+    // 无换行的长行。首个按行响应超过上限，客户端须改用受限字节区间。
+    const pages = [];
+    await page.route('**/sessions/' + sid + '/evidence/raw.bin', route => {
+      const range = route.request().headers().range;
+      const data = Buffer.concat([Buffer.alloc(4096, 65), Buffer.from([0,8,255,10])]);
+      const start = range === 'bytes=4096-4099' ? 4096 : 0;
+      const end = range === 'bytes=0-4095' ? 4096 : data.length;
+      if (range) pages.push(range);
+      return route.fulfill({status:206, body:data.subarray(start,end),
+        headers:{'Content-Range':'bytes ' + start + '-' + (end-1) + '/' + data.length}});
+    });
+    await row.hover();
+    await row.locator('.byte-eye').click();
+    await detail.getByText('下一页').click();
+    await detail.getByText('上一页').waitFor();
+    check('超长行按页读取，控制字节不解释为终端操作',
+      String(pages) === 'bytes=0-4095,bytes=4096-4099'
+      && (await detail.locator('code').allTextContents()).join(' ') === '00 08 FF 0A'
+      && await detail.locator('samp').innerText() === '····', JSON.stringify(pages));
+    await detail.getByRole('button',{name:'收起字节'}).click();
+    check('详情关闭按钮原位收回', !await detail.count() && String(before) === String(await pos()));
+  } finally { await page.close(); }
+}
+
 async function checkCommandDensity(page, pane) {
   const input = pane.locator('.cmd-input');
   const mode = pane.locator('[id^="observeCmdMode"]');
@@ -3874,6 +3935,18 @@ async function checkModeIsolation(a, b, rows) {
   check('终端新回显有时间且未串到另一路',
     await echo.evaluate(el => /\d\d:\d\d:\d\d\.\d{3}/.test(getComputedStyle(el, '::before').content))
     && !await pane(b, 1).locator('.log-line').filter({hasText:markers[0]}).count());
+  for (const i of [0,1]) {
+    const line = i === 0 ? echo : pane(b,i).locator('.log-line').filter({hasText:markers[i]}).first();
+    await line.hover();
+    await line.locator('.byte-eye').click();
+    const panel = line.locator('.byte-detail');
+    await panel.locator('header').waitFor();
+    await panel.locator('code').first().waitFor({timeout:3000}).catch(() => {});
+    const ascii = (await panel.locator('samp').allTextContents()).join('');
+    check('原始字节按本路回显定位 ' + i, ascii.includes(markers[i]) && !ascii.includes(markers[1-i]),
+      JSON.stringify([ascii,await panel.locator('header').allTextContents()]));
+    await b.keyboard.press('Escape');
+  }
   await pane(b, 0).locator('[id^="terminal-raw"]').click();
   await checkTimestamp(pane(b, 1).locator('[id^="pane-raw"]'), markers[1]);
   await poll(a);
@@ -4296,6 +4369,7 @@ async function launchBrowser() {
     process.exit(0);
   }
   try {
+    await checkRowBytes(browser);
     await checkQuickFirstUse(browser);
     await runDesktop(browser);
     await runNarrow(browser);

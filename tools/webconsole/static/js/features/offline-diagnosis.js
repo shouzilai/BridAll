@@ -897,6 +897,9 @@ function applySessionDetail(detail) {
     omittedWindows(detail, sessionEvidenceForPane())
   );
   renderFullSearchChoices();
+  // 完整回看的起点由会话原始文件确定。分段装载由 Range 响应确定。
+  const raw = app.log.sources.raw;
+  if (raw && !raw.window && typeof detail.raw === "string") raw.baseTrust = "exact";
   //  / L3（）：把这次会话**冻结**的受控测试阶段还原进离线诊断那一屏的
   // 阶段窗。走的还是 `applyTestStep` 那一条路 —— 不另写回放器，也不另写卡片渲染。
   restoreSessionStages(detail.live_tests, app.views.offline);

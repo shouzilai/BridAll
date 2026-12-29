@@ -851,6 +851,9 @@ const { buildWorkspace } = workspaceWiring;
 /* ---------------------------------------- 每设备一份工作区（并排，MULTIOBS-001）
  * 实现住在 `static/js/features/device-workspace.js`：克隆同一套窗口 → 另一份 DOM + 另一份 store，
  * 行仍然走**同一个** `createStoreDomFeature()`。这里只把名字交给观察屏那一域。 */
+function bindRawBytes(pane, context) {
+  return globalThis.PWFeatureRawBytes.wireRawBytes(pane, context, rangeGet, beijingClock);
+}
 const deviceWorkspace = createDeviceWorkspaceFeature({
   state: app,
   models: {
@@ -868,7 +871,7 @@ const deviceWorkspace = createDeviceWorkspaceFeature({
          容器的行容器也接同一个 scroll 监听，自己维护自己那份 store 的 `followTail`。 */
       setFollowState: globalThis.PWModelLogStore.setFollowState,
     },
-    dom: { createStoreDomFeature: globalThis.PWFeatureStoreDom.createStoreDomFeature },
+    dom: { bindRawBytes, createStoreDomFeature: globalThis.PWFeatureStoreDom.createStoreDomFeature },
     /* 已接的域：用**真身工厂**（不另写投影/搜索），每个工作区各建一份、各绑自己的 store 与 DOM。 */
     features: {
       createPaneControlsFeature: globalThis.PWFeaturePaneControls.createPaneControlsFeature,
@@ -2371,6 +2374,11 @@ function boot() {
   wireConsoleInput();
   wirePaneCapture();
   wireTerminalView();
+  bindRawBytes($("pane-raw"), () => ({
+    source: attachedLog.sources.raw,
+    session: app.mode === "live" ? evidenceSession()?.session_id
+      : app.mode === "offline" ? app.review?.session_id : null,
+  }));
   wireResultLayer();
   wireCommandDock();
   window.addEventListener("hashchange", () => {
