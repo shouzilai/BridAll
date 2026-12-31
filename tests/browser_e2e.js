@@ -648,7 +648,7 @@ async function runReaderControls(page) {
     const response = await fetch('/api/observe/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: 'text', text: 'paused-probe', line_ending: 'crlf' }),
+      body: JSON.stringify({ ...await window.fixtureRoute(), mode: 'text', text: 'paused-probe', line_ending: 'crlf' }),
     });
     return response.ok;
   });
@@ -832,6 +832,14 @@ async function runDesktop(browser) {
     viewport: { width: 1280, height: 800 },
     // 剪贴板：「复制本窗口」要能被读到，否则只能看“点了没报错”。
     permissions: ['clipboard-read', 'clipboard-write'],
+  });
+  await context.addInitScript(() => {
+    // 仅用于测试注入的显式发送，页面自己的请求不得被改写。
+    window.fixtureRoute = async id => {
+      const {observe} = await (await fetch('/api/state')).json();
+      const row = observe.instances.find(r => r.holding && (!id || id === r.instance_id));
+      return {view_mode:'live', instance_id:row.instance_id, session_id:row.session_id, opens:row.opens};
+    };
   });
   const page = await context.newPage();
   page.setDefaultTimeout(60000);
@@ -1432,7 +1440,7 @@ async function runDesktop(browser) {
       const response = await fetch('/api/observe/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: 'text', text: 'prime-' + id, line_ending: 'crlf', instance_id: id }),
+        body: JSON.stringify({ ...await window.fixtureRoute(id), mode: 'text', text: 'prime-' + id, line_ending: 'crlf' }),
       });
       if (response.ok) ok += 1;
     }
@@ -1460,7 +1468,7 @@ async function runDesktop(browser) {
       const response = await fetch('/api/observe/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: 'text', text: 'per-instance-' + index, line_ending: 'crlf', instance_id: wanted }),
+        body: JSON.stringify({ ...await window.fixtureRoute(wanted), mode: 'text', text: 'per-instance-' + index, line_ending: 'crlf' }),
       });
       if (response.ok) ok += 1;
     }
@@ -1956,7 +1964,7 @@ async function runDesktop(browser) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            mode: 'text', text: `${tag}-${index}`, line_ending: 'crlf', instance_id: wanted,
+            ...await window.fixtureRoute(wanted), mode: 'text', text: `${tag}-${index}`, line_ending: 'crlf',
           }),
         });
       }
@@ -1994,7 +2002,7 @@ async function runDesktop(browser) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          mode: 'text', text: `${payload.tag}-${index}`, line_ending: 'crlf', instance_id: payload.wanted,
+          ...await window.fixtureRoute(payload.wanted), mode: 'text', text: `${payload.tag}-${index}`, line_ending: 'crlf',
         }),
       });
     }
@@ -2104,7 +2112,7 @@ async function runDesktop(browser) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        mode: 'text', text: 'pause-probe', line_ending: 'crlf', instance_id: routeId,
+        ...await window.fixtureRoute(routeId), mode: 'text', text: 'pause-probe', line_ending: 'crlf',
       }),
     });
     /* 等这一路自己的缓冲长大（设备标签上写着行数）：采集在跑，而画面应该冻住。 */
@@ -2412,7 +2420,7 @@ async function runDesktop(browser) {
     const response = await fetch('/api/observe/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: 'text', text: 'fold-probe', line_ending: 'crlf', instance_id: routeId }),
+      body: JSON.stringify({ ...await window.fixtureRoute(routeId), mode: 'text', text: 'fold-probe', line_ending: 'crlf' }),
     });
     await new Promise((resolve) => setTimeout(resolve, 2400));
     const afterCollect = (() => {
@@ -2615,7 +2623,7 @@ async function runDesktop(browser) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          mode: 'text', text: '@@RAW ' + hex, line_ending: 'crlf', instance_id: routeId,
+          ...await window.fixtureRoute(routeId), mode: 'text', text: '@@RAW ' + hex, line_ending: 'crlf',
         }),
       });
       return response.status;
@@ -4095,8 +4103,10 @@ async function checkModeIsolation(a, b, rows) {
 async function checkSingleContinuation(page) {
   // EchoTransport 分次回吐。等待半行已经可见，确保后续字节走续行路径。
   const emit = async hex => {
+    const state = await (await page.request.get(new URL('/api/state', url).href)).json();
+    const {instance_id, session_id, opens} = state.observe.instances.find(r => r.holding);
     const res = await page.request.post(new URL('/api/observe/send', url).href, {
-      data: {mode:'text', text:'@@RAW ' + hex, line_ending:'crlf'},
+      data: {view_mode:'live', instance_id, session_id, opens, mode:'text', text:'@@RAW ' + hex, line_ending:'crlf'},
     });
     if (!res.ok()) throw Error('fixture write failed: ' + res.status());
   };

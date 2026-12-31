@@ -322,7 +322,7 @@
   /* -------------------------------------------------- 状态行说明与命令框默认值 */
 
   /* 真正“出问题”的三个状态（连上/正常断开都不弹那一行；打不开 / 串口不在了 / 被别的模式占着才说）。 */
-  const OBSERVE_TROUBLE_STATES = ["open_failed", "port_missing", "owned_elsewhere"];
+  const OBSERVE_TROUBLE_STATES = ["open_failed", "evidence_failed", "port_missing", "owned_elsewhere"];
 
   /* 实时观察那一行通知（用户口径 2026-10-12：**只在出问题时通报**）。
    *

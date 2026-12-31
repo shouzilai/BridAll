@@ -639,18 +639,20 @@ class ObserveCenter:
         line_ending: object = None,
         instance_id: str | None = None,
         expected_session: str | None = None,
+        expected_opens: int | None = None,
     ) -> dict[str, Any]:
         """往**指定那一路**发一条（没有实例号时只在只有一路连接时成立）。"""
         _instance, session = self.resolve(instance_id)
         return session.send(mode=mode, text=text, line_ending=line_ending,
-                            expected_session=expected_session)
+                            expected_session=expected_session, expected_opens=expected_opens)
 
     def send_keys(
         self, keys: object, backspace: object = None, *, instance_id: str | None = None,
         expected_session: str | None = None,
+        expected_opens: int | None = None,
     ) -> dict[str, Any]:
         _instance, session = self.resolve(instance_id)
-        return session.send_keys(keys, backspace, expected_session=expected_session)
+        return session.send_keys(keys, backspace, expected_session=expected_session, expected_opens=expected_opens)
 
     def query_identity(self, instance_id: str | None = None) -> dict[str, Any]:
         _instance, session = self.resolve(instance_id)
@@ -865,7 +867,9 @@ class ObserveCenter:
             instance_id = f"{INSTANCE_PREFIX}{self._instance_seq}"
             self._instances[instance_id] = self._sessions[firmware_id].clone()
             # 事件带实例号（M2）：同一份固件的两台设备靠它分清楚“哪一路”。
-            self._instances[instance_id].attach_instance(instance_id, identity_reference=identity_reference)
+            self._instances[instance_id].attach_instance(
+                instance_id, identity_reference=identity_reference, on_interrupted=self._interrupted
+            )
             self._instance_firmware[instance_id] = firmware_id
             self._instance_transparent[instance_id] = bool(transparent)
             self._instance_device[instance_id] = ""
@@ -977,6 +981,14 @@ class ObserveCenter:
             self._joints.member_opened(self._joint_id, self._member_row(iid))
         self._joint_members.append(instance_id)
         self._joints.member_opened(self._joint_id, self._member_row(instance_id))
+
+    def _interrupted(self, instance_id: str, last: dict[str, Any], reason: str) -> None:
+        """读取线程自行结束时，这一路的后续重连属于新会话。"""
+        with self._lock:
+            self._note_joint_left(instance_id, {
+                "instance_id": instance_id, "session_id": last.get("session_id"),
+                "rx_bytes": last.get("rx_bytes"), "tx_bytes": last.get("tx_bytes"),
+            }, reason=reason)
 
     def _note_joint_left(
         self, instance_id: str, row: dict[str, Any], *, reason: str

@@ -236,7 +236,7 @@ function wireConsoleInput() {
       const route = currentRoute();
       if (!route) throw Error("当前窗口未连接");
       return postJson("/api/observe/send", {
-        mode: "quick", command, opens: route.opens, instance_id: route.instance_id, ...sendContext(),
+        mode: "quick", command, instance_id: route.instance_id, ...sendContext(),
       });
     },
   });
@@ -330,6 +330,7 @@ function sendContext() {
   return {
     view_mode: app.mode,
     session_id: app.observe.session.session_id,
+    opens: app.observe.session.opens,
   };
 }
 
@@ -416,7 +417,7 @@ function resetTerminal() {
 
 async function flushTerminal() {
   const state = terminalState();
-  if (!captureConnected()) {
+  if (!captureConnected() || !state.route || !matches(state.route)) {
     state.dropped += state.queue.length;
     state.queue.length = 0;
     return;
@@ -501,7 +502,13 @@ function wirePaneCapture() {
       event.preventDefault();
       event.stopPropagation();
       if (!terminalKeyIsSendable(descriptor)) return;
-      enqueueTerminalKey(terminalState(), descriptor);
+      const state = terminalState();
+      if (state.queue.length && !matches(state.route)) {
+        state.dropped += state.queue.length;
+        state.queue.length = 0;
+      }
+      if (!state.queue.length) state.route = currentRoute();
+      enqueueTerminalKey(state, descriptor);
       flushTerminal();
     });
     }

@@ -1173,22 +1173,22 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 {"observe": self.observe.focus(str(body.get("instance_id") or ""))}
             )
         if path in ("/api/observe/send", "/api/observe/keys"):
-            # 模式属于页面，不给整个台架设置全局开关。旧客户端可省略整组上下文。
-            # view_mode 仅用于拒绝矛盾意图，真正的会话归属在写锁内复核。
-            expected_session = None
-            if "view_mode" in body or "session_id" in body:
-                expected_session = body.get("session_id")
-                if (body.get("view_mode") != "live" or not isinstance(expected_session, str)
-                        or not expected_session or not body.get("instance_id")):
-                    raise ObserveError("请在实时观察中确认当前设备和会话后再发送", status=409)
+            # 重连沿用会话号，必须同时核对用户操作时的连接次数。
+            instance = body.get("instance_id")
+            expected_session = body.get("session_id")
+            opens = body.get("opens")
+            if (body.get("view_mode") != "live" or not isinstance(expected_session, str)
+                    or not expected_session or not isinstance(instance, str) or not instance.strip()
+                    or type(opens) is not int or opens < 1):
+                # 沿用多路未指名和未知实例的具体错误，绝不通过默认实例发送。
+                self.observe.resolve(instance)
+                raise ObserveError("请刷新实时观察，确认当前设备和连接后再发送", status=409)
         if path == "/api/observe/send" and (body.get("mode") == "quick" or "command" in body):
             if (body.keys() != {"mode", "command", "view_mode", "instance_id", "session_id", "opens"}
-                    or body["mode"] != "quick" or not expected_session
-                    or not isinstance(body["instance_id"], str) or not body["instance_id"].strip()
-                    or type(body["opens"]) is not int or body["opens"] < 1):
+                    or body["mode"] != "quick"):
                 raise ObserveError("快捷命令缺少有效的连接信息或参数", status=400)
-            _, session = self.observe.resolve(body["instance_id"])
-            sent = session.send_quick(body["command"], expected_session, body["opens"])
+            _, session = self.observe.resolve(instance)
+            sent = session.send_quick(body["command"], expected_session, opens)
             return self._send_json({"sent": sent}, status=202)
         if path == "/api/observe/send":
             # 一次发送：文本（正文 + 所选行结束符）或纯十六进制。
@@ -1197,8 +1197,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 mode=str(body.get("mode") or "text"),
                 text=str(body.get("text") or ""),
                 line_ending=body.get("line_ending"),
-                expected_session=expected_session,
-                instance_id=str(body.get("instance_id") or "") or None,
+                instance_id=instance, expected_session=expected_session, expected_opens=opens,
             )
             return self._send_json(
                 {"sent": sent, "observe": self.observe.snapshot()}, status=202
@@ -1208,8 +1207,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             # 页面只说"按了什么"—— 于是映射只有一份实现（需求 §4.2）。
             sent = self.observe.send_keys(
                 body.get("keys"), body.get("backspace"),
-                expected_session=expected_session,
-                instance_id=str(body.get("instance_id") or "") or None,
+                instance_id=instance, expected_session=expected_session, expected_opens=opens,
             )
             return self._send_json(
                 {"sent": sent, "observe": self.observe.snapshot()}, status=202

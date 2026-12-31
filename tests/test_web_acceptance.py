@@ -241,6 +241,11 @@ def check_demo_pages() -> None:
     console_server.use_demo_data(False)
 
 
+def live_route(observe):
+    return {"instance_id": observe["instance_id"], "view_mode": "live",
+            "session_id": observe["session"]["session_id"], "opens": observe["session"]["opens"]}
+
+
 def check_live_without_bench() -> None:
     """**零配置路径**（没有 `bench.local.json`、没有任何 Adapter）：系统枚举到的口就能用（需求 §6.10/§6.11）。"""
     print("\n[2] 零配置：只靠系统串口枚举也能选、连、收发")
@@ -291,7 +296,7 @@ def check_live_without_bench() -> None:
               str(observe.get("transparent_reason")))
 
         status, payload = running.call("POST", "/api/observe/send",
-                                       {"mode": "text", "text": "hello", "line_ending": "crlf"})
+                                       {**live_route(observe), "mode": "text", "text": "hello", "line_ending": "crlf"})
         check("能往通用串口发（202/200）", status in (200, 202), f"{status} {payload}")
         handle = fake.handles.get(PORT_GENERIC)
         check("发出去的字节真的到了那个口",
@@ -329,6 +334,35 @@ def check_live_without_bench() -> None:
             [bytes.fromhex(e["bytes_hex"]) for e in tx] == handle.writes[before:], str(tx[-1:]))
         from unittest.mock import patch
         session = assembled.observe.resolve(quick["instance_id"])[1]
+        context = {k: quick[k] for k in ("instance_id", "view_mode", "session_id", "opens")}
+        inputs = [(endpoint, dict(context, mode="hex", text="41 42 43")),
+                  (endpoint, dict(context, mode="text", text="ABC", line_ending="lf")),
+                  ("/api/observe/keys", dict(context, keys=[{"key": "A"}, {"key": "B"}]))]
+        for path, body in inputs:
+            for invalid in (None, False, 0, "1"):
+                bad = dict(body, opens=invalid)
+                if invalid is None:
+                    del bad["opens"]
+                with patch.object(handle, "write") as writer:
+                    check("缺少连接次数或无效不得写入", running.call("POST", path, bad)[0] == 409
+                          and not writer.called)
+            with patch.object(handle, "write", return_value=1):
+                status, _ = running.call("POST", path, body)
+                last = json.loads(timeline.read_text(encoding="utf8").splitlines()[-1])
+                check("手输短写只记录前缀", status == 502 and last["length"] == 1
+                      and last["bytes_hex"] == "41")
+            with patch.object(handle, "write", return_value=0):
+                size = timeline.stat().st_size
+                check("零写入不能产生发送记录", running.call("POST", path, body)[0] == 502
+                      and timeline.stat().st_size == size)
+            with patch.object(session._store, "write_tx", side_effect=OSError("disk")):
+                status, reply = running.call("POST", path, body)
+                check("手输证据失败必须明确已写入", status == 502 and "已写入" in reply.get("error", ""))
+        with patch.object(handle, "flush", side_effect=OSError("flush")):
+            status, reply = running.call("POST", endpoint, inputs[0][1])
+            last = json.loads(timeline.read_text(encoding="utf8").splitlines()[-1])
+            check("驱动已写入而刷新失败，保留写入事实并报告未知", status == 502
+                  and "未知" in reply["error"] and last["bytes_hex"] == "41 42 43")
         count = len(handle.writes)
         with patch.object(handle, "write", return_value=1):
             status, _ = running.call("POST", endpoint, quick)
@@ -343,6 +377,19 @@ def check_live_without_bench() -> None:
         running.call("POST", "/api/observe/reconnect", {"instance_id": quick["instance_id"]})
         status, _ = running.call("POST", endpoint, quick)
         check("同一会话重连后拒绝旧连接段", status == 409, str(status))
+        reopened = fake.handles[PORT_GENERIC]
+        for path, body in inputs:
+            with patch.object(reopened, "write") as writer:
+                check("旧手输请求不能跨重连", running.call("POST", path, body)[0] == 409 and not writer.called)
+        with patch.object(session, "_emit") as emit:
+            with patch.object(session._store, "write_rx", side_effect=OSError("disk")):
+                session._on_rx(reopened, b"lost\n")
+            session._on_rx(reopened, b"later\n")
+            check("落盘失败停止本路，不再发布无证据行", not session.snapshot()["holding"]
+                  and "证据" in session.snapshot()["detail"]
+                  and not any(c.args[0] in ("term", "raw") for c in emit.call_args_list))
+        status, reply = running.call("POST", "/api/observe/reconnect", {"instance_id": quick["instance_id"]})
+        check("证据中断后手动重连新建会话", status == 202 and reply["observe"]["session"]["session_id"] != sid)
 
         status, payload = running.call("POST", "/api/observe/disconnect", {})
         check("通用串口能断开", status == 200, str(status))
@@ -685,13 +732,27 @@ def check_multi_device_instances(*, recovery=False) -> None:
             status, _ = running.call("POST", "/api/observe/reconnect", {"instance_id": old_id})
             check("旧实例不能抢回已重新连接的端口", status == 409 and len(center.held_ports()) == 2)
             running.call("POST", "/api/observe/focus", {"instance_id": second_id})
+            from unittest.mock import patch
+            failed = center.resolve(first_id)[1]
+            old_sid = failed.active_session_id()
+            raw = failed._store._raw
+            with patch.object(raw, "write", return_value=0):
+                failed._on_rx(failed._port, b"unrecorded\n")
+            closed = running.call("GET", "/api/observe/joints")[1]["joints"][-1]
+            check("原始文件短写只结束故障路，联合记录收口",
+                  raw.closed and not failed.active_session_id() and closed["closed_utc"]
+                  and "证据" in closed["reason"] and center.holding_instance_ids() == (second_id,))
+            status, _ = running.call("POST", "/api/observe/reconnect", {"instance_id": first_id})
+            latest = running.call("GET", "/api/observe/joints")[1]["joints"][-1]
+            check("重连后联合观察只记录新的会话号", status == 202 and failed.active_session_id() != old_sid
+                  and failed.active_session_id() in {m["session_id"] for m in latest["members"]})
             return
 
         # ---- 动作必须指名
         first_session = next(r["session_id"] for r in rows if r["instance_id"] == first_id)
         for backspace, expected in (("bs", b"\x08"), ("del", b"\x7f")):
             status, _ = running.call("POST", "/api/observe/keys", {
-                "instance_id": first_id, "view_mode": "live", "session_id": first_session,
+                **live_route(first["observe"]),
                 "keys": [{"key": "Backspace"}], "backspace": backspace,
             })
             check(f"实时会话退格 {backspace} 经过服务和中心层写入指定字节",
@@ -700,7 +761,7 @@ def check_multi_device_instances(*, recovery=False) -> None:
             for view, sid in (("offline", first_session), ("auto", first_session), ("live", "expired"), ("live", "")):
                 before = list(fake.handles[generics[0]].writes)
                 status, _ = running.call("POST", "/api/observe/" + action, {
-                    **data, "instance_id": first_id, "view_mode": view, "session_id": sid,
+                    **data, **live_route(first["observe"]), "view_mode": view, "session_id": sid,
                 })
                 check(f"{action} 拒绝非实时视图或过期会话 {view}/{sid}",
                       status == 409 and before == fake.handles[generics[0]].writes, str(status))
@@ -712,7 +773,7 @@ def check_multi_device_instances(*, recovery=False) -> None:
         status, payload = running.call(
             "POST",
             "/api/observe/send",
-            {"mode": "text", "text": "to-first", "line_ending": "crlf", "instance_id": first_id},
+            {"mode": "text", "text": "to-first", "line_ending": "crlf", **live_route(first["observe"])},
         )
         check("指名发送 = 202", status == 202, str(status))
         handle_first = fake.handles.get(generics[0])
@@ -1074,7 +1135,7 @@ def check_joint_sessions_and_graceful_stop() -> None:
         running.call(
             "POST",
             "/api/observe/send",
-            {"mode": "text", "text": "probe", "line_ending": "crlf", "instance_id": second_id},
+            {"mode": "text", "text": "probe", "line_ending": "crlf", **live_route(second["observe"])},
         )
         tool_events = [event for event in bus.since(0) if str(event.get("kind")) == "tool"]
         check(
@@ -1863,7 +1924,7 @@ def check_sniff_progress_and_the_concurrency_gate() -> None:
               reply.get("observe", {}).get("holding") and not release.is_set())
         iid = reply.get("observe", {}).get("instance_id", "")
         status, _ = running.call("POST", "/api/observe/send",
-                                 {"instance_id": iid, "mode": "text", "text": "early", "line_ending": "lf"})
+                                 {**live_route(reply["observe"]), "mode": "text", "text": "early", "line_ending": "lf"})
         check("本轮尚未结束就能向已确认的设备发送", status == 202 and not release.is_set())
         release.set()
         worker.join(timeout=15)
@@ -3065,7 +3126,8 @@ def check_backspace_is_selectable() -> None:
         # 钉形状会让一次合法的签名扩展变成假红。
         "def send_keys(" in center_py
         and "backspace: object = None" in center_py
-        and "send_keys(keys, backspace, expected_session=expected_session)" in center_py,
+        and "send_keys(keys, backspace, expected_session=expected_session, expected_opens=expected_opens)" in center_py
+        and "self.observe.send_keys(" in server_py,
         "",
     )
     sys.path.insert(0, str(CONSOLE_DIR))

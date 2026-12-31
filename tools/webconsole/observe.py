@@ -221,6 +221,7 @@ OBSERVE_DISCONNECTING = "disconnecting"
 OBSERVE_RECONNECTING = "reconnecting"
 OBSERVE_PORT_MISSING = "port_missing"
 OBSERVE_OWNED_ELSEWHERE = "owned_elsewhere"
+OBSERVE_EVIDENCE_FAILED = "evidence_failed"
 OBSERVE_OPEN_FAILED = "open_failed"
 
 # 「通用串口」在设备登记里的 `role`：系统枚举到、台架没点名的口（需求 §6.11/§6.12）。
@@ -262,6 +263,7 @@ STATE_LABELS = {
     OBSERVE_PORT_MISSING: "串口消失",
     OBSERVE_OWNED_ELSEWHERE: "被其他模式占用",
     OBSERVE_OPEN_FAILED: "打开失败",
+    OBSERVE_EVIDENCE_FAILED: "证据中断",
 }
 
 # 这些状态表示"我方（正在）持有串口"，此时自动验证必须被拒绝。
@@ -600,6 +602,7 @@ class ObserveSession:
         #: 这一份会话属于哪一路实例（`inst-1` …）。由观察中心在造实例时挂上；
         #: 单设备旧路径不挂 —— 事件里也就不带这个键（旧消费者不受影响）。
         self._instance_id: str | None = None
+        self._on_interrupted: Callable[[str, dict[str, Any], str], None] | None = None
 
         self._state = OBSERVE_IDLE
         self._detail = "尚未连接任何设备；打开页面不会占用串口"
@@ -612,6 +615,7 @@ class ObserveSession:
         self._identity_stop: threading.Event | None = None
 
         self._opens = 0
+        self._evidence_error = ""
         #: 连接段（需求 §8 D1 v1）：每次打开串口一行，**失败也一行**（带原因）。
         #: 重连沿用同一会话号，所以“连接段”是会话里的分段，而不是另一份会话。
         self._segments: list[dict[str, Any]] = []
@@ -694,9 +698,11 @@ class ObserveSession:
         return ObserveSession(**self._clone_kwargs)
 
     def attach_instance(self, instance_id: str, *,
+                        on_interrupted: Callable[[str, dict[str, Any], str], None] | None = None,
                         identity_reference: Mapping[str, Any] | None = None) -> None:
         """把这一份会话挂到某一路实例上（之后的实时事件都会带上这个实例号）。"""
         self._instance_id = str(instance_id or "") or None
+        self._on_interrupted = on_interrupted
         if identity_reference:
             self._identity_reference = dict(identity_reference)
             # 受控用例的期望值只来自声明，绝不能混入被核对的嗅探回答。
@@ -1100,7 +1106,7 @@ class ObserveSession:
             self._publish()
 
     def send(self, *, mode: str, text: str, line_ending: object = None,
-             expected_session: str | None = None) -> dict[str, Any]:
+             expected_session: str | None = None, expected_opens: int | None = None) -> dict[str, Any]:
         """命令框：把一次输入变成字节写进串口，并记进会话时间线（需求 §4.1 / §5.2）。
 
         职责边界很清楚：`console_input` 负责"人输入 → 字节"（严格、非法就报错），
@@ -1114,7 +1120,8 @@ class ObserveSession:
         except ValueError as error:
             # 非法输入一个字节也不发（需求 §4.1）。
             raise ObserveError(str(error), status=400) from None
-        return self._write_tx(payload, source=source, display=display, expected_session=expected_session)
+        return self._write_tx(payload, source=source, display=display,
+                              expected_session=expected_session, expected_opens=expected_opens)
 
     def send_quick(self, command: object, session_id: str, opens: int) -> dict[str, Any]:
         try:
@@ -1125,7 +1132,7 @@ class ObserveSession:
                               expected_session=session_id, expected_opens=opens)
 
     def send_keys(self, keys: object, backspace: object = None, *,
-                  expected_session: str | None = None) -> dict[str, Any]:
+                  expected_session: str | None = None, expected_opens: int | None = None) -> dict[str, Any]:
         """终端直输：一批按键 → 一段字节 → **一次** write（需求 §4.2 / §5.2）。
 
         - 按键 → 字节的映射只有 `console_input.build_keys_payload()` 一份实现：
@@ -1150,7 +1157,7 @@ class ObserveSession:
         except ValueError as error:
             raise ObserveError(str(error), status=400) from None
         return self._write_tx(payload, source=TERMINAL_SOURCE, display=display, keys=labels,
-                              expected_session=expected_session)
+                              expected_session=expected_session, expected_opens=expected_opens)
 
     def _write_tx(
         self,
@@ -1178,38 +1185,47 @@ class ObserveSession:
                 store = self._store
                 if expected_session is not None and expected_session != self._session_id:
                     raise ObserveError("观察会话已改变，请重新核对设备后再发送", status=409)
-                if port is None or self._state != OBSERVE_CONNECTED:
+                if port is None or self._state != OBSERVE_CONNECTED or self._evidence_error:
                     raise ObserveError(
                         f"当前状态是「{STATE_LABELS.get(self._state, self._state)}」："
                         "只有已连接时才能发送字节，请先连接",
                         status=409,
                     )
-                if quick is not None:
-                    if not expected_session or expected_opens != self._opens:
+                if expected_session is not None or expected_opens is not None or quick is not None:
+                    if not expected_session or type(expected_opens) is not int or expected_opens != self._opens:
                         raise ObserveError("连接已更换，已取消旧命令", status=409)
                     if store is None or not self.capabilities().get("send"):
-                        raise ObserveError("当前连接不支持有证据的快捷发送", status=409)
-                    link = self._live_tests
+                        raise ObserveError("当前连接不支持有证据的发送", status=409)
+                link = self._live_tests
             if quick is not None and link is not None and link.batch.running is not None:
                 raise ObserveError("受控用例运行中，不能发送快捷命令", status=409)
             # 快速设备可能在 flush 返回前就回显。记录写前时刻，只在写成功后启用。
             started = time.monotonic()
             try:
                 written = port.write(payload)
-                port.flush()
             except Exception as error:
                 # 写失败就说失败：**不**记一条“发过了”的事件。
                 self._note_rx_error(error)
                 raise ObserveError(
                     f"写入串口失败，实际发送量未知：{type(error).__name__}: {error}", status=502
                 ) from error
-            short = quick is not None and (type(written) is not int or written != len(payload))
+            flush_error = None
+            try:
+                port.flush()
+            except Exception as error:
+                # 驱动已确认 write 的数量，flush 失败不能抹掉这部分写入事实。
+                self._note_rx_error(error)
+                flush_error = error
+            short = type(written) is not int or written != len(payload)
             if short:
                 if type(written) is not int or not 0 < written < len(payload):
                     raise ObserveError("串口未确认写入字节数，请核对设备", status=502)
-                quick = {**quick, "requested_length": len(payload)}
+                if quick is not None:
+                    quick = {**quick, "requested_length": len(payload)}
                 payload = payload[:written]
                 display = f"部分写入 {written} B · {bytes_hex(payload)}"
+            if flush_error:
+                display = f"已写入 {written} B，送达未知 · {display}"
             with self._lock:
                 if source in (TERMINAL_SOURCE, "command_text", "command_hex", "quick_command"):
                     self._last_input_mono = started
@@ -1225,11 +1241,12 @@ class ObserveSession:
                     )
                 except Exception as error:
                     self._note_rx_error(error)
-                    if quick is not None:
-                        raise ObserveError(f"已写入 {len(payload)} B，发送证据保存失败", status=502) from error
+                    raise ObserveError(f"已写入 {len(payload)} B，发送证据保存失败", status=502) from error
 
         self._emit_tx_line(source, display, event_seq=(record or {}).get("seq"))
         self._publish()  # TX 计数与 io 事件数要立刻反映到页面上
+        if flush_error:
+            raise ObserveError(f"已写入 {written} B，刷新串口失败，送达未知", status=502) from flush_error
         if short:
             raise ObserveError(f"仅写入 {written} B，请核对设备", status=502)
         return {
@@ -1791,6 +1808,7 @@ class ObserveSession:
             self._session_id = session_id
             self._line_buffer = bytearray()
             self._opens += 1
+            self._evidence_error = ""
             if not reuse_session:
                 # ⚠️ 计数器属于**会话**，不是属于本次打开：重连不清零。
                 # 否则页面上的 RX 与 raw.bin 会对不上（真机验收时看到 162 B vs 324 B），
@@ -1895,6 +1913,10 @@ class ObserveSession:
         with self._lock:
             port = self._port
         port_closed = self._stop_reader(port)
+        # 落盘失败与重连交叠时，旧证据仍必须收口，不能复用。
+        if self._evidence_error:
+            keep_session = False
+            reason = self._evidence_error
         with self._lock:
             self._port = None
             if not keep_session:
@@ -2061,11 +2083,8 @@ class ObserveSession:
 
     def _on_rx(self, port: Any, chunk: bytes) -> None:
         with self._lock:
-            if self._port is not port:  # 已经断开或换了端口：这段字节不属于任何会话
+            if self._port is not port or self._evidence_error:  # 已经断开或换了端口：这段字节不属于任何会话
                 return
-            self._rx_bytes += len(chunk)
-            self._rx_chunks += 1
-            self._last_rx_utc = utc_now()
             sink = self._rx_sink
             store = self._store
             buffer = self._line_buffer
@@ -2074,8 +2093,16 @@ class ObserveSession:
         if store is not None:
             try:
                 store.write_rx(chunk)
-            except Exception as error:  # 落盘失败不能让读取线程死掉
+            except Exception as error:
                 self._note_rx_error(error)
+                with self._lock:
+                    self._evidence_error = f"接收证据保存失败（{type(error).__name__}），采集已中断，请检查存储后重连"
+                self._port_gone(port, error)
+                return
+        with self._lock:
+            self._rx_bytes += len(chunk)
+            self._rx_chunks += 1
+            self._last_rx_utc = utc_now()
         # 终端视图吃**实时字节块**：按行推的事件要等换行，交互输入（敲字符/退格/回车）
         # 就永远慢一拍。`chunk.hex()` 是**无空格**的十六进制 —— 页面按两字符切一个字节；
         # 用页面上那种空格分隔的写法喂进去会把字节切碎（真机实测字符缺失）。
@@ -2409,18 +2436,24 @@ class ObserveSession:
         )
 
     def _port_gone(self, port: Any, error: Exception) -> None:
-        """设备被拔掉：如实说"串口消失"，并且**不**自动重连（需求 §3.2）。"""
-        with self._op_lock:
+        """读取或留证失败都停止本路。并发断开正持锁等待读线程时交给它收口。"""
+        while not self._op_lock.acquire(timeout=0.02):
+            with self._lock:
+                if self._port is not port or (self._stop and self._stop.is_set()):
+                    return
+        try:
             with self._lock:
                 stop = self._stop
                 if self._port is not port or (stop is not None and stop.is_set()):
                     return
-                detail = (
+                failure = self._evidence_error
+                state = OBSERVE_EVIDENCE_FAILED if failure else OBSERVE_PORT_MISSING
+                detail = failure or (
                     f"读取时出错（{type(error).__name__}: {error}）；设备可能被拔掉了 "
                     "—— 不会自动重连，插好后请手工点重连"
                 )
                 device = self._device
-                self._state = OBSERVE_PORT_MISSING
+                self._state = state
                 self._detail = detail
                 self._port = None
                 self._device = None
@@ -2428,15 +2461,23 @@ class ObserveSession:
                 self._stop = None
                 self._reader = None
             self._close_port(port)
+            # 留证中断时先使受控用例收口，不把截断的尾行当成完整回应。
+            if failure:
+                self._converge_live_tests("disconnected", failure)
             self._flush_lines()
-            self._converge_live_tests("disconnected", "串口消失：这一步没有结论")
-            summary = self._close_store(f"串口消失（{type(error).__name__}）")
+            if not failure:
+                self._converge_live_tests("disconnected", "串口消失：这一步没有结论")
+            summary = self._close_store(failure or f"串口消失（{type(error).__name__}）")
             with self._lock:
-                self._remember_last_locked(OBSERVE_PORT_MISSING, detail, summary)
+                self._remember_last_locked(state, detail, summary)
             if device is not None:
                 self.registry.set_owner(device.key, None)
-                self.registry.touch(device.key, "实时观察断开（串口消失）")
+                self.registry.touch(device.key, failure or "实时观察断开（串口消失）")
+            if self._on_interrupted and self._instance_id:
+                self._on_interrupted(self._instance_id, self._last or {}, detail)
             self._publish()
+        finally:
+            self._op_lock.release()
 
     def _close_port(self, port: Any) -> None:
         try:

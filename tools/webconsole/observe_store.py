@@ -255,7 +255,9 @@ class ObserveSessionStore:
                 "kind": kind,
             }
             event.update(fields)
-            self._events.write(json.dumps(event, ensure_ascii=False) + "\n")
+            line = json.dumps(event, ensure_ascii=False) + "\n"
+            if self._events.write(line) != len(line):
+                raise OSError("会话事件未完整写入")
             self._events.flush()
             self.events = self._seq
             return event
@@ -308,7 +310,8 @@ class ObserveSessionStore:
             return self.raw_offset
         with self._lock:
             offset = self.raw_offset
-            self._raw.write(data)
+            if self._raw.write(data) != len(data):
+                raise OSError("原始证据未完整写入")
             self.raw_offset = offset + len(data)
             self.rx_bytes += len(data)
             self.rx_chunks += 1
@@ -346,6 +349,18 @@ class ObserveSessionStore:
         if self.closed:
             return
         self.closed = True
+        try:
+            self._finish_manifest(reason)
+        finally:
+            for handle in (self._raw, self._events, self._decoded, self._app_events):
+                if handle is None:
+                    continue
+                try:
+                    handle.close()
+                except OSError:
+                    pass
+
+    def _finish_manifest(self, reason: str) -> None:
         self.note(
             "disconnect",
             reason=reason,
@@ -369,13 +384,6 @@ class ObserveSessionStore:
             "app_events": self.app_events,
         }
         self._write_manifest()
-        for handle in (self._raw, self._events, self._decoded, self._app_events):
-            if handle is None:
-                continue
-            try:
-                handle.close()
-            except OSError:
-                pass
 
     # ----------------------------------------------------------------- helpers
     def _mono_us(self) -> int:
