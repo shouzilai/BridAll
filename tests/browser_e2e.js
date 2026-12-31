@@ -4160,6 +4160,63 @@ async function checkCompactPorts(page, mode, width, logTop) {
     && chips.aria?.includes('module-demo') && chips.aria.includes('v1.2'), JSON.stringify(chips));
 }
 
+async function checkObservationHistory(browser) {
+  const page = await browser.newPage({viewport:{width:1280,height:800}});
+  page.setDefaultTimeout(10000);
+  const id = "20250101-163000-live-demo";
+  const row = page.locator('#runsBody tr[data-history-id="' + id + '"]');
+  const rows = page.locator("#runsBody .history-row");
+  const open = async () => {
+    await page.goto(url);
+    await page.click('.mode-btn[data-mode="offline"]');
+    await page.locator("#historyTools").scrollIntoViewIfNeeded();
+    await page.locator("#historyCount").filter({hasText:"/2"}).waitFor();
+  };
+  try {
+    await open();
+    check("历史每页 20 条，旧记录不占首页", await rows.count() === 20 && !await row.count());
+    await page.click("#historyNext");
+    await row.waitFor();
+    await row.getByRole("button",{name:"收藏"}).click();
+    await row.getByText("命名",{exact:true}).click();
+    const edit = row.locator("input");
+    await edit.fill("现场 <A>");
+    await page.waitForTimeout(2200);
+    await edit.press("Enter");
+    check("名称按文本显示，编辑跨轮询不丢失且不打开会话",
+      await row.locator("strong").innerText() === "现场 <A>" && !(await page.innerText("#offlineState")).includes(id));
+    await open();
+    await page.click("#historyStars");
+    await row.waitFor();
+    check("刷新后可从收藏取回第二页记录", await rows.count() === 1 && await row.locator("strong").innerText() === "现场 <A>");
+    await page.fill("#historySearch","现场");
+    await page.fill("#historyDate","2025-01-01");
+    await page.getByText("没有匹配的记录",{exact:true}).waitFor();
+    await page.fill("#historyDate","2025-01-02");
+    await row.waitFor();
+    await page.fill("#historySearch","unmatched");
+    await page.getByText("没有匹配的记录",{exact:true}).waitFor();
+    await page.click("#historyReset");
+    for (const term of ["DEMO-0", "probe-0", id]) {
+      await page.fill("#historySearch",term);
+      await row.waitFor();
+      check("筛选历史 " + term, await rows.count() === 1);
+    }
+    await row.getByRole("button",{name:"取消收藏"}).click();
+    await row.getByText("改名",{exact:true}).click();
+    await row.locator("input").fill("");
+    await row.locator("input").press("Enter");
+    check("清除名称与收藏", !await row.locator("strong").count() && await row.locator('[aria-pressed="false"]').count() === 1);
+    await row.locator("a").first().click();
+    await page.locator("#offlineState").filter({hasText:id}).waitFor();
+    await page.locator('#sessionPick option[value="' + id + '"]').waitFor({state:"attached"});
+    check("旧记录回看后可在原下拉框定位", await page.locator('#sessionPick option[value="' + id + '"]').count() === 1);
+    await page.setViewportSize({width:390,height:844});
+    await page.locator("#historyTools").scrollIntoViewIfNeeded();
+    check("窄屏历史工具栏不撑宽页面", await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  } finally { await page.close(); }
+}
+
 async function checkHistoryLayout(browser, width) {
   const page = await browser.newPage({viewport:{width, height:900}});
   page.setDefaultTimeout(10000);
@@ -4405,6 +4462,7 @@ async function launchBrowser() {
     process.exit(0);
   }
   try {
+    await checkObservationHistory(browser);
     await checkRowBytes(browser);
     await checkQuickFirstUse(browser);
     await runDesktop(browser);

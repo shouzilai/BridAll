@@ -194,6 +194,17 @@ def main() -> int:
     # 已结束的第三方会话与历史 run，复制到临时目录，演示原件保持只读。
     shutil.copytree(ROOT / "demo" / "runs", work / "runs")
     shutil.copytree(ROOT / "demo" / "observe-sessions", work / "ses")
+    # 旧会话只出现在第二页。北京时间比 UTC 晚一天，用于校验日期筛选。
+    for index in range(21):
+        sid = f"20250101-1630{index:02d}-live-demo"
+        dest = work / "ses" / sid
+        shutil.copytree(work / "ses" / "20260101-120500-live-fake", dest)
+        path = dest / "manifest.json"
+        meta = json.loads(path.read_text(encoding="utf8"))
+        meta.update(session_id=sid, opened_utc=f"2025-01-01T16:30:{index:02d}.000Z",
+                    closed_utc="2025-01-01T16:31:00.000Z", port=f"DEMO-{index}",
+                    identity={"fields": {"project": f"probe-{index}"}})
+        path.write_text(json.dumps(meta), encoding="utf8")
     assembled = console_server.build_live_assembly(
         work / "runs",
         sessions_dir=work / "ses",

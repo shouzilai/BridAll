@@ -9,7 +9,7 @@
  * `loadRun()` 会把模式切成 auto（用户点了一个 run 就是想看它），并先把四份证据各自装进
  * 自己那一路 —— 一次整体装载，绝不把 A 的文本带进 B。
  *
- * 实现与原组合根**逐字相同**，依赖由 `createRunHistoryFeature()` 显式接收。
+ * 依赖由 `createRunHistoryFeature()` 显式接收。
  *
  * 装载顺序：sources → … → transport → 本文件 → app
  */
@@ -34,6 +34,210 @@
       updateLogIndicators,
     } = hooks;
 
+    const prefKey = "ba.history.marks.v1";
+    let marks = {}, marksError = "";
+    let catalog = null, catalogLoading = false, catalogError = "";
+    let currentPage = 1, pageRequest = 0, pageKey = "", pageRows = [], pageError = "";
+    let editing = "", historyMode = "", initialized = false;
+    let result, lastSessions, lastJoints;
+    const tools = $("historyTools");
+
+function readMarks() {
+  try {
+    const value = JSON.parse(deps.readPref(prefKey, true) || "{}");
+    if (!value || typeof value !== "object" || Array.isArray(value)
+        || !Object.entries(value).every(([key, m]) => /^(session|joint):.+/.test(key)
+          && typeof m?.name === "string" && typeof m.star === "boolean")) throw Error("记录格式无效");
+    marks = value;
+    marksError = "";
+    return true;
+  } catch (error) {
+    marksError = "读取历史标记失败 · " + error.message;
+    return false;
+  }
+}
+
+function saveMark(key, change) {
+  if (!readMarks()) return renderHistory();
+  const mark = { name: "", star: false, ...marks[key], ...change };
+  const next = { ...marks, [key]: mark };
+  if (!mark.name && !mark.star) delete next[key];
+  try {
+    deps.writePref(prefKey, JSON.stringify(next), true);
+    marks = next;
+    marksError = "";
+    editing = "";
+    result = null;
+  } catch (error) {
+    marksError = "历史标记未保存 · " + error.message;
+  }
+  renderHistory();
+}
+
+async function fetchCatalog() {
+  if (catalogLoading) return;
+  catalogLoading = true;
+  catalogError = "";
+  $("historyRefresh").disabled = true;
+  try {
+    const payload = await getJson("/api/observe/sessions?catalog=1");
+    if (!Array.isArray(payload.catalog)) throw Error("缺少目录");
+    catalog = payload.catalog;
+    pageKey = "";
+    result = null;
+  } catch (error) {
+    catalogError = "完整历史读取失败 · " + error.message;
+  } finally {
+    catalogLoading = false;
+    $("historyRefresh").disabled = false;
+    renderHistory();
+  }
+}
+
+function setupHistory() {
+  initialized = true;
+  readMarks();
+  function changePage(number) {
+    editing = "";
+    result = null;
+    currentPage = number;
+    $("runsScroll").scrollTop = 0;
+    renderHistory();
+  }
+  const stars = $("historyStars");
+  $("historyNext").onclick = () => changePage(currentPage + 1);
+  $("historyPrev").onclick = () => changePage(currentPage - 1);
+  $("historySearch").oninput = $("historyDate").onchange = () => changePage(1);
+  stars.onclick = () => {
+    stars.setAttribute("aria-pressed", String(stars.getAttribute("aria-pressed") !== "true"));
+    changePage(1);
+  };
+  $("historyReset").onclick = () => {
+    $("historySearch").value = $("historyDate").value = "";
+    stars.setAttribute("aria-pressed", "false");
+    changePage(1);
+  };
+  $("historyRefresh").onclick = () => {
+    readMarks();
+    deps.refreshSessions();
+    if (app.mode === "offline") deps.refreshJoints();
+    fetchCatalog();
+  };
+  // 日志工作台在上方时无需读全部历史。进入历史区域才取一次轻量目录。
+  const observer = new IntersectionObserver(entries => {
+    if (!entries.some(entry => entry.isIntersecting)) return;
+    observer.disconnect();
+    fetchCatalog();
+  });
+  observer.observe(tools);
+}
+
+async function fetchPage(ids) {
+  const request = ++pageRequest;
+  pageRows = null;
+  pageError = "";
+  try {
+    const query = new URLSearchParams(ids.map(id => ["id", id]));
+    const data = await getJson("/api/observe/sessions?" + query);
+    if (request !== pageRequest) return;
+    if (data.sessions?.length !== ids.length) throw Error("目录已变化，请刷新");
+    pageRows = data.sessions;
+  } catch (error) {
+    if (request !== pageRequest) return;
+    pageError = error.message;
+    pageRows = [];
+  }
+  renderHistory();
+}
+
+function observationPage(view) {
+  if (!initialized) setupHistory();
+  if (!result || lastSessions !== app.sessions || lastJoints !== app.joints) {
+    if (lastSessions !== app.sessions) pageKey = "";
+    lastSessions = app.sessions;
+    lastJoints = app.joints;
+    const rows = new Map((catalog || []).map(row => [row.session_id, row]));
+    for (const row of app.sessions || []) {
+      if (!rows.has(row.session_id)) rows.set(row.session_id, row);
+    }
+    result = models.historyPage([...rows.values()], app.mode === "offline" ? app.joints || [] : [], marks, {
+      query: $("historySearch").value, date: $("historyDate").value,
+      starred: $("historyStars").getAttribute("aria-pressed") === "true", page: currentPage,
+    });
+    currentPage = result.number;
+    const key = JSON.stringify(result.ids);
+    if (key !== pageKey) {
+      pageKey = key;
+      const recent = new Set((app.sessions || []).map(row => row.session_id));
+      if (result.ids.some(id => !recent.has(id))) fetchPage(result.ids);
+      else { ++pageRequest; pageRows = []; pageError = ""; }
+    }
+  }
+  $("historyPrev").disabled = currentPage <= 1;
+  $("historyNext").disabled = currentPage >= result.pages;
+  $("historyCount").textContent = catalog
+    ? result.count + " 条 · " + currentPage + "/" + result.pages
+    : catalogError ? "仅近期" : "读取目录…";
+  $("historyError").textContent = marksError || catalogError;
+  const byId = new Map([...(pageRows || []), ...(app.sessions || [])].map(row => [row.session_id, row]));
+  view.sessions = result.ids.map(id => byId.get(id)).filter(Boolean);
+  view.joints = result.joints;
+  if (pageRows === null) view.state = "loading";
+  if (pageError) { view.state = "error"; view.error = pageError; }
+}
+
+function addMarkControls(cell, action) {
+  const key = action.kind + ":" + action.id;
+  const mark = marks[key] || { name: "", star: false };
+  const box = document.createElement("div");
+  box.className = "history-name";
+  box.onclick = event => event.stopPropagation();
+  const button = (label, handler) => {
+    const b = document.createElement("button");
+    b.textContent = label;
+    b.type = "button";
+    b.onclick = handler;
+    box.append(b);
+    return b;
+  };
+  const fav = button(mark.star ? "★" : "☆", () => {
+    if (editing) return $("runsBody").querySelector("input")?.focus();
+    saveMark(key, { star: !mark.star });
+  });
+  fav.setAttribute("aria-pressed", String(mark.star));
+  fav.setAttribute("aria-label", mark.star ? "取消收藏" : "收藏");
+  if (mark.name) {
+    const label = document.createElement("strong");
+    label.textContent = mark.name;
+    box.append(label);
+  }
+  button(mark.name ? "改名" : "命名", () => {
+    if (editing) {
+      $("runsBody").querySelector("input")?.focus();
+      return;
+    }
+    editing = key;
+    const input = document.createElement("input");
+    input.maxLength = 64;
+    input.placeholder = "留空恢复原名";
+    input.setAttribute("aria-label", "历史名称");
+    input.value = mark.name;
+    box.replaceChildren(input);
+    const save = () => saveMark(key, { name: input.value.trim() });
+    const cancel = () => { editing = ""; renderHistory(); };
+    button("保存", save);
+    button("取消", cancel);
+    input.onkeydown = e => {
+      if (e.isComposing) return;
+      if (e.key === "Enter") save();
+      if (e.key === "Escape") cancel();
+    };
+    input.focus();
+    input.select();
+  });
+  cell.prepend(box);
+}
+
 function renderHistory() {
   const head = $("runsHead");
   const body = $("runsBody");
@@ -42,7 +246,23 @@ function renderHistory() {
   const view = mode === "auto"
     ? { runs: app.runs, state: app.runsState, error: app.runsError, now: Date.now() }
     : { sessions: app.sessions, joints: app.joints, state: app.sessionsState, error: app.sessionsError, now: Date.now() };
+  if (tools) {
+    tools.hidden = mode === "auto";
+    if (historyMode !== mode) {
+      historyMode = mode;
+      editing = "";
+      currentPage = 1;
+      result = null;
+    }
+    if (!tools.hidden) observationPage(view);
+    if (editing) return;  // 状态轮询不打断行内编辑
+  }
   const model = historyModel(mode, view);
+  if (tools && !tools.hidden && !model.rows.length && view.state === "ready"
+      && ($("historySearch").value || $("historyDate").value
+          || $("historyStars").getAttribute("aria-pressed") === "true")) {
+    model.note = "没有匹配的记录";
+  }
   const titleEl = $("historyTitle");
   const hintEl = $("historyHint");
   if (titleEl && titleEl.textContent !== model.title) titleEl.textContent = model.title;
@@ -72,6 +292,7 @@ function renderHistory() {
       ? "点这一行回看这次会话"
       : "点这一行回看这次 run 的证据";
     tr.innerHTML = row.cells.map((cell) => `<td>${cell}</td>`).join("");
+    if (tools && mode !== "auto") addMarkControls(tr.firstElementChild, row.action);
     body.appendChild(tr);
   }
 }

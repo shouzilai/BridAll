@@ -2320,7 +2320,20 @@ td.run { font-family: var(--mono); }
 /* 模式化历史列表那一窗：可点的行给一只手（点击行为由 `renderHistory` 写在 data-* 上）。 */
 #runsBody tr.history-row { cursor: pointer; }
 #runsBody tr.history-row:hover { background: var(--panel-2); }
-#runsBody td.bad { color: var(--fail); }
+#runsBody td.bad, #historyError { color: var(--fail); }
+#historyTools:not([hidden]), .history-name { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+#historyTools:not([hidden]) { margin: 4px 0 7px; font-size: 12px; }
+#historyTools input, #historyTools button, .history-name :is(input, button) {
+  font-size: 12px; padding: 3px 7px; min-height: 25px; max-width: 100%;
+}
+#historySearch { width: 210px; }
+#historyCount { margin-left: auto; color: var(--muted); }
+#historyStars[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
+.history-name { display: inline-flex; flex-wrap: nowrap; margin-right: 5px; vertical-align: middle; }
+.history-name strong { overflow-wrap: anywhere; max-width: 22em; }
+.history-name button { white-space: nowrap; }
+.history-name button[aria-pressed="true"] { color: var(--warn); }
+.history-name input { width: 12em; }
 
 td .links { display: flex; gap: 8px; flex-wrap: wrap; }
 td a { color: var(--accent); text-decoration: none; font-size: 11px; }

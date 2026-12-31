@@ -1294,11 +1294,14 @@ const { clearRunMessage, showMessage } = toast;
  * 这里只把依赖接上，再把名字交给调用点（别名 = 同一个实现）。
  */
 const runHistory = createRunHistoryFeature({
+  readPref, writePref,
+  refreshJoints: () => offlineDiagnosis.refreshJoints(true),
+  refreshSessions: () => offlineDiagnosis.refreshSessions(),
   dom: (id) => document.getElementById(id),
   state: app,
   api: { getJson, rangeGet, textGet },
   models: {
-    MODE_IDS, SOURCES, appendMany, escapeHtml, historyModel, lineBaseIndex, mergeByteRanges,
+    MODE_IDS, SOURCES, appendMany, escapeHtml, historyModel, historyPage: globalThis.PWModelHistory.historyPage, lineBaseIndex, mergeByteRanges,
     olderMergePlan, omittedWindows, parseContentRangeTotal, previousByteRange, setSourceLines,
     tailByteRange, toLines, windowContract,
   },

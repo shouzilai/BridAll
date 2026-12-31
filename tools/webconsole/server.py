@@ -661,6 +661,13 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 return self._send_json({"joint": detail})
             if segment[:3] == ["api", "observe", "sessions"] and len(segment) == 3:
                 # 会话清单（切片 6）：只读目录里的 manifest，不碰串口。
+                if query.get("catalog") == ["1"]:
+                    return self._send_json({
+                        "catalog": session_review.history_catalog(self.sessions_dir, self.imports_dir)
+                    })
+                selected = query.get("id")
+                if selected is not None and (len(selected) > 20 or "include" in query):
+                    raise ValueError("按页读取最多 20 条，不能同时指定 include")
                 # 切片 8 起把**导入的包**也列进来（每行带 origin，界面必须能分辨）。
                 #
                 # `?include=<会话号>`（P4）：这一条**必须在清单里**（超越了默认条数也带着）。
@@ -674,6 +681,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                                                  if r["holding"] and r["session_id"])
                         if hasattr(self.observe, "instance_rows") else (self.observe.active_session_id(),),
                         include=str(query.get("include", [""])[0]).strip() or None,
+                        selected=set(selected) if selected else None,
                     ),
                     "sessions_dir": str(self.sessions_dir),
                     "imports_dir": str(self.imports_dir),

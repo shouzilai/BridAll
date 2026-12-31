@@ -233,6 +233,42 @@
     });
   }
 
+  // 先归组和筛选，再切页。联合观察只占一个位置，成员在其他页也不会重复出现。
+  function historyPage(catalog, joints, marks, { query, date, starred, page }) {
+    const sessions = new Map(catalog.map(row => [row.session_id, row]));
+    const grouped = new Set();
+    const matches = [];
+    const needle = query.trim().toLowerCase();
+    function consider(kind, id, start, fields, joint) {
+      const mark = marks[kind + ":" + id];
+      if (starred && !mark?.star) return;
+      if (date && shortTime(start).slice(0, 10) !== date) return;
+      if (needle && ![id, mark?.name, ...fields].some(v => String(v || "").toLowerCase().includes(needle))) return;
+      matches.push({ id, start, joint });
+    }
+    for (const joint of joints) {
+      const fields = [];
+      for (const m of joint.members || []) {
+        grouped.add(m.session_id);
+        const row = sessions.get(m.session_id);
+        fields.push(m.session_id, m.label, m.port, row?.project, row?.label, row?.port);
+      }
+      consider("joint", joint.joint_id, joint.opened_utc, fields, joint);
+    }
+    for (const row of catalog) {
+      if (!grouped.has(row.session_id)) consider("session", row.session_id, row.opened_utc,
+        [row.port, row.label, row.device_label, row.project]);
+    }
+    matches.sort((a, b) => String(b.start || "").localeCompare(String(a.start || ""))
+      || b.id.localeCompare(a.id));
+    const pages = Math.max(1, Math.ceil(matches.length / 20));
+    const number = Math.min(pages, Math.max(1, page));
+    const items = matches.slice((number - 1) * 20, number * 20);
+    return { pages, number, count: matches.length,
+      ids: items.filter(x => !x.joint).map(x => x.id),
+      joints: items.filter(x => x.joint).map(x => x.joint) };
+  }
+
   // 只按账本中的会话号归组。端口复用或开始时间相近都不足以判定同一组。
   function offlineRows(sessions, joints, now) {
     const grouped = new Set();
@@ -401,7 +437,7 @@
     sessionRowCounts, sessionTrafficText, sessionEndReasonText,
     sessionOriginBadge, sessionEvidenceHtml, historyNote,
     sessionOptionLabel, importNote,
-    runHistoryRows, sessionHistoryRows, historyModel,
+    runHistoryRows, sessionHistoryRows, historyModel, historyPage,
     escapeHtml,
     DERIVED_ARTIFACTS,
     sessionRowText, sessionRowLine, sessionReviewText,

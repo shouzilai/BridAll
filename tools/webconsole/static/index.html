@@ -666,6 +666,17 @@
      看观察会话清单（历史观察 / 诊断会话）。标题、提示、列名与行都由 JS 按当前模式重画。 -->
 <section class="panel history" id="historyPanel">
   <h2><span id="historyTitle">历史运行</span> <span class="hint" id="historyHint">runs/ 只追加，历史证据不会被覆盖；最多一次看十行，里面自己滚</span></h2>
+  <div id="historyTools" hidden>
+    <input id="historySearch" type="search" placeholder="名称、端口、项目或会话号" aria-label="筛选观察历史">
+    <input id="historyDate" type="date" aria-label="开始日期（北京时间）" title="开始日期（北京时间）">
+    <button id="historyStars" aria-pressed="false">只看收藏</button>
+    <button id="historyReset">清除筛选</button>
+    <span id="historyCount" aria-live="polite"></span>
+    <button id="historyPrev">上一页</button>
+    <button id="historyNext">下一页</button>
+    <button id="historyRefresh" title="刷新历史列表">刷新</button>
+    <span id="historyError" role="alert"></span>
+  </div>
   <div class="runs-scroll" id="runsScroll">
     <table id="runsTable">
       <thead id="runsHead">
