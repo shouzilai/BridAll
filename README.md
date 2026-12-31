@@ -76,8 +76,8 @@ python tools\webconsole\server.py
 连上之后会话自己去问身份（问不出来就按原始串口收字节）。**嗅探不抢占已连接的口**：
 被本平台自己握着的口不会重开、也不会多发一个字节。
 
-嗅探**一次一个通信口**地走：页面上有一个进度条与一句「正在嗅探 <口> · <已完成>/<总数>」，
-轮到哪个口就先显示哪个口；一轮搭完（或出错）就收起来，不会永远停在“正在嗅探”。
+嗅探一次最多同时查询四个不同的通信口。每个口先问一次，需要重试的口排到首轮查询之后。
+已确认且可用的设备优先显示，卡片出现后即可勾选并连接；其他端口继续检测，当前选择和连接不受影响。
 同一时刻只允许一轮 —— 同时发了第二个请求的那个会拿到 **409**，而且**一个字节都不发**。
 
 - **不填任何东西也能用**：候选口 = **系统串口枚举**（基础源） + `bench.local.json` 点名的那些口
@@ -162,6 +162,8 @@ bench.example.json          本机台架文件的形状（抄成 bench.local.jso
 | [docs/USING-WITH-AI.md](docs/USING-WITH-AI.md) | **用 AI 上手**：按场景可复制的提示词 + 别让 AI 做的事 |
 | [docs/adapter-guide.md](docs/adapter-guide.md) | 接入一条新硬件 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 想改核心 / 想知道边界在哪 |
+| [逐行字节查看需求](docs/raw-bytes.md) · [任务编排](docs/raw-bytes-tasks.md) | 实时观察与离线回看的原始字节核对 |
+| [快捷命令需求](docs/quick-commands.md) · [任务编排](docs/quick-commands-tasks.md) | 实时观察快捷命令与验收 |
 | [docs/COMMANDS.md](docs/COMMANDS.md) | 记不住某个开关是什么意思 |
 | [docs/RELEASE-INFO.md](docs/RELEASE-INFO.md) | 版本、生成方式、校验和、已知限制 |
 

@@ -17,7 +17,7 @@
   function createSourceIsolationFeature(deps) {
     const { state, models, hooks } = deps;
     const app = state;
-    const { SHED_QUEUED_KINDS, SOURCE_IDS } = models;
+    const { SHED_QUEUED_KINDS, SOURCE_IDS, createLogStore } = models;
     const {
       applyEvent, attachedView, receivingStore, renderFullSearchChoices, renderView, showMessage,
       storeFor, updateButtons, updateLogIndicators, updateShedIndicator, viewFor,
@@ -138,6 +138,12 @@ function laneStore(event) {
       noteSkippedReplay(event);
       return null;
     }
+    // 后台设备同样经过行号、续行与裁剪逻辑，但不写入聚焦设备的正文。
+    if (event.session_id && SHED_QUEUED_KINDS.has(event.kind)
+        && event.session_id !== liveSession) {
+      if (!liveStores.has(event.session_id)) liveStores.set(event.session_id, createLogStore());
+      return liveStores.get(event.session_id);
+    }
     return storeFor(viewFor("live"));
   }
   if (origin === "run" || origin === "auto") return storeFor(viewFor("auto"));
@@ -165,10 +171,9 @@ function flushHeldReplayLines() {
   held.waiting = false;
   const events = held.events;
   held.events = [];
-  const mine = currentLiveSessionId();
   let kept = 0;
   for (const event of events) {
-    if (!event.replay || (mine && event.session_id === mine)) {
+    if (!event.replay || replayedLineBelongsToCurrentSession(event)) {
       applyEvent(event, null);
       kept += 1;
     } else {
@@ -186,8 +191,37 @@ function currentLiveSessionId() {
 
 /* 重放下来的一条实时行，属不属于**正在跑的那次会话**？ */
 function replayedLineBelongsToCurrentSession(event) {
-  const mine = currentLiveSessionId();
-  return Boolean(mine) && event.session_id === mine;
+  return Boolean(event.session_id) && (event.session_id === currentLiveSessionId()
+    || app.observe?.instances?.some(row => row.holding && row.session_id === event.session_id));
+}
+
+// 并排时主窗口虽然隐藏，收回单路时仍要展示那一路原有的行、时间和证据坐标。
+// 每次快照只保留仍在采集的后台会话。未结束的另一条连接不受焦点切换影响。
+const liveStores = new Map();
+let liveSession = null;
+
+function syncLiveStores(observe) {
+  const active = new Set((observe.instances || []).filter(row => row.holding).map(row => row.session_id));
+  const next = observe.session?.session_id;
+  const view = viewFor("live");
+  if (next && next !== liveSession) {
+    const visible = attachedView() === view;
+    const incoming = liveStores.get(next) || createLogStore();
+    for (const id of SOURCE_IDS) {
+      hooks.cancelWindow(view.shell, id);
+      copyDomRefs(view.sources[id], incoming.sources[id]);
+    }
+    if (liveSession && active.has(liveSession)) liveStores.set(liveSession, view.shell);
+    liveStores.delete(next);
+    liveSession = next;
+    view.shell = incoming;
+    view.sources = incoming.sources;
+    if (visible) {
+      logStore().sources = view.sources;
+      for (const id of SOURCE_IDS) renderView(logStore(), id);
+    }
+  }
+  for (const id of liveStores.keys()) if (!active.has(id)) liveStores.delete(id);
 }
 
 /* 跳过的旧会话积压：**说得出**（咽下去就等于把"你看到的不是全部"藏起来）。
@@ -210,16 +244,8 @@ function noteSkippedReplay(event) {
    *    （头部写着「未连接」，也没有什么可对照的）—— 原来的实现会因此弹一条常驻红字，
    *    每次刷新都出现，对使用没有任何影响。**正在跑着的那一次**才需要这句提醒。 */
   if (!currentLiveSessionId()) return;
+  // 旧会话被正常隔离，详情可查，不覆盖真正需要用户处理的错误。
   app.replaySkip.session = its;
-  if (app.replaySkip.reported) return;
-  app.replaySkip.reported = true;
-  showMessage(
-    `上一次会话（${its}）的积压正在被跳过：实时那一屏只显示`
-    + "\u201c正在跑的那次会话\u201d的行。要看这次录像请打开会话回看 / 离线诊断"
-    + "（证据文件是完整的）。",
-    "warn",
-    "observe"
-  );
 }
 
 /* 这一份此刻是不是贴在窗口上 —— **只有它允许碰 DOM**。 */
@@ -289,16 +315,18 @@ const DOM_REF_KEYS = [
 ];
 
 /* 把一份绑好的 DOM 引用分给**所有**模式那一份（DOM 是一份，模型是三份）。 */
+function copyDomRefs(from, to) {
+  if (!from || !to) return;
+  for (const key of DOM_REF_KEYS) {
+    if (key in from) to[key] = from[key];
+  }
+}
+
 function shareDomRefs(store) {
   for (const view of Object.values(app.views)) {
     if (!view || view.sources === store.sources) continue;
     for (const id of SOURCE_IDS) {
-      const from = store.sources[id];
-      const to = view.sources[id];
-      if (!from || !to) continue;
-      for (const key of DOM_REF_KEYS) {
-        if (key in from) to[key] = from[key];
-      }
+      copyDomRefs(store.sources[id], view.sources[id]);
     }
   }
 }
@@ -326,7 +354,7 @@ function resetReplayHold() {
       attachView, currentLiveSessionId, flushHeldReplayLines, holdReplayLine, isAttached,
       resetReplayHold,
       laneStore, noteRenderedEvent, noteSkippedReplay, noteUnclassified, replayedLineBelongsToCurrentSession,
-      shareDomRefs, snapshotSession, windowSourceViolations,
+      shareDomRefs, snapshotSession, syncLiveStores, windowSourceViolations,
     });
   }
 

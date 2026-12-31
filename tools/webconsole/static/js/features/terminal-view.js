@@ -40,15 +40,17 @@
  */
 /* 状态对象由模型创建（`js/model/terminal.js`）：页面只持有自己那一份实例。 */
 
-let TERM_STATE = null;
+// 终端游标和已投影的字符也属于这份原始串口来源。
+const termStates = new WeakMap();
 
-function termState() {
-  if (!TERM_STATE) TERM_STATE = createTermState();
-  return TERM_STATE;
+function termState(source = rawSource()) {
+  const key = source || app;
+  if (!termStates.has(key)) termStates.set(key, createTermState());
+  return termStates.get(key);
 }
 
 function termReset() {
-  TERM_STATE = createTermState();
+  termStates.delete(rawSource() || app);
   renderTerminalNow();
 }
 
@@ -90,7 +92,14 @@ function backfillTerminalRows() {
   const source = app.log && app.log.sources ? app.log.sources.raw : null;
   const lines = source ? source.lines : [];
   if (!lines.length) return 0;
-  termApplyBytesInto(state, new TextEncoder().encode(`${lines.join("\n")}\n`));
+  // 按行交给同一个终端解释器。先拼成一块会丢掉每一行在证据里的到达时间。
+  const encoder = new TextEncoder();
+  for (const [index, text] of lines.entries()) {
+    const absolute = source.baseIndex + index;
+    state.nextTs = source.times.get(absolute) || "";
+    state.nextLn = source.baseTrust === "exact" ? absolute + 1 : null;
+    termApplyBytesInto(state, encoder.encode(`${text}\n`));
+  }
   renderTerminalNow();
   return lines.length;
 }
@@ -117,16 +126,17 @@ function termApplyBytes(bytes) {
 }
 
 
-function termFeedEvent(event) {
+function termFeedEvent(event, store) {
   if (!terminalOn()) return;
-  const state = termState();
+  const source = store?.sources.raw || rawSource();
+  const state = termState(source);
   // 只认实时字节块（`term/rx`）：按行重放要等换行，交互输入永远慢一拍。
   if (!event || event.dir !== "rx") return;
   // 行号/时间戳跟着块走：终端每一行要能对回证据（`data-ln`），丢了这个就只有文本。
-  if (event.line_no) state.nextLn = Number(event.line_no) || null;
-  if (event.ts) state.nextTs = String(event.ts);
+  state.nextLn = Number(event.line_no) || null;
+  state.nextTs = event.ts || "";
   if (event.bytes_hex) termApplyBytesInto(state, termHexBytes(event.bytes_hex));
-  renderTerminalNow();
+  if (source === rawSource()) renderTerminalNow();
 }
 
 /* 旧路径（按行重放）保留在这里仅供回归对照，页面不再调用。 */

@@ -159,7 +159,7 @@ function paneChromeHeight(pane) {
  * ⚠️ 2026-10-10：阶段卡不再夹在中间了 —— 它成了工作台里的第 5 格（自己就是一个窗口、
  *    自己吸顶、自己在网格里），所以从这张表里**去掉**了 `stageCards`（它已不存在）。
  * 新增这类夹在中间的行要一起登记进来。 */
-const PANE_GAP_NODES = ["sniffCards", "fullSearch", "staleBanner", "liveTestPanel"];
+const PANE_GAP_NODES = ["sniffCards", "fullSearch", "staleBanner"];
 
 /* 这份清单的取值口：吸顶高度（布局形态域）也要按它减。 */
 function paneGapNodes() {
@@ -189,6 +189,17 @@ function paneGapParts() {
 function syncPaneViewportBudget() {
   const root = document.documentElement;
   if (!viewportIsLaidOut()) return 0;      // 同一个道理：视口没成形时量到的“中间那几行”也不算数
+  // 取文档位置，不随页面滚动改动日志高度。并排时量第一台设备的窗格起点。
+  if (app.mode === "live") {
+    const grid = $("logGrid").hidden ? $("deviceStages").querySelector(".log-grid") : $("logGrid");
+    if (grid && grid.getClientRects().length) {
+      const top = Math.ceil(grid.getBoundingClientRect().top + window.scrollY);
+      const workspace = $("logWorkspace");
+      if (workspace.style.getPropertyValue("--live-grid-top") !== `${top}px`) {
+        workspace.style.setProperty("--live-grid-top", `${top}px`);
+      }
+    }
+  }
   const gap = paneChromeGap(paneGapParts());
   const current = parseFloat(root.style.getPropertyValue("--pane-chrome-gap"));
   if (!Number.isFinite(current) || Math.abs(current - gap) >= 1) {
@@ -205,8 +216,13 @@ function syncPaneViewportBudget() {
  *   （2026-10-06 实测：底栏 182 px、变量还写着 139 px，四窗底边 891 / 视口 860）。
  * 所以 `applyDock()`（命令行高度/折叠变了）与看着底栏的 ResizeObserver 都走这一个函数。 */
 function syncPaneFootHeight() {
-  const pane = $("pane-decoded");
-  const foot = $("paneFootDecoded");
+  syncFoot("pane-raw", "paneFootRaw");
+  return syncFoot("pane-decoded", "paneFootDecoded");
+}
+
+function syncFoot(paneId, footId) {
+  const pane = $(paneId);
+  const foot = $(footId);
   if (!pane || !foot) return 0;
   const height = Math.round(foot.offsetHeight);
   const current = parseFloat(pane.style.getPropertyValue("--pane-foot-h"));
@@ -265,23 +281,26 @@ function alignReadingPosition() {
   const ws = $("logWorkspace");
   const grid = $("logGrid");
   if (!ws || !grid) return;
-  /* ⚠️ 多设备时主工作区是**收起来**的（`hidden`），可测出来全是 0 —— 以前会算出
-     一个荒谬的阅读高度（实测 3626px），用户 2026-11-18 看到的就是“底下一截没用到”。
-     容器模式下“阅读位”能做且应该做的事只有一件：把这台容器的底边对齐到浏览器底部
-     （高度由容器自己的规则管）；这里就只做这一件，不写阅读高度。 */
+  // 并排时主网格隐藏。只量当前页可见的设备，不能读到另一模式的旧工作区。
   const stages = Array.from(document.querySelectorAll(".device-stage"))
-    .filter((stage) => stage.querySelector(".log-grid"));
+    .filter((stage) => stage.querySelector(".log-grid")?.getClientRects().length);
   const visible = stages.find((stage) => stage.dataset.focused === "1") || stages[0] || null;
   const containerGrid = visible ? visible.querySelector(".log-grid") : null;
   if (containerGrid && containerGrid.getBoundingClientRect().height > 0) {
     clearReadingHeight();
+    const host = visible.closest(".device-stages");
+    if (host) {
+      // 常规布局已把底边放进首屏。阅读时把连接区占用的空间也还给日志。
+      // 用第一排测公共开销，聚焦设备可以在后续任意一排。
+      const first = stages[0].querySelector(".log-grid");
+      const offset = Math.round(first.getBoundingClientRect().top - ws.getBoundingClientRect().top);
+      host.style.setProperty("--stage-reading-offset", `${offset + READING_BOTTOM_GAP}px`);
+    }
     const bottom = Math.round(containerGrid.getBoundingClientRect().bottom + window.scrollY);
     const target = Math.max(0, bottom - (window.innerHeight - READING_BOTTOM_GAP));
     window.scrollTo(0, Math.min(target, Math.max(0, document.documentElement.scrollHeight
       - window.innerHeight)));
-    alignHint(stages.length > 1
-      ? `已把聚焦那台容器的底边对到浏览器底部（${stages.length} 台并排，高度由容器规则管）`
-      : "已把容器的底边对到浏览器底部（高度由容器规则管）");
+    alignHint("已对齐当前设备的日志区");
     return;
   }
   // 从零算：上一次的调整会改变页面高度，不清掉量到的就是上一版的产物。
@@ -386,7 +405,6 @@ function setAllFindsFolded(store, folded) {
   app.prefs.folded = Object.fromEntries(SOURCE_IDS.map((id) => [id, Boolean(folded)]));
   // 一起收起/展开是用户按的（`#foldAll`）⇒ 记下“他表过态了”，别再按默认值拨回来。
   app.prefs.foldedSet = true;
-  savePrefs();
   savePrefs();
   updateLogIndicators(store);
 }

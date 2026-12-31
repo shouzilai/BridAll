@@ -91,7 +91,12 @@ class WebCatalog:
                            ),
                            "project": project,
                            "stack": "declared-by-target", "implicit": True,
-                           "requires_flash_confirmation": False,
+                           # ⚠️ 由**目标自述**决定：能被写的那一路（`pipeline_allowed`）
+                           #    必须要求**显式**烧录确认；只读观察链本来不写板子，永远 False。
+                           #    （以前这里写死 False，于是"能烧"的那一路会与装配自检打架。）
+                           "requires_flash_confirmation": bool(
+                               getattr(target, "pipeline_allowed", False)
+                           ),
                            # 设备侧自称的项目名（身份匹配要查它；装配处从插件束里给）。
                            "device_projects": device_projects_by_target.get(
                                str(target.target_id), ()

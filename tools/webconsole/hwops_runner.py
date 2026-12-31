@@ -431,7 +431,7 @@ def run_operation(
         contract_version=int(declaration.contract_version),
         result="incomplete",
         fuse=state,
-        confirm={"flash": bool(confirm_flash), "allow_overwrite": bool(allow_overwrite)},
+        confirm={"flash": confirm_flash is True, "allow_overwrite": allow_overwrite is True},
         notes=tuple(declaration.notes),
     )
 
@@ -475,11 +475,8 @@ def run_operation(
     elif blocked_by:
         report.steps.append(_skip("flash", declaration, blocked_by))
     else:
-        missing = []
-        if not confirm_flash:
-            missing.append("--confirm-flash")
-        if not allow_overwrite:
-            missing.append("--allow-overwrite")
+        missing = ["--" + name.replace("_", "-")
+                   for name in contract_mod.missing_flash_consents(confirm_flash, allow_overwrite)]
         if missing:
             # 需求 §3：覆盖板上现有应用的**安全确认**在 core 这一层挡住，
             # 而不是把"有没有同意"留给适配器自己去猜。

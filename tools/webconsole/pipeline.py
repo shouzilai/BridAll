@@ -1,4 +1,4 @@
-"""The run state machine: the only owner of PlatformIO and the COM port.
+"""The run state machine coordinates the selected adapters and transport.
 
 The browser never touches the serial port. It POSTs an intent, and this module
 executes ``precheck -> build -> upload -> observe -> decode -> assert`` in a
@@ -41,6 +41,7 @@ try:  # imported as a package (``webconsole.pipeline``)
     from . import device_registry
     #  / D4：烧录后的身份闭环要用的几样（都是 core）。
     from . import console_input
+    from .hwops_contract import missing_flash_consents
     from . import device_sniff as sniff_mod
     from . import identity
     from . import sniff_service
@@ -63,6 +64,7 @@ except ImportError:  # executed as a plain script
     import device_dialogue  # type: ignore[no-redef]
     import device_registry  # type: ignore[no-redef]
     import console_input  # type: ignore[no-redef]
+    from hwops_contract import missing_flash_consents
     import device_sniff as sniff_mod  # type: ignore[no-redef]
     import identity  # type: ignore[no-redef]
     import sniff_service  # type: ignore[no-redef]
@@ -304,14 +306,16 @@ class _LineCollector:
         decode_line: Callable[[bytes], bytes],
         limit: int = 8192,
         sink: Any = None,
+        on_line: Callable[[str, str], None] | None = None,
     ) -> None:
         self._buffer = bytearray()
         self._emit_raw = emit_raw
         self._emit_decoded = emit_decoded
         self._decode_line = decode_line
         self._limit = limit
-        # Optional durability sink: gets the raw line before it is interpreted.
         self._sink = sink
+        self._on_line = on_line
+        self._continued = False
         # 这一行的前多少字节已经当"半行"推给窗口了（见 `idle_flush`）。
         self._shown = 0
         self._last_rx_mono: float | None = None
@@ -319,13 +323,25 @@ class _LineCollector:
         self._partial_idle_s = partial_idle_s(SERIAL_BAUD)
 
     def feed(self, chunk: bytes) -> None:
+        if self._sink is not None:
+            self._sink.raw_chunk(chunk)
         self._buffer.extend(chunk)
         self._last_rx_mono = time.monotonic()
         for line in split_complete_lines(self._buffer):
             shown, self._shown = self._shown, 0
-            self._emit(line, shown=shown)
+            self._emit(line, shown=shown, complete=not self._continued and len(line) <= self._limit + 1)
+            self._continued = False
         if len(self._buffer) > self._limit:
-            self.flush()
+            # 超长行只推预览，后续分段不能冒充下一条协议回应。
+            self._emit(bytes(self._buffer), shown=self._shown, complete=False, preview=True)
+            self._continued = True
+            self._buffer.clear()
+            self._shown = 0
+
+    def begin_exchange(self) -> None:
+        # 已在本次发送前开始的行，即使稍后补上换行也不用于本次判定。
+        if self._buffer:
+            self._continued = True
 
     def idle_flush(self) -> bool:
         """这一秒没有新字节 ⇒ 把"半行"（还没等到换行的尾巴）照实显示出来。
@@ -355,23 +371,27 @@ class _LineCollector:
         shown, self._shown = self._shown, 0
         self._buffer.clear()
         self._last_rx_mono = None
-        self._emit(line, shown=shown)
+        self._emit(line, shown=shown, complete=False)
 
-    def _emit(self, line: bytes, *, shown: int = 0) -> None:
-        if self._sink is not None:
-            self._sink.raw_line(line)
+    def _emit(self, line: bytes, *, shown: int, complete: bool, preview: bool = False) -> None:
+        if self._sink is not None and not preview:
+            self._sink.count_raw_line()
         remainder = visible_line_remainder(line, shown)
         if remainder:             # 纯 CR/LF 只闭合已显示的半行，不另画空行
             self._emit_raw(
                 remainder.decode("utf-8", "replace").rstrip("\r\n"),
                 continuation=shown > 0,
             )
+        if preview:
+            return
         try:
             decoded = self._decode_line(line)
         except Exception:  # decoding must never break the capture
-            self._emit_decoded(line.decode("utf-8", "replace").rstrip("\r\n"))
-            return
-        self._emit_decoded(decoded.decode("utf-8", "replace").rstrip("\r\n"))
+            decoded = line
+        text = decoded.decode("utf-8", "replace").rstrip("\r\n")
+        self._emit_decoded(text)
+        if complete and self._on_line is not None:
+            self._on_line(line.decode("utf-8", "replace").rstrip("\r\n"), text)
 
 
 class CaptureSink:
@@ -380,7 +400,7 @@ class CaptureSink:
     The observation window used to buffer everything in memory and write ``raw.bin``
     in a ``finally`` block. That is fine until the process dies -- ``taskkill``, a
     crash, a power cut -- and then the run has no bytes at all, which is exactly the
-    run whose evidence is worth most. Now every complete line is appended and
+    run whose evidence is worth most. Now every received chunk is appended and
     flushed as it is seen.
 
     ``decoded.log`` written here is a *best-effort live view*: the decode step
@@ -401,11 +421,13 @@ class CaptureSink:
         self.lines = 0
         self.closed = False
 
-    def raw_line(self, line: bytes) -> None:
-        self.bytes += len(line)
-        self.lines += 1
-        self._raw.write(line)
+    def raw_chunk(self, chunk: bytes) -> None:
+        self._raw.write(chunk)
         self._raw.flush()
+        self.bytes += len(chunk)
+
+    def count_raw_line(self) -> None:
+        self.lines += 1
         if self._cursor is not None:
             self._cursor.advance("raw")
 
@@ -851,15 +873,13 @@ class Pipeline:
                 return "没有装配字典库（拒绝猜字典）；raw.bin 保留，decoded.log 保持空"
             if self._decoder_or_none() is None:
                 return "没有装配解码器；raw.bin 保留，decoded.log 保持空"
-        if step == "upload" and bool(
-            self.project.run_default(
-                "skip_flash", False, suite=str((self._run or {}).get("suite") or "")
-            )
-        ):
-            return (
-                "这一套件声明跑在**现有镜像**上（skip_flash）⇒ 不烧录："
-                "upload 记为可审计的 skipped，理由留在证据里"
-            )
+        if step == "upload":
+            run = self._run or {}
+            if self.project.run_default("skip_flash", False, suite=str(run.get("suite") or "")):
+                return "套件声明使用现有镜像（skip_flash），跳过烧录"
+            missing = missing_flash_consents(run.get("confirm_flash"), run.get("allow_overwrite"))
+            if missing:
+                return "未取得本轮烧录授权，跳过烧录。缺少：" + "、".join(missing)
         if step == "assert" and self.project.assertions is None:
             return "项目包未提供 assertions；不对设备业务下判决"
         if (
@@ -1180,6 +1200,8 @@ class Pipeline:
                     metrics_note = (
                         f"这份 run 不是当前项目跑的，指标无法重算（{type(error).__name__}: {error}）"
                     )
+        else:
+            metrics_note = "当前项目未提供事件或指标解析器，无法重算历史指标"
         with self._lock:
             live = bool(
                 self._run
@@ -1232,6 +1254,12 @@ class Pipeline:
         test_selections: list[dict[str, Any]] | None = None,
         test_inputs: dict[str, bytes] | None = None,
         run_target: Any | None = None,
+        # ⚠️ ：**写芯片是一次收不回来的动作**，必须由调用方显式担责。
+        #    以前 `server.py` 已经把 `confirm_flash` 传进来了，而这里**没有**这个形参
+        #    —— 于是一个 `confirm_flash=false` 的请求照样把板子烧了（真机量到的：
+        #    日志里有 `Download OK!`，而请求说的是"不确认"）。
+        confirm_flash: bool = False,
+        allow_overwrite: bool = False,
     ) -> dict[str, Any]:
         suite = (suite or "smoke").strip()
         target = (target or "a").strip().lower()
@@ -1317,6 +1345,8 @@ class Pipeline:
 
             manifest = self._build_run_manifest(suite, target, port, observe_seconds, reset)
             manifest["client"] = _normalize_client(client)
+            consent = {"confirm_flash": confirm_flash is True, "allow_overwrite": allow_overwrite is True}
+            manifest["run"].update(consent)
             # 本次 run 是否与设备聊过存储。写进 manifest 而不是留给断言去猜：
             # 崩溃演练的固件在 setup 里就崩了，它不可能有记录文件，也不应该被拿这个
             # 判失败（crash_drill.py 显式传 False）。
@@ -1377,6 +1407,8 @@ class Pipeline:
                 "duration_ms": None,
                 "observe_seconds": observe_seconds,
                 "reset_pulse": bool(reset),
+                # ：烧录确认（`_step_upload` 拿它当刹车；缺省 False = 不写芯片）
+                **consent,
                 "set_clock": bool(set_clock),
                 "dump_records": bool(dump_records),
                 "clear_records": bool(clear_records),
@@ -2286,13 +2318,31 @@ class Pipeline:
         notes: list[str] = []
 
         discovery = self.discovery
-        if discovery.project_ini is None or not Path(discovery.project_ini).is_file():
-            problems.append(f"缺少 {discovery.project_ini or '工程文件'}")
-        tool = discovery.tool
-        if tool is None or not Path(tool).is_file():
-            problems.append(self._build_tool_problem(tool))
+        # ⚠️ ：这里以前按**参考目标的发现结果**判"缺工程文件 / 缺构建工具"
+        #    （即 `platformio.ini`、`pio`）。自带构建适配器的目标（厂商 make 工程）
+        #    的发现结果会如实说"我什么都没发现"，于是真机上被误判成
+        #    "缺少 工程文件；找不到构建工具"——功能全对，precheck 先把它判死了。
+        #    现在分三层，**没有一层是平台知识**：
+        #    ① 工程目录谁的构建都要；
+        #    ② 发现结果里**说了**的文件才检查（没说 = 这个目标不靠它）；
+        #    ③ 工具能不能用**问构建适配器**的 `probe()`，它的话原样转达。
+        if not Path(self.project_dir).is_dir():
+            problems.append(f"缺少工程目录 {self.project_dir}")
+        if discovery.project_ini is not None and not Path(discovery.project_ini).is_file():
+            problems.append(f"缺少 {discovery.project_ini}")
+        if discovery.tool is not None and not Path(discovery.tool).is_file():
+            problems.append(self._build_tool_problem(discovery.tool))
         if discovery.layout is not None and not Path(discovery.layout).is_file():
             problems.append(f"缺少存储布局文件 {discovery.layout}")
+        if "build" in self.adapters:
+            try:
+                self._adapter("build").probe(
+                    adapters_mod.ToolProbeRequest(project_dir=self.project_dir)
+                )
+            except adapters_mod.AdapterUnavailable as error:
+                problems.append(str(error))
+            except Exception as error:  # noqa: BLE001 - 适配器自己的毛病也要说清
+                problems.append(f"构建工具体检失败：{error!r}")
 
         # 串口实现（transport）与它的体检都由装配处经插件束交进来：
         # ⚠️  / R4：编排以前自己 `import serial` —— 那是把一种 transport 实现
@@ -2301,21 +2351,30 @@ class Pipeline:
             problems.append("没有装配串口实现（装配处没交 `port_factory`）：不能采集")
         else:
             probe = getattr(self.plugins, "transport_probe", None)
-            note_text = ""
-            if probe is not None:
+            # ⚠️ ：**「没给体检回调」不等于「实现装不起来」**。
+            #    `PlatformPlugins.transport_probe` 的默认值是 None（装配处可以不给），
+            #    而这里以前把"探针返回空"与"探针不存在"合成了同一个问题，
+            #    于是**任何**能走到 precheck 的链都会报"串口实现不可用"
+            #    ——真机量到的：功能全对，precheck 先把这一轮判死。
+            #    现在的规矩：`port_factory` 有就是装上了；探针只是**体检手段**，
+            #    没给就如实说"没体检过"，探针说了不好才报问题。
+            if probe is None:
+                notes.append("串口实现已装配（装配处未提供体检回调 ⇒ 本轮未做自检）")
+            else:
+                note_text = ""
                 try:
                     note_text = str(probe() or "")
                 except Exception as error:  # noqa: BLE001 - 体检本身炸了也是一条要说的事
                     problems.append(f"串口实现体检失败：{error!r}")
-            if note_text:
-                notes.append(note_text)
-            else:
-                hint = str(getattr(discovery, "tool_python", "") or "").strip()
-                problems.append(
-                    "本机的串口实现不可用（装配处交进来的那份说自己装不起来）；"
-                    "请用带 pyserial 的解释器启动本服务"
-                    + (f"（本次组合给的是 {hint}）" if hint else "")
-                )
+                if note_text:
+                    notes.append(note_text)
+                else:
+                    hint = str(getattr(discovery, "tool_python", "") or "").strip()
+                    problems.append(
+                        "本机的串口实现不可用（装配处交进来的那份说自己装不起来）；"
+                        "请用带 pyserial 的解释器启动本服务"
+                        + (f"（本次组合给的是 {hint}）" if hint else "")
+                    )
 
         if self._target_supports("decode"):
             try:
@@ -2637,6 +2696,12 @@ class Pipeline:
 
     def _step_upload(self) -> str:
         run = self._run  # type: ignore[assignment]
+        # ⚠️ ：**没显式确认就不写芯片。** 这一条必须在跑任何命令**之前**判：
+        #    烧录是一个出去就收不回来的动作（真机实测：绕过它时板子已经被写过了）。
+        #    拒绝时把责任说清 —— 是请求没确认，不是工具坏了。
+        refusal = self._skip_reason("upload")
+        if refusal:
+            raise StepFailure(refusal)
         # esptool holds COM<n> for the duration of the upload, so mark ownership
         # explicitly; otherwise the port probe reports someone *else* is using it.
         self.devices.set_owner(run["target"], "webapp")
@@ -2674,7 +2739,7 @@ class Pipeline:
         run = self._run  # type: ignore[assignment]
         run_id = run["run_id"]
         seconds = float(run["observe_seconds"])
-        # Incremental durability: raw.bin / decoded.log are appended and flushed per
+        # Incremental durability: raw.bin is flushed per chunk, decoded.log per
         # line, so an interrupted run still has the bytes it already saw. There is no
         # in-memory buffer of the whole capture any more (it also used to hold every
         # decoded line in a list nobody read -- unbounded memory in a long soak).
@@ -2750,27 +2815,26 @@ class Pipeline:
             if line <= 0:
                 return
             for marker in seen:
-                if marker in text and not seen[marker]:
+                if marker in text:
                     seen[marker] = True
-                    marker_lines.setdefault(marker, {})[source] = int(line)
+                    marker_lines.setdefault(marker, {}).setdefault(source, int(line))
+
+        def on_line(text: str, decoded: str) -> None:
+            note_marker(text, "raw", cursor_line("raw"))
+            if decode_supported:
+                note_marker(decoded, "decoded", cursor_line("decoded"))
+            identity_lines.append(text)
 
         def emit_raw(text: str, *, continuation: bool = False) -> None:
-            # `emit_raw` 只在**完整行写进 raw.bin 之后**被调（`_LineCollector._emit` 里
-            # `sink.raw_line` 先走）⇒ 游标的当前行号就是这一行。半行（`idle_flush`）不算一行，
-            # 那时记到的是最后一条完整行 —— 宁可回退，不编一个行号。
-            note_marker(text, "raw", cursor_line("raw"))
-            identity_lines.append(text)
             self._emit("raw", line=text, continuation=continuation)
 
         def emit_decoded(text: str) -> None:
             if not decode_supported:
                 return
             sink.decoded_line(text)
-            # decoded 自己一份行号（与 raw 的那一份可能不同 —— 解码会改写/合并行）。
-            note_marker(text, "decoded", cursor_line("decoded"))
             self._emit("decoded", line=text)
 
-        collector = _LineCollector(emit_raw, emit_decoded, decode_line, sink=sink)
+        collector = _LineCollector(emit_raw, emit_decoded, decode_line, sink=sink, on_line=on_line)
 
         # Deliberately do NOT assign dtr/rts here: doing so resets the board
         # (I-022). A reset is only performed when the run explicitly asked.
@@ -2925,6 +2989,10 @@ class Pipeline:
                     # 命令（或者设备中途重启了），那时整轮存储证据都不是我们以为的那回事。
                     sent_clock = text
                     self._record_clock_sent(text)
+                if exchange.wait_for:
+                    seen[exchange.wait_for] = False
+                    marker_lines[exchange.wait_for] = {}
+                    collector.begin_exchange()
                 port.write(text.encode("ascii", "replace") + b"\n")
                 port.flush()
                 if exchange.notice:
@@ -2992,7 +3060,6 @@ class Pipeline:
                 arrived = False
                 used = 0
                 # 这一阶段等的那一行在**四类证据各自**的行号（没等到就是空表 ⇒ 退回区间末行）。
-                anchors = marker_lines.get(wait_for, {}) if wait_for else {}
                 try:
                     for attempt in range(1, attempts + 1):
                         used = attempt
@@ -3023,7 +3090,7 @@ class Pipeline:
                                 mono=time.monotonic(),
                                 utc=utc_now(),
                                 refs=self._record_stage_refs(
-                                    run, stage_id, stage_before, anchors=anchors
+                                    run, stage_id, stage_before, anchors=marker_lines.get(wait_for)
                                 ),
                             )
                         ),
@@ -3055,7 +3122,7 @@ class Pipeline:
                             mono=time.monotonic(),
                             utc=utc_now(),
                             refs=self._record_stage_refs(
-                                run, stage_id, stage_before, anchors=anchors
+                                run, stage_id, stage_before, anchors=marker_lines.get(wait_for)
                             ),
                         )
                     ),

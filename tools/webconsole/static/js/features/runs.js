@@ -42,7 +42,11 @@ function selectedRunFacts() {
   const target = (catalog.targets || []).find((row) => row.target_id === targetId) || null;
   const firmware = (catalog.firmwares || []).find((row) => row.firmware_id === firmwareId) || null;
   const project = firmware ? (catalog.projects || {})[firmware.project] || null : null;
-  return { targetId, firmwareId, suite, target, firmware, project };
+  const skipFlash = project?.suite_run_defaults?.[suite]?.skip_flash ?? project?.run_defaults?.skip_flash;
+  const requiresFlash = Boolean(firmware?.requires_flash_confirmation) && skipFlash !== true;
+  const consentKey = JSON.stringify([targetId, firmwareId, suite, requiresFlash,
+    app.selectedCard?.scan_seq, app.selectedCard?.port || target?.transport?.port]);
+  return { targetId, firmwareId, suite, target, firmware, project, requiresFlash, consentKey };
 }
 
 /* 这次 run 会用哪个串口：**优先本次嗅探里选中的那张卡片**（ / D5：
@@ -129,12 +133,13 @@ function syncRunTargetFromFirmware() {
 }
 
 function renderRunSuites() {
-  const facts = selectedRunFacts();
+  let facts = selectedRunFacts();
   const targetSuites = new Set(facts.target?.suites || []);
   const suites = (facts.project?.suites || []).filter((name) => targetSuites.has(name));
   const preferred = $("runSuite")?.value || app.webCatalog?.defaults?.suite || "";
   const suite = suites.includes(preferred) ? preferred : (suites[0] || "");
   optionRows($("runSuite"), suites.map((name) => ({ value: name, label: name })), suite);
+  facts = selectedRunFacts();
   const observe = facts.project?.observe || {};
   const seconds = observe.by_suite?.[suite] || observe.default_seconds;
   // 采集窗口的**生效区间由 core 下发**（）：HTML 里那个 `max` 只是一个
@@ -157,20 +162,20 @@ function renderRunSuites() {
   const flashField = $("flashConfirmField");
   const flashInput = $("flashConfirm");
   const resetBox = $("resetPulse");
-  if (flashField) flashField.hidden = !facts.firmware?.requires_flash_confirmation;
+  if (flashField) flashField.hidden = !facts.requiresFlash;
   // ⚠️⚠️ 这个函数每 2 秒（`/api/state` 轮询）都会被再跑一遍，所以"把两个勾选框恢复成默认值"
   // 只能发生在**选择真的变了**的那一刻（）：无条件 `checked = false` 会把用户刚勾的
   // 那一下悄悄清掉 —— 他点"启动自动验证"时被拒（"请先勾选逐次确认"），而屏幕上那个框看起来
   // 是空的、他根本不知道自己什么时候被清的。判据用 `target|firmware|suite` 的签名，
   // 与 `renderObserveTargets` 的 `dataset.signature` 同一个做法。
-  const signature = `${facts.targetId}|${facts.firmwareId}|${facts.suite}`;
+  const signature = facts.consentKey;
   const host = flashInput || flashField;
   const changed = Boolean(host) && host.dataset.selection !== signature;
   if (host) host.dataset.selection = signature;
   // 覆盖 Flash 的逐次授权：只在选择变化时清空（"每次换固件都要重新确认"）。
   if (flashInput) {
     if (changed) flashInput.checked = false;
-    if (!facts.firmware?.requires_flash_confirmation) flashInput.checked = false;
+    if (!facts.requiresFlash) flashInput.checked = false;
   }
   // 复位默认值来自**这个目标自己的声明**（`reset.default_request`）：串口调制线的复位
   // 默认开（A1 要完整启动横幅），走 SWD 探针的复位默认关（会占住探针，）。
@@ -388,6 +393,7 @@ function renderTestResults(tests, summary) {
       projectValues: projectOptionValues,
       caseRunsHere: autotestCaseRunsHere,
       testCases: renderTestCases,
+      selectedTests,
       testResults: renderTestResults,
     });
   }

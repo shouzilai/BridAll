@@ -36,11 +36,23 @@ function showMessage(text, kind, channel) {
     /* 记住**这一行是谁写的**：自动验证装载一次 run 时要收走自己上一轮留下的那一行，
      * 但实时观察的话就挂在这个同一个元素上（上面那条 hosts 规则）—— 不能连它一起擦掉。 */
     el.dataset.channel = channel || "run";
+    if (channel === "observe") {
+      // 正常收发已有实时计数和日志，保留完整回执供用户主动查看。
+      const detail = $("liveFeedbackDetail");
+      if (detail) detail.textContent = text || "";
+      el.title = text || "";
+      if (kind === "pass") text = "";
+    }
     if (!text) {
       el.hidden = true;
+      el.textContent = "";
       continue;
     }
     el.hidden = false;
+    if (id === "runMessage") {
+      el.title = text;
+      if (el.textContent !== text) el.scrollTop = 0;
+    }
     el.textContent = text;
     el.dataset.kind = kind || "";
   }

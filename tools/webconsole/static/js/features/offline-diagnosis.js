@@ -18,7 +18,13 @@
     const { dom, state, api, models, hooks } = deps;
     const $ = dom;
     const app = state;
-    const { getJson, postJson, postBlob } = api;
+    const { getJson, postJson, postBlob, rangeGet } = api;
+    const { mountReview, unmountReview } = hooks;
+    const { beijingStamp, MAX_LINES, lineBaseIndex, windowContract, tailByteRange, jointLines } = models;
+    let reviewGeneration = 0;
+    let jointRequest = 0;
+    let sessionsRequest = 0;
+    const routes = new Map();
     const {
       IMPORT_POLL_MAX, IMPORT_POLL_MS, bundleLabel, bundleScopeNote, byteText, importFailureText,
       jointTimeAxis, jointTimeSay,
@@ -112,7 +118,7 @@ function bundleHref(session) {
  * 实时观察负责采集并自动落盘、自动验证负责 run 证据，两个屏都**不显示**这个入口；
  * 本次也不新增 run 级打包（会话包必含 `io_events.jsonl`，而 run 目录没有这个文件）。 */
 function bundleTarget() {
-  if (app.mode !== "offline") return null;
+  if (app.mode !== "offline" || app.jointDetail) return null;
   const select = $("sessionPick");
   const id = offlineSelectedId(app.review, select ? select.value : "");
   return id ? bundleHref({ session_id: id }) : null;
@@ -160,9 +166,7 @@ function renderSessionOptions() {
     select.dataset.signature = signature;
   }
   // 默认选“刚结束/正在跑”的那一次（用户最可能要看的就是它）；不自动装载。
-  const wanted = (app.review && app.review.session_id)
-    || (app.observe && app.observe.last && app.observe.last.session_id)
-    || "";
+  const wanted = app.review?.session_id || "";
   if (wanted && app.sessions.some((row) => row.session_id === wanted)) select.value = wanted;
   if (select.value && select.selectedOptions[0] && select.selectedOptions[0].disabled) select.value = "";
   if ($("sessionLoad")) $("sessionLoad").disabled = !select.value;
@@ -196,16 +200,14 @@ function jointOptionLabel(row) {
   const opened = String(row.opened_utc || "");
   const closed = String(row.closed_utc || "");
   const members = Array.isArray(row.members) ? row.members.length : 0;
-  const state = closed ? "已收口" : "中断";
+  const state = closed ? "已结束" : "无结束记录";
   const span = opened && closed ? `${shortStamp(opened)} → ${shortStamp(closed)}` : shortStamp(opened);
-  return `${span || String(row.joint_id || "")} · ${members} 路 · ${state}`;
+  return `${row.origin === "import" ? "导入 · " : ""}${span || String(row.joint_id || "")} · ${members} 路 · ${state}`;
 }
 
 /* `2026-11-15T14:30:12Z` 这类时刻只留「11-15 14:30」：清单里一行要读完。 */
 function shortStamp(value) {
-  const text = String(value || "");
-  const match = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/.exec(text);
-  return match ? `${match[2]}-${match[3]} ${match[4]}:${match[5]}` : text;
+  return beijingStamp(value).slice(5, 16);
 }
 
 /* 联合整包的导入（MULTIOBS-001 / M5）：挑一个 zip ⇒ 交给服务端拆包并回放清单。
@@ -243,18 +245,14 @@ function renderJoints() {
   const rows = Array.isArray(app.joints) ? app.joints : [];
   if (!rows.length) {
     line.hidden = true;
-    if ($("jointDetail")) {
-      $("jointDetail").hidden = true;
-      $("jointDetail").replaceChildren();
-    }
     return;
   }
   line.hidden = false;
   const select = $("jointPick");
   if (select) {
-    const signature = rows.map((row) => `${row.joint_id}:${row.closed_utc || ""}`).join("|");
+    const signature = rows.map(jointOptionLabel).join("|") + rows.map(row => row.joint_id).join("|");
     if (select.dataset.signature !== signature) {
-      const keep = select.value;
+      const keep = app.jointDetail?.joint_id;
       select.textContent = "";
       for (const row of rows) {
         const option = document.createElement("option");
@@ -269,14 +267,26 @@ function renderJoints() {
   }
   if ($("jointCount")) {
     const interrupted = rows.filter((row) => !row.closed_utc).length;
-    $("jointCount").textContent = `本机 ${rows.length} 次联合观察${interrupted ? ` · ${interrupted} 次没有收口记录` : ""}`;
+    $("jointCount").textContent = `共 ${rows.length} 次联合观察${interrupted ? ` · ${interrupted} 次没有收口记录` : ""}`;
   }
-  renderJointDetail();
 }
 
-function renderJointDetail() {
+// 同一个阅读位按钮随当前工作台移动，保留原有快捷提示和点击处理。
+function placeReadingButton(head) {
+  const button = $("alignWorkspace");
+  if (!button) return;
+  if (head) {
+    if (button.parentElement !== head) head.prepend(button);
+  } else if ($("jointDetail")?.contains(button)) {
+    $("foldAll").before(button);
+  }
+}
+
+function renderJointDetail(results) {
   const host = $("jointDetail");
   if (!host) return;
+  for (const key of routes.keys()) unmountReview(key);
+  routes.clear();
   const detail = app.jointDetail;
   if (!detail) {
     host.hidden = true;
@@ -289,6 +299,7 @@ function renderJointDetail() {
   const head = document.createElement("div");
   head.className = "joint-head";
   head.textContent = [
+    detail.origin === "import" ? "导入" : "",
     String(detail.joint_id || ""),
     shortStamp(detail.opened_utc) + (detail.closed_utc ? ` → ${shortStamp(detail.closed_utc)}` : ""),
     say,
@@ -309,7 +320,12 @@ function renderJointDetail() {
   /* 与实时观察**同一套设备容器结构**（需求 §4/§7.4「离线同结构回看」）：
      外面一层 `.device-stages`、每一路一块 `.device-stage`（共享同一份样式）。 */
   list.className = "joint-members device-stages";
-  for (const member of detail.members || []) {
+  const axis = jointTimeAxis(detail);
+  const status = document.createElement("span");
+  status.className = "joint-position";
+  status.setAttribute("role", "status");
+  head.appendChild(status);
+  for (const member of detail.members) {
     const item = document.createElement("li");
     item.className = "joint-member device-stage";
     item.dataset.instanceId = String(member.instance_id || "");
@@ -318,18 +334,17 @@ function renderJointDetail() {
     const state = member.live
       ? "还在写"
       : member.session_closed ? "已收口" : "没有收口记录";
-    item.textContent = [
-      String(member.label || member.device_key || member.port || member.instance_id || ""),
-      String(member.port || ""),
-      String(member.session_id || "（没有会话号）"),
-      state,
-    ].filter(Boolean).join(" · ");
-    item.title = [
+    const header = document.createElement("div");
+    header.className = "device-stage-head";
+    const label = member.port || member.label || member.device_key || member.instance_id;
+    header.textContent = [label, state].join(" · ");
+    header.title = [
+      member.session_id,
       `实例 ${member.instance_id || ""}`,
       `固件 ${member.firmware_id || ""}`,
       member.end_reason ? `收口原因 ${member.end_reason}` : "",
-      `RX ${Number(member.rx_bytes || 0)} B / TX ${Number(member.tx_bytes || 0)} B`,
     ].filter((part) => String(part || "").trim()).join(" · ");
+    item.appendChild(header);
     list.appendChild(item);
     /* 单路导出（需求 §5）：联合会话里**每一路**各给一个自己的下载口，
        指向那一路的会话证据（`raw.bin`），归属靠会话号写死在链接里 —— 不合并成一个文件。 */
@@ -340,57 +355,185 @@ function renderJointDetail() {
         + "/evidence/raw.bin?download=1";
       link.setAttribute("download", "");
       link.dataset.sessionId = String(member.session_id);
-      link.textContent = "下载这一路的原始字节";
-      item.appendChild(document.createTextNode(" · "));
-      item.appendChild(link);
+      link.textContent = "原始文件";
+      header.append(" · ", link);
+      const single = document.createElement("button");
+      single.textContent = "单路查看";
+      single.addEventListener("click", () => loadSession(member.session_id));
+      header.appendChild(single);
     }
+    const time = document.createElement("span");
+    time.className = "joint-time";
+    const row = axis.rows.find(row => row.instance_id === String(member.instance_id || ""));
+    time.textContent = row ? jointTimeSay(row) : "时间未知";
+    header.appendChild(time);
   }
-  /* 时间对照（需求 §5）：各路起点都换算到**最早那一路的起点**，未收口的如实写。 */
-  const axis = jointTimeAxis(detail);
-  const timed = document.createElement("ul");
-  timed.className = "joint-times";
-  for (const row of axis.rows) {
-    const item = document.createElement("li");
-    item.className = "joint-time";
-    item.dataset.instanceId = row.instance_id;
-    item.textContent = [row.label, jointTimeSay(row)].filter(Boolean).join(" · ");
-    if (row.port) item.title = row.port;
-    timed.appendChild(item);
-  }
-  host.replaceChildren(head, list, timed);
+  placeReadingButton(head);
+  host.replaceChildren(head, list);
+  // 子窗通过有作用域的 id 绑定，必须先挂进文档再创建。
+  results.forEach((result, index) => renderMember(list.children[index], result, index));
 }
 
 /** 读一次联合清单（`force` = 不论读过没有都再读一次）。失败就把服务端那句话说出来。 */
 async function refreshJoints(force) {
   if (!force && app.jointsLoaded) return;
+  const request = ++jointRequest;
   try {
     const payload = await getJson("/api/observe/joints");
-    app.joints = Array.isArray(payload.joints) ? payload.joints : [];
+    if (request !== jointRequest) return;
+    app.joints = Array.isArray(payload.joints) ? payload.joints.slice().reverse() : [];
     app.jointsLoaded = true;
   } catch (error) {
+    if (request !== jointRequest) return;
     app.joints = Array.isArray(app.joints) ? app.joints : [];
     app.jointsLoaded = true;  // 不因为读失败就每 2 s 重试打服务端
     showMessage(`读联合观察清单失败：${(error && error.message) || error}`, "warn", "offline");
   }
   renderJoints();
+  if (app.mode === "offline") renderHistory();
 }
 
-/** 读一次联合详情（只读；`joint_id` 拿不到就说清楚，不亮一个空面板）。 */
+// 联合窗口只读证据尾段，单路查看仍可向前加载及搜索整份文件。
+async function readTail(detail, name) {
+  const meta = detail.artifacts_meta.find(file => file.name === name);
+  if (!meta) return null;
+  const { tailBytes, contract } = windowContract(detail);
+  const timeline = name === "io_events.jsonl";
+  const width = timeline ? contract?.max_tail_window_bytes || tailBytes : tailBytes;
+  const range = tailByteRange(meta.bytes, width);
+  if (!range) return { bytes: new Uint8Array(), offset: 0, base: 0 };
+  const headers = { Range: `bytes=${range[0]}-${range[1]}` };
+  if (!timeline) headers["X-Line-Base"] = "1";
+  const response = await rangeGet(meta.url, headers);
+  if (!response.ok) throw new Error(`${name} HTTP ${response.status}`);
+  let bytes = new Uint8Array(response.buffer);
+  let offset = range[0];
+  let base = lineBaseIndex(response.header("X-Line-Base"));
+  if (offset) {
+    if (!timeline && base === null) throw new Error("缺少证据行号，请单路查看");
+    // 尾段开头可能落在半行，只保留有完整行首的部分。
+    const cut = bytes.indexOf(10) + 1;
+    if (!cut) throw new Error("尾段没有完整行，请单路查看");
+    offset += cut;
+    base++;
+    bytes = bytes.subarray(cut);
+  }
+  return { bytes, offset, base: base || 0 };
+}
+
+async function readMember(member) {
+  if (!member.session_id) throw new Error("缺少会话号");
+  const id = encodeURIComponent(member.session_id);
+  const detail = await getJson(`/api/observe/sessions/${id}?content=none`);
+  if (detail.session_id !== member.session_id) throw new Error("会话号不匹配");
+  const [raw, decoded, io] = await Promise.allSettled(
+    ["raw.bin", "decoded.log", "io_events.jsonl"].map(name => readTail(detail, name))
+  );
+  const notes = [raw, decoded, io].filter(r => r.status === "rejected").map(r => r.reason.message);
+  if (raw.status === "fulfilled" && !raw.value) notes.push("缺少原始文件");
+  const lines = jointLines(raw.value, io.value, MAX_LINES, toLines);
+  if (raw.value && !lines.length) notes.push("无接收数据");
+  if (lines.length && !lines.some(line => line.ts)) notes.push("无接收时间");
+  if (raw.value?.offset || decoded.value?.offset || lines[0]?.lineNo > 1) notes.push("仅显示尾部");
+  return { detail, notes, raw: lines, decoded: jointLines(decoded.value, null, MAX_LINES, toLines) };
+}
+
+function renderMember(item, result, index) {
+  const header = item.firstElementChild;
+  if (result.status === "rejected") {
+    header.append(` · 读取失败，${result.reason.message}`);
+    return;
+  }
+  const { detail, notes, raw, decoded } = result.value;
+  const body = document.createElement("div");
+  body.className = "device-stage-body";
+  item.appendChild(body);
+  const key = `joint-${index}`;
+  if (notes.length) header.append(" · " + notes.join(" · "));
+  const align = document.createElement("button");
+  align.className = "joint-align";
+  align.textContent = "按此路对齐";
+  align.title = "以本窗首条可见原始行的接收时间定位其他路";
+  align.disabled = !raw.some(line => line.ts);
+  header.appendChild(align);
+  const source = mountReview($("logGrid"), key, body, detail.session_id, raw, decoded);
+  routes.set(key, source);
+  align.addEventListener("click", () => alignMembers(source));
+}
+
+function alignMembers(source) {
+  const status = $("jointDetail").querySelector(".joint-position");
+  const top = source.el.getBoundingClientRect().top;
+  const first = Array.from(source.el.querySelectorAll(".log-line"))
+    .find(node => node.getBoundingClientRect().bottom > top);
+  const stamp = source.times.get(Number(first?.dataset.src));
+  if (!stamp || !source.el.clientHeight) {
+    status.textContent = "首条可见原始行缺少接收时间，无法对齐";
+    return;
+  }
+  const target = Date.parse(stamp);
+  let aligned = 0;
+  let outside = 0;
+  let maxDelta = 0;
+  for (const other of routes.values()) {
+    if (other === source) continue;
+    if (!other.el.clientHeight) continue;
+    let best = null;
+    let distance = Infinity;
+    let min = Infinity, max = -Infinity;
+    for (const node of other.el.querySelectorAll(".log-line")) {
+      const time = Date.parse(other.times.get(Number(node.dataset.src)));
+      if (!Number.isFinite(time)) continue;
+      min = Math.min(min, time);
+      max = Math.max(max, time);
+      const diff = Math.abs(time - target);
+      if (diff < distance) { best = node; distance = diff; }
+    }
+    if (!best) continue;
+    if (target < min || target > max) { outside++; continue; }
+    maxDelta = Math.max(maxDelta, distance);
+    other.el.scrollTop += best.getBoundingClientRect().top - other.el.getBoundingClientRect().top;
+    aligned++;
+  }
+  const skipped = app.jointDetail.members.length - 1 - aligned - outside;
+  status.textContent = `${beijingStamp(stamp)} · 已定位 ${aligned} 路`
+    + (maxDelta ? ' · 最大偏差 ' + maxDelta + ' ms' : "")
+    + (outside ? ' · ' + outside + ' 路超出时间范围，位置未变' : "")
+    + (skipped ? ` · ${skipped} 路无可见的带时间原始行` : "");
+}
+
+function cancelReview() {
+  reviewGeneration++;
+  placeReadingButton(null);
+}
+
 async function loadJoint(jointId) {
   const wanted = String(jointId || ($("jointPick") && $("jointPick").value) || "");
   if (!wanted) return;
+  const generation = ++reviewGeneration;
   try {
     const payload = await getJson(`/api/observe/joints/${encodeURIComponent(wanted)}`);
-    app.jointDetail = payload.joint || null;
+    if (generation !== reviewGeneration) return;
+    const detail = payload.joint;
+    if (detail?.joint_id !== wanted || !detail.members?.length) throw new Error("没有成员记录");
+    const results = await Promise.allSettled(detail.members.map(readMember));
+    if (generation !== reviewGeneration) return;
+    app.jointDetail = detail;
+    $("jointPick").value = wanted;
+    renderJointDetail(results);
+    renderOffline();
+    showMessage("", "info", "offline");
+    if (jointId) $("jointDetail").scrollIntoView({ block: "nearest" });
   } catch (error) {
-    app.jointDetail = null;
+    if (generation !== reviewGeneration) return;
+    $("jointPick").value = app.jointDetail?.joint_id || wanted;
     showMessage(`读这次联合观察失败：${(error && error.message) || error}`, "warn", "offline");
   }
-  renderJointDetail();
 }
 
 function renderOffline() {
   if (!$("offlinePanel")) return;
+  if (app.mode === "offline" && app.jointDetail) placeReadingButton($("jointDetail").querySelector(".joint-head"));
   if (!app.jointsLoaded) refreshJoints(false);
   renderJoints();
   const select = $("sessionPick");
@@ -398,13 +541,15 @@ function renderOffline() {
   const row = (app.sessions || []).find((item) => item.session_id === sessionId) || null;
   const loaded = app.review && app.review.session_id === sessionId ? app.review : null;
   if ($("offlineState")) {
-    $("offlineState").textContent = loaded ? `正在回看 ${sessionId}` : "离线诊断";
-    $("offlineState").dataset.state = loaded ? "loaded" : "idle";
+    $("offlineState").toggleAttribute("data-joint", Boolean(app.jointDetail));
+    $("offlineState").textContent = app.jointDetail ? `联合回看 · ${app.jointDetail.members.length} 路`
+      : loaded ? `正在回看 ${sessionId}` : "离线诊断";
+    $("offlineState").dataset.state = loaded || app.jointDetail ? "loaded" : "idle";
   }
   if ($("offlineDetail")) {
     // 用户口径（2026-10-11）：一行内说清“这四个窗口看的是什么”就够（原来还带了
     // “下载链接也指向它”这种教学语）。
-    $("offlineDetail").textContent = loaded ? "四个窗口显示的是这次会话的证据（原样读）" : "";
+    $("offlineDetail").textContent = "";
   }
   if ($("sessionStat")) {
     // 页脚那一行要说的“证据在哪”跟着这一屏：离线屏说的是**这个会话**的目录。
@@ -414,7 +559,7 @@ function renderOffline() {
     $("sessionStat").title = loaded ? sessionReviewText(loaded) : sessionRowText(row);
   }
   if ($("sessionLoad")) {
-    const label = loaded ? "重新装载" : "回看这次会话";
+    const label = loaded && !app.jointDetail ? "重新装载" : "回看单路";
     if ($("sessionLoad").textContent !== label) $("sessionLoad").textContent = label;
   }
   if ($("sessionNote")) {
@@ -443,15 +588,18 @@ function renderOffline() {
  * `include`：这一条一定要在回来的清单里（导入刚发布的那个会话号用它：号可能比
  * 默认条数老，不钉一下就会被截断，于是“自动打开了却再也找不回来”）。 */
 async function refreshSessions(include) {
+  const request = ++sessionsRequest;
   const query = include ? `?include=${encodeURIComponent(include)}` : "";
   try {
     const payload = await getJson(`/api/observe/sessions${query}`);
+    if (request !== sessionsRequest) return;
     app.sessions = payload.sessions || [];
     app.sessionsDir = payload.sessions_dir || "";
     app.importsDir = payload.imports_dir || "";
     app.sessionsState = "ready";
     app.sessionsError = "";
   } catch (error) {
+    if (request !== sessionsRequest) return;
     // 失败**不动**已有清单（清空会让人以为“会话都不见了”），但历史列表那一段要说“读不到”
     // （§12.1 第 4 条：接口失败必须与“空目录”分得开）。
     app.sessionsState = "error";
@@ -705,10 +853,15 @@ async function loadSession(sessionId) {
     showMessage("先选一个会话；本机还没有会话的话，先去实时观察里连一次设备", "warn", "offline");
     return;
   }
+  const generation = ++reviewGeneration;
   let detail;
   try {
     detail = await getJson(`/api/observe/sessions/${encodeURIComponent(id)}`);
+    if (generation !== reviewGeneration) return;
+    if (detail.session_id !== id) throw new Error("会话号不匹配");
   } catch (error) {
+    if (generation !== reviewGeneration) return;
+    if (app.review && select) select.value = app.review.session_id;
     showMessage(`回看失败：${error.message}`, "fail", "offline");
     return;
   }
@@ -716,6 +869,9 @@ async function loadSession(sessionId) {
 }
 
 function applySessionDetail(detail) {
+  cancelReview();
+  app.jointDetail = null;
+  renderJointDetail();
   const counts = detail.counts || {};
   const missing = detail.missing || [];
   // 回看一个会话 = 离线诊断那一屏的事：先切过去，再装进**那一份**（）。
@@ -741,6 +897,9 @@ function applySessionDetail(detail) {
     omittedWindows(detail, sessionEvidenceForPane())
   );
   renderFullSearchChoices();
+  // 完整回看的起点由会话原始文件确定。分段装载由 Range 响应确定。
+  const raw = app.log.sources.raw;
+  if (raw && !raw.window && typeof detail.raw === "string") raw.baseTrust = "exact";
   //  / L3（）：把这次会话**冻结**的受控测试阶段还原进离线诊断那一屏的
   // 阶段窗。走的还是 `applyTestStep` 那一条路 —— 不另写回放器，也不另写卡片渲染。
   restoreSessionStages(detail.live_tests, app.views.offline);
@@ -748,6 +907,11 @@ function applySessionDetail(detail) {
    * 属于自动验证那一屏 —— 分析一个离线包不该把 run 的结果抹掉。 */
   // ⚠️ 不往页脚写会话目录：页脚是**服务状态行**，每 2 s 的状态刷新会把它盖掉 ——
   //    一条出现两秒就消失的说明只会让人以为"刚才那行是错的"。目录写在离线诊断面板里。
+  renderSessionOptions();
+  if (!$("sessionPick")?.value || $("sessionPick").value !== detail.session_id) {
+    if ($("sessionPick")) $("sessionPick").value = "";
+    refreshSessions(detail.session_id);
+  }
   renderOffline();
   const noDecode = !counts.decoded_lines;
   showMessage(
@@ -765,7 +929,7 @@ function applySessionDetail(detail) {
       buildSessionSources, bundleHref, bundleTarget, renderBundleEntry, renderSessionOptions,
       renderOffline, refreshSessions, importBundle, cancelImport, importInterruption, importTaskId,
       renderImportState, loadSession, applySessionDetail,
-      renderJoints, refreshJoints, loadJoint, jointOptionLabel,
+      renderJoints, refreshJoints, loadJoint, jointOptionLabel, cancelReview,
     });
   }
 

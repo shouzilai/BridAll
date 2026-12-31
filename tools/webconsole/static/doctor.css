@@ -301,6 +301,8 @@ textarea:focus-visible,
 .dh-filter-buttons,
 .dh-show-all,
 .dh-actions h2,
+.dh-group > h2,
+.dh-subgroup-head,
 button,
 a,
 label { user-select: none; }

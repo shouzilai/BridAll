@@ -32,7 +32,7 @@
 
   /* 本次嗅探里选中的那一张卡片（2 s 轮询会把 `sniff` 整块换掉，所以每次都按 key 重找）。 */
   function selectedSniffCard() {
-    const last = (app.sniff && app.sniff.last) || null;
+    const last = app.sniff?.progress?.state === "running" ? app.sniff.partial : app.sniff?.last;
     const cards = last && Array.isArray(last.cards) ? last.cards : [];
     const key = app.selectedCard ? app.selectedCard.key : "";
     return cards.find((card) => sniffCardKey(card) === key) || null;
@@ -41,7 +41,7 @@
   /* 本次嗅探里选中的**多张**卡片（用户口径 2026-11-18：单击选中、再单击取消，选完一起连接）。
    * 与 `selectedSniffCard()` 同源：都按 key 去当轮的 `last.cards` 里重找 —— 轮询会整块换掉 `sniff`。 */
   function selectedSniffCards() {
-    const last = (app.sniff && app.sniff.last) || null;
+    const last = app.sniff?.progress?.state === "running" ? app.sniff.partial : app.sniff?.last;
     const cards = last && Array.isArray(last.cards) ? last.cards : [];
     const keys = Array.isArray(app.selectedCards) ? app.selectedCards.map((one) => String(one.key || "")) : [];
     if (!keys.length) return [];
@@ -197,7 +197,11 @@
   function observeCounters(observe) {
     const session = (observe && observe.session) || null;
     if (!session) {
-      return { tx: "TX —", rx: "RX —", title: "还没连过设备：没有计数" };
+      const last = observe?.last;
+      const title = last && last.tx_bytes != null && last.rx_bytes != null
+        ? `上次会话：TX ${last.tx_bytes} B · RX ${last.rx_bytes} B`
+        : "当前没有会话计数";
+      return { tx: "TX —", rx: "RX —", title };
     }
     const rx = Number(session.rx_bytes) || 0;
     const tx = Number(session.tx_bytes) || 0;
@@ -318,7 +322,7 @@
   /* -------------------------------------------------- 状态行说明与命令框默认值 */
 
   /* 真正“出问题”的三个状态（连上/正常断开都不弹那一行；打不开 / 串口不在了 / 被别的模式占着才说）。 */
-  const OBSERVE_TROUBLE_STATES = ["open_failed", "port_missing", "owned_elsewhere"];
+  const OBSERVE_TROUBLE_STATES = ["open_failed", "evidence_failed", "read_failed", "release_failed", "port_missing", "owned_elsewhere"];
 
   /* 实时观察那一行通知（用户口径 2026-10-12：**只在出问题时通报**）。
    *
@@ -351,9 +355,9 @@
     const connected = (observe && observe.device && observe.device.port) || null;
     const selected = selectedPort || null;
     if (!connected) return "";
-    if (!selected) return `下面这些说的是${connected}（当前没在卡片里选设备）`;
-    if (selected === connected) return "";
-    return `连的是 ${connected}（不是你刚选的 ${selected}）：要换设备先断开`;
+    if (!selected || selected === connected) return "";
+    if (instanceList(observe).some(row => row.port === selected)) return "";
+    return `当前 ${connected} · 待连接 ${selected}`;
   }
 
   /* 设备/项目配置里的默认行结束符（需求 §8）：只在**换设备**时套用一次，
@@ -395,13 +399,15 @@
       out.push({
         id,
         port: String(row.port || ""),
-        label: String(row.label || row.device_key || row.port || id),
+        // 实时窗口按通信口区分同型号设备。此处只命名连接，不判定设备身份。
+        label: String(row.port || row.label || row.device_key || id),
         state: String(row.state_label || row.state || ""),
         /* 原始状态码（`connected` / `closed` …）：页面靠它判断能不能把键盘交给这一路。 */
         stateCode: String(row.state || ""),
         holding: Boolean(row.holding),
         /* 这一路自己的会话号（需求 §4：下载/搜索必须指向**所属设备**的那份证据）。 */
         session: String(row.session_id || ""),
+        opens: row.opens,
         rx: Number(row.rx_bytes || 0),
         tx: Number(row.tx_bytes || 0),
       });
@@ -425,6 +431,7 @@
         port: String(member.port || ""),
         start_ms: okStart ? start : null,
         end_ms: Number.isFinite(end) ? end : null,
+        live: member.live, session_closed: member.session_closed,
         missing: !okStart,
       });
     }
@@ -451,7 +458,10 @@
   function jointTimeSay(row) {
     if (!row || row.missing) return "没有起点时刻（不拿别路顶上）";
     const offset = `+${row.offset_s}s`;
-    if (row.length_s === null) return `从 ${offset} 开始 · 还没收口`;
+    if (row.length_s === null) {
+      const state = row.live ? "进行中" : row.session_closed ? "会话已结束" : "结束时间未知";
+      return `从 ${offset} 开始 · ${state}`;
+    }
     return `从 ${offset} 开始 · 持续 ${row.length_s}s`;
   }
 

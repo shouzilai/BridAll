@@ -18,7 +18,7 @@
       SOURCE_IDS, appendMany, applyStreamFrame, compileExclude, excludeActive, excludedCount,
       setSourceLines, streamLineFrame, toLines, windowNote,
     } = models;
-    const { cancelWindow, eventLine, rebuildSource, renderView, settle, updateLogIndicators } = hooks;
+    const { cancelWindow, eventLine, rebuildSource, renderContinuation, settle, updateLogIndicators } = hooks;
 
 /* ------------------------------------------- 流式行的**行号基准**（）
  *
@@ -105,10 +105,10 @@ function feed(
    * 阶段卡上四窗只动一个）。
    * 没给行号的流（老服务 / 旧录音）保持老行为：空行不占位。 */
   if (!rows.length && numbered) rows.push("");
-  const added = appendMany(store, id, rows, ts, event_seq);
-  if (added > 0 && source) {
+  if (rows.length && source) {
     applyStreamFrame(source, streamLineFrame(source, lineNo, rowsBefore, continuation));
   }
+  const added = appendMany(store, id, rows, ts, event_seq);
   return defer ? added : settle(store, id, added);
 }
 
@@ -227,9 +227,7 @@ function continueLine(store, id, text, ts, { lineNo = null } = {}) {
   if (source.paused) {
     source.needsRebuild = true;
   } else {
-    const scrollTop = source.el ? source.el.scrollTop : 0;
-    renderView(store, id);
-    if (source.el && !source.followTail) source.el.scrollTop = scrollTop;
+    renderContinuation(store, id);
   }
   updateLogIndicators(store);
   return 0;

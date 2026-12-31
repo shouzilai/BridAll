@@ -36,11 +36,12 @@ function prefAliasKey(key) {
   return String(key || "").replace(/^pw\./, "ba.");
 }
 
-function readPref(key) {
+function readPref(key, strict = false) {
   try {
     const next = localStorage.getItem(prefAliasKey(key));
-    if (next !== null) return next;
+    if (strict || next !== null) return next;
   } catch (error) {
+    if (strict) throw error;
     /* 读不到新键就退旧键 */
   }
   try {
@@ -50,10 +51,12 @@ function readPref(key) {
   }
 }
 
-function writePref(key, value) {
+function writePref(key, value, strict = false) {
   try {
     localStorage.setItem(prefAliasKey(key), value);
+    if (strict) return;
   } catch (error) {
+    if (strict) throw error;
     /* 存不下不影响使用 */
   }
   try {

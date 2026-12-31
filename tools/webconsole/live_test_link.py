@@ -353,6 +353,9 @@ class LiveTestLink:
         if running is not None and not self._is_host(running.plan):
             self._send(running.execution_id, "cancel",
                        self.protocol.cancel_command(running.execution_id))
+        cleanup = getattr(self._host, "cancel", None)
+        if callable(cleanup) and self._host_plan is not None:
+            cleanup(self._context_for(self._host_plan))
         self._host, self._host_plan = None, None
         snapshots = [self.batch.cancel(reason)]
         return self._publish(*snapshots) + self._drain_stage_events()

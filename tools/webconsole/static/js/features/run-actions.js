@@ -18,7 +18,7 @@
     const { postJson } = api;
     const { runDeviceLine, runDeviceSelection, runPreviewLine } = models;
     const {
-      client, projectOptionValues, refuseStart, selectedRunFacts, showMessage, updateButtons,
+      client, projectOptionValues, refuseStart, selectedRunFacts, selectedTests, showMessage, updateButtons,
     } = hooks;
 
 /* ------------------------------------------------------------------ actions */
@@ -81,7 +81,21 @@ function confirmRisk(lines) {
   });
 }
 
+let starting = false;
 async function startRun() {
+  if (starting || app.mode !== "auto") return;
+  starting = true;
+  try {
+    await requestRun();
+  } catch (error) {
+    showMessage(`无法启动：${error.message}`, "fail");
+  } finally {
+    starting = false;
+    updateButtons();
+  }
+}
+
+async function requestRun() {
   const selection = selectedRunFacts();
   if (!selection.target || !selection.firmware || !selection.suite) {
     showMessage("没有可运行的目标 / 固件 / 套件组合", "fail");
@@ -89,6 +103,9 @@ async function startRun() {
   }
   const seconds = Number($("observeSeconds").value || 40);
   const reset = $("resetPulse").checked;
+  const device = runDeviceSelection();
+  const unchanged = () => app.mode === "auto" && selectedRunFacts().consentKey === selection.consentKey;
+  const changed = "设备、固件或套件已改变，本次未启动，请重新确认";
   const projectOptions = projectOptionValues();
   const tests = await selectedTests();
   const missingTestConfirmation = tests.find((row) => {
@@ -104,8 +121,11 @@ async function startRun() {
     );
     return;
   }
-  const confirmFlash = Boolean($("flashConfirm")?.checked);
-  if (selection.firmware.requires_flash_confirmation && !confirmFlash) {
+  if (!unchanged()) return showMessage(changed, "warn");
+  const checkbox = $("flashConfirm");
+  const allowOverwrite = selection.requiresFlash && checkbox?.checked === true
+    && checkbox.dataset.selection === selection.consentKey;
+  if (selection.requiresFlash && !allowOverwrite) {
     // ：原因必须写得离按钮近（那句提示就在按钮旁边），并把勾选框括起来 ——
     // 否则用户看到的就是“点了没反应”。
     refuseStart("所选固件会覆盖设备 Flash：请先勾选“我确认覆盖设备 Flash”", "flashConfirmField");
@@ -115,12 +135,16 @@ async function startRun() {
    * 只有涉及覆盖 Flash / 复位（危险动作）时才确认；确认内容只说设备、固件、危险动作与
    * 后果，不列项目包、探针命令、套件参数这些实现细节。 */
   const dangers = [];
-  if (selection.firmware.requires_flash_confirmation) dangers.push("覆盖设备 Flash");
+  let confirmFlash = false;
+  if (allowOverwrite) {
+    checkbox.checked = false;
+    dangers.push("烧录固件并覆盖设备 Flash");
+  }
   if (reset) dangers.push("显式复位设备");
   if (dangers.length) {
     const consequence = [
       reset ? "设备会被复位" : "",
-      selection.firmware.requires_flash_confirmation ? "设备原有 Flash 内容会被覆盖" : "",
+      allowOverwrite ? "设备原有 Flash 内容会被覆盖" : "",
     ].filter(Boolean).join("；");
     const confirmed = await confirmRisk([
       runDeviceLine(),
@@ -133,28 +157,25 @@ async function startRun() {
       showMessage("已取消启动（没有在确认框里点“确定”）", "warn");
       return;
     }
+    if (!unchanged()) return showMessage(changed, "warn");
+    confirmFlash = selection.requiresFlash && confirmed;
   }
-  try {
-    const result = await postJson("/api/run", {
-      target_id: selection.targetId,
-      firmware_id: selection.firmwareId,
-      suite: selection.suite,
-      observe_seconds: seconds,
-      reset,
-      confirm_flash: confirmFlash,
-      project_options: projectOptions,
-      tests,
-      //  / D2+D5：这次 run 点名的设备（没选卡片就是 null ⇒ 走老路径）。
-      // ⚠️ 这只是“点名”：服务端会拿本次嗅探结果复核序号/口/可用性/兼容性，页面说了不算。
-      device: runDeviceSelection(),
-      client: { id: client().id, label: client().label },
-    });
-    app.runId = result.run_id;
-    showMessage(`已发起 run ${result.run_id}（发起者 ${client().label}），等待编排服务执行`, "");
-    updateButtons();
-  } catch (error) {
-    showMessage(`无法启动：${error.message}`, "fail");
-  }
+  const result = await postJson("/api/run", {
+    target_id: selection.targetId,
+    firmware_id: selection.firmwareId,
+    suite: selection.suite,
+    observe_seconds: seconds,
+    reset,
+    confirm_flash: confirmFlash,
+    allow_overwrite: allowOverwrite,
+    project_options: projectOptions,
+    tests,
+    // 提交确认时的设备，仍由服务端复核本轮嗅探序号、端口和兼容性。
+    device,
+    client: { id: client().id, label: client().label },
+  });
+  app.runId = result.run_id;
+  showMessage(`已发起 run ${result.run_id}（发起者 ${client().label}），等待编排服务执行`, "");
 }
 
 async function cancelRun() {

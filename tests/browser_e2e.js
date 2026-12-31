@@ -648,7 +648,7 @@ async function runReaderControls(page) {
     const response = await fetch('/api/observe/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: 'text', text: 'paused-probe', line_ending: 'crlf' }),
+      body: JSON.stringify({ ...await window.fixtureRoute(), mode: 'text', text: 'paused-probe', line_ending: 'crlf' }),
     });
     return response.ok;
   });
@@ -833,6 +833,14 @@ async function runDesktop(browser) {
     // 剪贴板：「复制本窗口」要能被读到，否则只能看“点了没报错”。
     permissions: ['clipboard-read', 'clipboard-write'],
   });
+  await context.addInitScript(() => {
+    // 仅用于测试注入的显式发送，页面自己的请求不得被改写。
+    window.fixtureRoute = async id => {
+      const {observe} = await (await fetch('/api/state')).json();
+      const row = observe.instances.find(r => r.holding && (!id || id === r.instance_id));
+      return {view_mode:'live', instance_id:row.instance_id, session_id:row.session_id, opens:row.opens};
+    };
+  });
   const page = await context.newPage();
   page.setDefaultTimeout(60000);
   const problems = [];
@@ -917,6 +925,12 @@ async function runDesktop(browser) {
   check('按钮不可选，且两套主题都有选区色', selectBoundary.button === 'none' && Boolean(selectBoundary.selToken),
     selectBoundary.selToken);
 
+  const selectableControls = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('button, select, label, th, summary, [role=button], a[download], #runsBody a, .ws-fs-title'))
+      .filter(node => getComputedStyle(node).userSelect !== 'none')
+      .map(node => node.id || node.tagName));
+  check('操作入口、表头与折叠控件不可选', !selectableControls.length, selectableControls);
+
   // 双击窗格标题：只翻转折叠状态，**不形成选区**（这是“标题不可选”的用户可见结果）。
   const dbl = await page.evaluate(() => {
     const pane = document.querySelector('#pane-tool');
@@ -970,6 +984,20 @@ async function runDesktop(browser) {
   });
   await page.click('#sniffBtn');
   await page.waitForSelector('#sniffCards .sniff-card:not(.pending)', { timeout: 90000 });
+  const early = await cardByPort(page, declaredPort);
+  await early.click();
+  await page.click('#observeConnect');
+  await waitForText(page, 'observeState', '已连接', 10000);
+  await page.fill('#observeCmdInput', 'early-probe');
+  await page.press('#observeCmdInput', 'Enter');
+  await waitForText(page, 'lines-raw', '[I][echo] early-probe', 10000);
+  const mid = await (await page.request.get(url + 'api/state')).json();
+  check('慢口仍在探测时，先到的卡片已能连接并收到回显',
+    mid.sniff.progress.state === 'running' && mid.observe.holding);
+  await page.waitForFunction(() => document.getElementById('sniffHint').textContent.includes('嗅探完成'));
+  check('整轮结束仍保留用户刚刚勾选的端口', await early.locator('input').isChecked());
+  await page.click('#observeDisconnect');
+  await page.waitForFunction(() => !document.getElementById('observeState').textContent.includes('已连接'));
   await page.evaluate(() => {
     if (globalThis.__sniffTimer) clearInterval(globalThis.__sniffTimer);
     globalThis.__sniffTimer = 0;
@@ -982,8 +1010,13 @@ async function runDesktop(browser) {
   }
   if (expectedPort) check('系统枚举到的通用口在卡片里', ports.includes(expectedPort), JSON.stringify(ports));
   if (declaredPort) check('台架点名的口也在卡片里', ports.includes(declaredPort), JSON.stringify(ports));
-  const stateText = String(await page.locator('#sniffCards .sniff-card .sniff-state').first().textContent() || '').trim();
-  check('卡片上有身份状态那一行', stateText.length > 0, stateText);
+  const cardStates = await page.locator('#sniffCards .sniff-card:not(.pending)').evaluateAll(cards =>
+    cards.map(card => ({state:card.dataset.state, title:card.title, disabled:card.querySelector('input').disabled,
+      text:card.querySelector('.sniff-state').innerText, name:card.querySelector('.sniff-name').innerText})));
+  check('实时端口保留身份依据，具名正常设备不重复标注',
+    cardStates.length > 0 && cardStates.every(c => c.state === 'confirmed' && c.name && !c.disabled
+      ? c.title.includes('嗅探已回应') && !c.text : Boolean(c.text)),
+    JSON.stringify(cardStates));
   await shot(page, 'desktop-02-sniffed.png');
 
   // ---- 需求 §12.3：进度只写在按钮旁那行提示 + 逐口出卡片
@@ -1197,6 +1230,10 @@ async function runDesktop(browser) {
     check('连接之后状态显示已连接', false, JSON.stringify(await diagnostics(page)));
     throw error;
   }
+  const activeCard = page.locator('#sniffCards .sniff-card').filter({hasText:'在用'}).first();
+  await activeCard.waitFor({timeout:8000});
+  check('端口在用与最后收发分开显示', (await activeCard.getAttribute('title')).includes('断开')
+    && /最近发送.*最近接收/.test(await page.getAttribute('#observeState','title')));
   const baud = await page.inputValue('#serialBaud');
   check('串口参数行显示 115200', baud === '115200', baud);
   const serialState = await page.evaluate(() => {
@@ -1305,6 +1342,8 @@ async function runDesktop(browser) {
     null, { timeout: 30000 },
   );
   check('断开之后不再是已连接', true);
+  await activeCard.waitFor({state:'hidden',timeout:8000});
+  check('断开后旧嗅探卡片不残留在用标记', !await activeCard.count());
   await page.click('#observeReconnect');
   await waitForText(page, 'observeState', '已连接', 40000);
   check('重连之后又是已连接', true);
@@ -1407,7 +1446,7 @@ async function runDesktop(browser) {
       const response = await fetch('/api/observe/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: 'text', text: 'prime-' + id, line_ending: 'crlf', instance_id: id }),
+        body: JSON.stringify({ ...await window.fixtureRoute(id), mode: 'text', text: 'prime-' + id, line_ending: 'crlf' }),
       });
       if (response.ok) ok += 1;
     }
@@ -1435,7 +1474,7 @@ async function runDesktop(browser) {
       const response = await fetch('/api/observe/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: 'text', text: 'per-instance-' + index, line_ending: 'crlf', instance_id: wanted }),
+        body: JSON.stringify({ ...await window.fixtureRoute(wanted), mode: 'text', text: 'per-instance-' + index, line_ending: 'crlf' }),
       });
       if (response.ok) ok += 1;
     }
@@ -1580,23 +1619,23 @@ async function runDesktop(browser) {
     const id = String(other.dataset.instanceId || '');
     for (let attempt = 0; attempt < 20; attempt += 1) {
       const own = other.querySelector('[id^="lines-raw--"]');
-      if (own && own.children.length > 0) {
+      if (own?.querySelector('.log-line')) {
         const main = document.getElementById('lines-raw');
         return {
           ok: true,
           id,
           ownId: own.id,
-          ownLines: own.children.length,
+          ownLines: own.querySelectorAll('.log-line').length,
           mainLines: main ? main.children.length : 0,
           mainInsideFocused: Boolean(main && main.closest('.device-stage[data-focused="1"]')),
-          firstText: String((own.children[0] || {}).textContent || '').slice(0, 60),
+          firstText: own.querySelector('.log-line').textContent.slice(0, 60),
         };
       }
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
     const own = other.querySelector('[id^="lines-raw--"]');
     return {
-      ok: false, id, hasWindow: Boolean(own), lines: own ? own.children.length : 0,
+      ok: false, id, hasWindow: Boolean(own), lines: own ? own.querySelectorAll('.log-line').length : 0,
       text: String(other.textContent || '').replace(/\s+/g, ' ').slice(0, 200),
     };
   });
@@ -1608,8 +1647,7 @@ async function runDesktop(browser) {
 
   /* 克隆出来的那一份里**不许有点了没反应的按钮**：摆一排拿不动的控件比没有更糟。
      ⚠️ 白名单 = **已接的域**：搜索/筛选/暂停/全屏/下载/终端/命令输入行，
-        以及 `fold-`（收起/展开筛选行 —— 搜索框与「选项」都在那一行里，
-        它是整排阅读能力的入口；去掉它，「选项」就永远点不到）。 */
+        以及 `fold-`（收起/展开搜索与筛选）。 */
   const noDeadButtons = await page.evaluate(() => {
     const stages = Array.from(document.querySelectorAll('.device-stage'));
     const other = stages.find((stage) => stage.dataset.focused !== '1');
@@ -1659,8 +1697,9 @@ async function runDesktop(browser) {
   /* 阅读能力不许“看得见窗口、看不见选项”（用户 2026-11-18：「这些窗口怎么全部看不见
      之前『选项』功能了」）：克隆里每一条行流窗都要有**能打开**的「选项」面板，
      而且点其中一项要真的改到这一份的视图（不是摆一个点了没反应的按钮）。
-     ⚠️ 这一条盯的是「折叠筛选行按钮还在 / 那一行默认展开」——两者缺一个，
-        「选项」就永远点不到（`.pane-find` 默认是收起的）。 */
+     沿用的偏好可能只展开了原始串口。此时总开关先收起，再一次展开所有筛选行。 */
+  if (await page.getAttribute('#foldAll', 'aria-pressed') === 'false') await page.click('#foldAll');
+  await page.click('#foldAll');
   const cloneMenu = await page.evaluate(() => {
     const stages = Array.from(document.querySelectorAll('.device-stage'));
     const other = stages.find((stage) => stage.dataset.focused !== '1');
@@ -1885,9 +1924,7 @@ async function runDesktop(browser) {
   );
 
   /* 「选项」面板必须贴着它自己的按钮（用户 2026-11-22：“窗口选项怎么发生严重错位”）。
-     真因：`.pane-menu` 是绝对定位，包含块本来是**窗头**；为了去掉容器窗头那条空白带
-     把窗头改成 `position: static` ⇒ 面板退到以整个窗格为包含块，`top: 100%` 落到**窗格底部**
-     （实测按钮 top 106、面板 top 573，相差 467 px）。
+     以整个窗格定位会跑到窗底，以整个窗头定位则会被展开的筛选行推远。
      ⚠️ 这条只能量坐标：错位时面板照样“存在、可见、尺寸正常”，任何“有没有面板”的判据都是绿的。 */
   const menuAnchored = await page.evaluate(() => {
     const stage = Array.from(document.querySelectorAll('.device-stage'))
@@ -1933,7 +1970,7 @@ async function runDesktop(browser) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            mode: 'text', text: `${tag}-${index}`, line_ending: 'crlf', instance_id: wanted,
+            ...await window.fixtureRoute(wanted), mode: 'text', text: `${tag}-${index}`, line_ending: 'crlf',
           }),
         });
       }
@@ -1955,12 +1992,13 @@ async function runDesktop(browser) {
       .find((row) => row.dataset.instanceId === wanted);
     const el = stage ? stage.querySelector('.log-pane[data-source="raw"] .log-lines') : null;
     if (!el) return { missing: true };
+    const rows = el.querySelectorAll('.log-line');
     return {
-      rows: el.children.length,
+      rows: rows.length,
       top: Math.round(el.scrollTop),
       h: el.scrollHeight,
       atBottom: el.scrollTop + el.clientHeight >= el.scrollHeight - 8,
-      last: String((el.children[el.children.length - 1] || {}).textContent || ''),
+      last: String(rows[rows.length - 1]?.textContent || ''),
       gap: Math.round(el.scrollHeight - el.scrollTop - el.clientHeight),
     };
   }, second.instanceId);
@@ -1970,7 +2008,7 @@ async function runDesktop(browser) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          mode: 'text', text: `${payload.tag}-${index}`, line_ending: 'crlf', instance_id: payload.wanted,
+          ...await window.fixtureRoute(payload.wanted), mode: 'text', text: `${payload.tag}-${index}`, line_ending: 'crlf',
         }),
       });
     }
@@ -2071,7 +2109,7 @@ async function runDesktop(browser) {
       };
     }
     pause.click();
-    const frozen = lines.children.length;
+    const frozen = lines.querySelectorAll('.log-line').length;
     const afterPause = {
       label: String(pause.textContent || '').trim(),
       pressed: pause.getAttribute('aria-pressed'),
@@ -2080,7 +2118,7 @@ async function runDesktop(browser) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        mode: 'text', text: 'pause-probe', line_ending: 'crlf', instance_id: routeId,
+        ...await window.fixtureRoute(routeId), mode: 'text', text: 'pause-probe', line_ending: 'crlf',
       }),
     });
     /* 等这一路自己的缓冲长大（设备标签上写着行数）：采集在跑，而画面应该冻住。 */
@@ -2097,12 +2135,12 @@ async function runDesktop(browser) {
     }
     /* 等它自己的 2 s 重画跑过一拍（那一拍会同步新行，也会重写按钮与药丸）。 */
     await new Promise((resolve) => setTimeout(resolve, 2400));
-    const frozenNow = lines.children.length;
+    const frozenNow = lines.querySelectorAll('.log-line').length;
     const pillShown = pill.hidden === false;
     const pillCount = Number(String((pill.querySelector('span') || {}).textContent || '0'));
     tail.click();
     await new Promise((resolve) => setTimeout(resolve, 200));
-    const afterTail = lines.children.length;
+    const afterTail = lines.querySelectorAll('.log-line').length;
     const pillAfterTail = pill.hidden;
     const stillPaused = String(pause.textContent || '').trim();
     pause.click();   // 复原：继续（后面的判据不指望它停在冻结态）
@@ -2388,7 +2426,7 @@ async function runDesktop(browser) {
     const response = await fetch('/api/observe/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: 'text', text: 'fold-probe', line_ending: 'crlf', instance_id: routeId }),
+      body: JSON.stringify({ ...await window.fixtureRoute(routeId), mode: 'text', text: 'fold-probe', line_ending: 'crlf' }),
     });
     await new Promise((resolve) => setTimeout(resolve, 2400));
     const afterCollect = (() => {
@@ -2591,7 +2629,7 @@ async function runDesktop(browser) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          mode: 'text', text: '@@RAW ' + hex, line_ending: 'crlf', instance_id: routeId,
+          ...await window.fixtureRoute(routeId), mode: 'text', text: '@@RAW ' + hex, line_ending: 'crlf',
         }),
       });
       return response.status;
@@ -3069,7 +3107,7 @@ async function runDesktop(browser) {
       count: members.length,
       cards: members.filter((row) => row.classList.contains('device-stage')).length,
       eachHasMore: members.every((row) => Boolean(row.querySelector('.joint-member-download'))),
-      /* 时间对照是**独立的一段**（`jointTimeAxis` 统一时基），不挂在每个成员里。 */
+      /* 各路时间对照统一时基。 */
       times: document.querySelectorAll('#jointDetail .joint-time').length,
     };
   });
@@ -3140,7 +3178,7 @@ async function runNarrow(browser) {
   await shot(page, 'narrow-01-live.png');
 
   await page.click('#sniffBtn');
-  await page.waitForSelector('#sniffCards .sniff-card', { timeout: 90000 });
+  await page.waitForSelector('#sniffCards .sniff-card:not(.pending) input:enabled', { timeout: 90000 });
   const widths = await page.evaluate(() => {
     const host = document.getElementById('sniffCards');
     const card = host ? host.querySelector('.sniff-card') : null;
@@ -3149,8 +3187,8 @@ async function runNarrow(browser) {
       card: card ? card.getBoundingClientRect().width : 0,
     };
   });
-  check('窄屏下卡片占满一行（≤640px 的布局规则生效）',
-    widths.host > 0 && widths.card > widths.host * 0.9, JSON.stringify(widths));
+  check('窄屏端口选项限制在容器内',
+    widths.host > 0 && widths.card > 0 && widths.card <= widths.host, JSON.stringify(widths));
   const overflowAfter = await page.evaluate(
     () => document.documentElement.scrollWidth - window.innerWidth);
   check('嗅探之后仍然没有横向溢出', overflowAfter <= 2, String(overflowAfter));
@@ -3291,6 +3329,1114 @@ async function runNarrow(browser) {
  * 那时 `launch()` 只会说 "Executable doesn't exist"。而 Edge/Chrome 几乎一定在（`channel` 走它）。
  * 证据里必须写出**实际用的是哪一个** —— "跑过浏览器 E2E" 与 "到底在哪个浏览器里跑过" 不是一件事。
  */
+async function checkWheelBoundary(page, target, label, delta, expectNudge = true) {
+  const expected = delta < 0 ? 'edge-nudge-up' : 'edge-nudge-down';
+  await target.hover();
+  const before = await target.evaluate((el, down) => {
+    el.scrollTop = down ? el.scrollHeight : 0;
+    const pane = el.closest('.log-pane');
+    const nudges = [];
+    const record = e => { if (e.animationName.startsWith('edge-nudge')) nudges.push(e.animationName); };
+    pane.addEventListener('animationstart', record);
+    window.readWheelProbe = () => {
+      pane.removeEventListener('animationstart', record);
+      return { pageY:scrollY, nudges };
+    };
+    return scrollY;
+  }, delta > 0);
+  await page.mouse.wheel(0, delta);
+  await page.waitForTimeout(260); // 覆盖一次动画和触控板限频间隔
+  const after = await page.evaluate(() => window.readWheelProbe());
+  check(label + '滚动不带动页面，边界提示正确',
+    before === after.pageY && after.nudges.join() === (expectNudge ? expected : ''),
+    JSON.stringify({before,after}));
+  await page.evaluate(y => window.scrollTo(0, y), before);
+}
+
+async function checkPaneWheels(page, grid) {
+  const raw = grid.locator('[id^="lines-raw"]');
+  await checkWheelBoundary(page, raw, '原始串口顶部', -240);
+  await checkWheelBoundary(page, raw, '原始串口底部', 240);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await checkWheelBoundary(page, raw, '减少动态效果时', -240, false);
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  // 仅撑高测试页滚动区，模拟长日志，避免为滚轮测试向设备追加写入。
+  const spacer = await page.addStyleTag({content:'.log-pane[data-source="raw"] .log-lines::after {content:"";display:block;height:200vh}'});
+  await raw.hover();
+  const start = await raw.evaluate(el => { el.scrollTop = el.scrollHeight; return [scrollY,el.scrollTop]; });
+  await page.mouse.wheel(0, -180);
+  await page.waitForTimeout(150);
+  const end = await raw.evaluate(el => [scrollY,el.scrollTop]);
+  check('长日志可正常往上翻且页面原地不动', start[0] === end[0] && end[1] > 0 && end[1] < start[1],
+    JSON.stringify({start,end}));
+  await checkWheelBoundary(page, grid.locator('[data-source="raw"] .pane-head'),
+    '正文在中间时窗头', -180, false);
+  await spacer.evaluate(el => el.remove());
+  if (await grid.getAttribute('id') === 'logGrid') return;
+  for (const id of ['stage','decoded']) {
+    const pane = grid.locator('.log-pane[data-source="' + id + '"]');
+    await checkWheelBoundary(page, pane.locator('.pane-head'), id + ' 窗头', -240);
+    if (await pane.getAttribute('data-collapsed') === '1') await pane.locator('.pane-title').click();
+    const hint = pane.locator('.pane-empty');
+    await hint.waitFor({timeout:3000});
+    await checkWheelBoundary(page, hint, id + ' 空窗', 240);
+  }
+}
+
+async function checkReading(page, grid, { joint = false } = {}) {
+  const measure = () => grid.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    return [document.getElementById('logWorkspace').getBoundingClientRect().top,
+      innerHeight - rect.bottom, rect.height].map(Math.round);
+  });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const before = await measure();
+  await page.click('#alignWorkspace');
+  const aligned = await measure();
+  await page.click('#alignWorkspace');
+  await page.waitForResponse(r => new URL(r.url()).pathname === '/api/state');
+  const again = await measure();
+  check('阅读位实际扩大日志区，重复点击和刷新保持对齐',
+    Math.abs(aligned[0]) <= 2 && Math.abs(aligned[1] - 4) <= 2 && aligned[2] > before[2]
+    && aligned.every((n,i) => Math.abs(n-again[i]) <= 1), JSON.stringify({before,aligned,again}));
+  if (joint) {
+    const heights = await page.locator('#jointDetail .log-grid').evaluateAll(grids =>
+      grids.map(el => Math.round(el.getBoundingClientRect().height)));
+    check('联合阅读位将同排各路一起扩展', heights.length === 2 && heights.every(h => h === aligned[2]), heights);
+  } else {
+    await checkPaneWheels(page, grid);
+  }
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.waitForResponse(r => new URL(r.url()).pathname === '/api/state');
+  check('读完滚回连接区后轮询不抢位置', await page.evaluate(() => scrollY === 0));
+}
+
+async function checkTimestamp(pane, marker) {
+  const row = pane.locator('.log-line').filter({hasText:marker}).first();
+  await row.waitFor({timeout:5000});
+  const inspect = () => row.evaluate(el => [el.dataset.time, getComputedStyle(el, '::before').content]);
+  const menu = pane.locator('[id^="menu-raw"]');
+  const toggle = pane.locator('button:text-is("时间戳")');
+  check('窗头可直接打开阅读选项', await menu.isVisible());
+  await menu.click();
+  const on = await inspect();
+  await toggle.click();
+  const off = await inspect();
+  await toggle.click();
+  const restored = await inspect();
+  await menu.click();
+  check('时间戳实际显示、隐藏、恢复该行的毫秒时间', /^\d\d:\d\d:\d\d\.\d{3}/.test(on[0])
+    && on[1].includes(on[0].trim()) && off[1] === 'none' && restored[1] === on[1],
+    JSON.stringify({on,off,restored}));
+  await pane.locator('[id^="terminal-raw"]').click();
+  const term = pane.locator('.term-row').filter({hasText:marker}).first();
+  await term.waitFor({timeout:5000});
+  await menu.click();
+  await toggle.click();
+  const hidden = await term.evaluate(el => getComputedStyle(el, '::before').content);
+  await toggle.click();
+  const time = await term.evaluate(el => getComputedStyle(el, '::before').content);
+  check('终端也按开关显示回放行的时间', hidden === 'none' && on[0] && time.includes(on[0].trim()),
+    JSON.stringify({hidden,time}));
+  await menu.click();
+  await checkWheelBoundary(pane.page(), pane.locator('.term-lines'), '终端顶部', -240);
+  await pane.locator('[id^="terminal-raw"]').click();
+}
+
+// 使用页面的真实模型验证裁剪，无需向设备发送长日志。
+function readingEvidence() {
+  const model = globalThis.PWModelTerminal;
+  const term = model.createTermState();
+  const encoder = new TextEncoder();
+  for (let n = 1; n <= model.TERM_MAX_ROWS + 2; n++) {
+    term.nextLn = n;
+    term.nextTs = 'time-' + n;
+    model.termApplyBytes(term, encoder.encode('row-' + n + '\n'));
+  }
+  const raw = globalThis.PWModelLogStore.createSourceState('raw');
+  const store = {sources:{raw}};
+  globalThis.PWModelLogSource.appendMany(store, 'raw', [
+    {text:'first', ts:'t42', lineNo:42}, {text:'second', ts:'t43', lineNo:43},
+  ]);
+  const labels = globalThis.PWModelObserve.instanceList({instances:[
+    {holding:true, instance_id:'a', label:'Board (debug + serial)', port:'port-A'},
+    {holding:true, instance_id:'b', label:'Board (debug + serial)', port:'port-B'},
+    {holding:true, instance_id:'c', label:'Board'},
+  ]}).map(row => row.label);
+  return {
+    trim:term.rows.length === term.times.length && term.rows.length === term.lns.length
+      && term.rows[0].join('') === 'row-4' && term.times[0] === 'time-4' && term.lns[0] === 4,
+    offset:raw.baseIndex === 41 && raw.times.get(41) === 't42' && raw.times.get(42) === 't43',
+    labels,
+  };
+}
+
+async function checkQuickFirstUse(browser) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(6000);
+  const dialog = page.locator('#quickManager');
+  const action = key => dialog.locator('[data-q="' + key + '"]');
+  const pick = dialog.getByLabel('编辑命令集');
+  const name = dialog.getByLabel('命令集名称');
+  const button = dialog.getByLabel('按钮名称');
+  const content = dialog.getByLabel('命令内容');
+  const writes = [];
+  page.on('request', request => {
+    if (request.method() === 'POST') writes.push(request.url());
+  });
+  try {
+    await page.goto(url);
+    await page.click('.mode-btn[data-mode="live"]');
+    await page.click('#cmdQuickOpen');
+    await action('new').click();
+    await action('new').click();
+    await name.fill('debug1');
+    await action('add').click();
+    await action('add').click();
+    check('首次新建及重复点击复用空白项', await pick.locator('option').count() === 1
+      && await button.count() === 1);
+    await button.fill('stat');
+    await content.fill('STAT?');
+    await dialog.locator('#quickHeading').dblclick();
+    check('双击快捷命令标题不形成选区', await page.evaluate(() => !getSelection().toString()));
+    await page.keyboard.press('Control+a');
+    const selection = await page.evaluate(() => getSelection().toString());
+    check('弹窗全选排除操作文字，保留字节预览',
+      !/快捷命令|各路共用命令库|新建命令集|保存/.test(selection) && selection.includes('53 54 41 54 3F'), selection);
+    for (const field of [name, button, content]) {
+      await field.press('Control+a');
+      check('输入框仍可独立全选 ' + await field.inputValue(),
+        await field.evaluate(el => el.selectionStart === 0 && el.selectionEnd === el.value.length));
+    }
+    await action('save').click();
+    await dialog.waitFor({state:'hidden'});
+    await page.reload();
+    await page.click('#cmdQuickOpen');
+    await page.click('#cmdDock-quick-manage');
+    check('刷新后只保留已填写的一套一条', await pick.locator('option').count() === 1
+      && await name.inputValue() === 'debug1' && await button.inputValue() === 'stat'
+      && await content.inputValue() === 'STAT?' && await dialog.locator('output').textContent() === '7 B · 53 54 41 54 3F + 0D 0A');
+    await action('new').click();
+    await name.fill('未填完');
+    await button.fill('待补正文');
+    await pick.selectOption({label:'debug1'});
+    await action('save').click();
+    await dialog.getByText(/未保存/).waitFor();
+    check('整库拒绝时定位问题集并保留草稿', await name.inputValue() === '未填完'
+      && await button.inputValue() === '待补正文' && await content.inputValue() === '');
+    await action('cancel').click();
+    await page.click('#cmdDock-quick-manage');
+    check('保存失败不改原库，编辑全程无发送', await pick.locator('option').count() === 1
+      && await name.inputValue() === 'debug1' && writes.length === 0, writes);
+  } finally { await page.close(); }
+}
+
+async function checkRowBytes(browser) {
+  const page = await browser.newPage({viewport:{width:1600,height:900}});
+  page.setDefaultTimeout(6000);
+  const sid = '20260101-120500-live-fake';
+  const raw = page.locator('#lines-raw');
+  const rows = raw.locator('.log-line');
+  const detail = raw.locator('.byte-detail');
+  const reads = [];
+  page.on('request', r => {
+    if (r.url().includes('/sessions/' + sid + '/evidence/')) reads.push(r);
+  });
+  try {
+    await page.goto(url);
+    await page.click('.mode-btn[data-mode="offline"]');
+    await page.selectOption('#sessionPick', sid);
+    await page.click('#sessionLoad');
+    await page.locator('#offlineState').filter({hasText:sid}).waitFor();
+    await rows.nth(3).waitFor();
+    const row = rows.nth(2);
+    await raw.evaluate(el => el.scrollTop = 0);
+    const pos = () => rows.evaluateAll(nodes => nodes.slice(0,5).map(n=>n.getBoundingClientRect().top));
+    const before = await pos(), text = await row.textContent(), count = reads.length;
+    await row.hover();
+    await row.locator('.byte-eye').waitFor();
+    check('悬停不读取证据或挪动日志', reads.length === count && String(before) === String(await pos()));
+    await row.locator('.byte-eye').click();
+    await detail.locator('code').first().waitFor();
+    const after = await pos(), box = await detail.boundingBox();
+    const hex = (await detail.locator('code').allTextContents()).join(' ');
+    check('按行核对实际字节，原文保留', hex.startsWith('62 6F 6F 74 20')
+      && hex.endsWith('0A') && text === await row.textContent(), hex);
+    check('中间行展开后，后文顺排且不遮挡', before[2] === after[2]
+      && after[3] >= box.y + box.height - 1 && after[3] > before[3]
+      && after[4]-after[3] === before[4]-before[3], JSON.stringify({before,after,box}));
+    const other = rows.nth(3);
+    const toggle = async target => {
+      await target.hover({position:{x:4,y:5}});
+      await target.locator('.byte-eye').click();
+    };
+    await toggle(other);
+    await other.locator('.byte-detail code').first().waitFor();
+    check('相邻行同时展开，原始字节各自独立', await detail.count() === 2
+      && (await row.locator('.byte-detail code').allTextContents()).join(' ') === hex
+      && (await other.locator('.byte-detail code').allTextContents()).join(' ') !== hex);
+    await toggle(row);
+    check('眼睛只收起本行', !await row.locator('.byte-detail').count() && await detail.count() === 1);
+    await toggle(row);
+    await row.locator('.byte-detail code').first().waitFor();
+    await other.getByRole('button',{name:'收起字节'}).click();
+    check('关闭按钮不影响其他行', await row.locator('.byte-detail').count() === 1 && await detail.count() === 1);
+    await toggle(other);
+    await other.locator('.byte-detail code').first().waitFor();
+    await page.keyboard.press('Escape');
+    check('收起恢复阅读位置', !await detail.count() && String(before) === String(await pos()));
+
+    // 无换行的长行。首个按行响应超过上限，客户端须改用受限字节区间。
+    const pages = [];
+    await page.route('**/sessions/' + sid + '/evidence/raw.bin', route => {
+      const range = route.request().headers().range;
+      const data = Buffer.concat([Buffer.alloc(4096, 65), Buffer.from([0,8,255,10])]);
+      const start = range === 'bytes=4096-4099' ? 4096 : 0;
+      const end = range === 'bytes=0-4095' ? 4096 : data.length;
+      if (range) pages.push(range);
+      return route.fulfill({status:206, body:data.subarray(start,end),
+        headers:{'Content-Range':'bytes ' + start + '-' + (end-1) + '/' + data.length}});
+    });
+    await row.hover();
+    await row.locator('.byte-eye').click();
+    await detail.getByText('下一页').click();
+    await detail.getByText('上一页').waitFor();
+    check('超长行按页读取，控制字节不解释为终端操作',
+      String(pages) === 'bytes=0-4095,bytes=4096-4099'
+      && (await detail.locator('code').allTextContents()).join(' ') === '00 08 FF 0A'
+      && await detail.locator('samp').innerText() === '····', JSON.stringify(pages));
+    await detail.getByRole('button',{name:'收起字节'}).click();
+    check('详情关闭按钮原位收回', !await detail.count() && String(before) === String(await pos()));
+  } finally { await page.close(); }
+}
+
+async function checkCommandDensity(page, pane) {
+  const input = pane.locator('.cmd-input');
+  const mode = pane.locator('[id^="observeCmdMode"]');
+  const measure = () => pane.locator('.cmd-dock').evaluate(dock => {
+    const box = selector => dock.querySelector(selector).getBoundingClientRect();
+    const frame = dock.getBoundingClientRect(), send = box('.cmd-line .primary');
+    const edit = box('.cmd-input'), quick = box('.quick-strip button');
+    return {
+      width: frame.width, height: frame.height, input: edit.width,
+      sameRow: quick.bottom > edit.top && quick.top < edit.bottom,
+      x: send.left - frame.left, y: send.top - frame.top,
+      overflow: dock.scrollWidth - dock.clientWidth,
+    };
+  });
+  for (const width of [1920, 1280, 390]) {
+    await page.setViewportSize({width, height:850});
+    const initial = await measure();
+    await input.fill('55 AA '.repeat(60));
+    await mode.selectOption('hex');
+    const preview = await measure();
+    check('命令栏适应本路宽度 ' + width,
+      (width === 1920 ? initial.sameRow && initial.height <= 50 && initial.input >= 300
+        : !initial.sameRow && initial.height <= (width === 1280 ? 85 : 180))
+      && initial.overflow <= 1, JSON.stringify(initial));
+    const hint = pane.locator('.cmd-hint');
+    check('有效 HEX 不显示重复预览或挤窄输入框 ' + width,
+      !await hint.isVisible() && !await hint.textContent() && preview.input === initial.input);
+    await input.fill('AA G');
+    check('非法 HEX 仍显示错误 ' + width, await hint.isVisible()
+      && await hint.getAttribute('data-kind') === 'fail');
+    await input.fill('AA 01');
+    check('修正 HEX 后提示消失 ' + width, !await hint.isVisible());
+    check('长 HEX 输入不移动发送按钮 ' + width,
+      preview.height === initial.height && preview.x === initial.x && preview.y === initial.y
+      && preview.input >= 90 && preview.overflow <= 1,
+      JSON.stringify({initial, preview}));
+    await mode.selectOption('text');
+    await input.fill('');
+  }
+  await page.setViewportSize({width:1280,height:850});
+}
+
+async function checkQuickCommands(browser) {
+  const ctx = await browser.newContext({viewport:{width:1280,height:850}});
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(18000);
+  page.on('pageerror', e => console.log('快捷脚本异常', e.message));
+  const stage = i => page.locator('#deviceStages .device-stage').nth(i);
+  const buttons = i => stage(i).locator('.quick-strip button');
+  const dialog = page.locator('#quickManager');
+  const action = key => dialog.locator('[data-q="' + key + '"]');
+  const requests = [], replies = [];
+  try {
+    await page.goto(url);
+    const state = async () => (await (await page.request.get(url + 'api/state')).json()).observe;
+    for (const row of (await state()).instances.filter(r => r.holding)) {
+      await page.request.post(url + 'api/observe/disconnect', {data:{instance_id:row.instance_id}});
+    }
+    await page.click('.mode-btn[data-mode="live"]');
+    await page.click('#sniffBtn');
+    const boxes = page.locator('#sniffCards .sniff-card:not(.pending) input:enabled');
+    await boxes.nth(1).waitFor();
+    await boxes.nth(0).check();
+    await boxes.nth(1).check();
+    await page.click('#observeConnect');
+    await stage(1).locator('.quick-open').waitFor();
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    await page.route('**/api/observe/send', async route => {
+      const body = route.request().postDataJSON();
+      requests.push(body);
+      if (requests.length === 1) await gate;
+      const response = await route.fetch();
+      const reply = await response.json();
+      replies.push(reply.sent?.bytes_hex || reply.error);
+      await route.fulfill({response});
+    });
+    await stage(0).locator('.quick-open').click();
+    await dialog.getByLabel('命令集名称').fill('调试');
+    await dialog.getByLabel('按钮名称').fill('查询');
+    await dialog.getByLabel('命令内容').fill('测');
+    await action('add').click();
+    await dialog.getByLabel('按钮名称').last().fill('读帧');
+    await dialog.getByLabel('命令格式').last().selectOption('hex');
+    await dialog.getByLabel('命令内容').last().fill('55 AA 00');
+    check('快捷预览区分正文和追加行尾', (await dialog.locator('output').first().textContent()).includes('E6 B5 8B + 0D 0A'));
+    await shot(page, 'quick-editor.png');
+    await action('save').click();
+    await buttons(0).nth(1).waitFor();
+    await stage(1).locator('.quick-open').click();
+    await stage(1).getByText('管理', {exact:true}).click();
+    await action('new').click();
+    await dialog.getByLabel('命令集名称').fill('采样');
+    await dialog.getByLabel('按钮名称').fill('查询');
+    await dialog.getByLabel('命令内容').fill('B');
+    await dialog.getByLabel('命令行尾').selectOption('lf');
+    await action('save').click();
+    await buttons(1).first().waitFor();
+    await checkCommandDensity(page, stage(0));
+    check('编辑与选择快捷命令零发送', requests.length === 0);
+    const input = stage(0).locator('.cmd-input');
+    await input.fill('草稿');
+    await buttons(0).first().click();
+    await buttons(0).nth(1).click();
+    await buttons(0).first().click();
+    const done = page.waitForResponse('**/api/observe/send');
+    await buttons(1).first().click();
+    await done;
+    check('另一路不等首路，在途连点没有抢跑', requests.length === 2
+      && requests[0].instance_id !== requests[1].instance_id && replies[0] === '42 0A', replies);
+    release();
+    for (let i = 0; replies.length < 4 && i < 80; i++) await page.waitForTimeout(50);
+    check('同路连点逐条有序、重复项保留、草稿不变',
+      replies.join('|') === '42 0A|E6 B5 8B 0D 0A|55 AA 00|E6 B5 8B 0D 0A' &&
+      requests[0].session_id === requests[2].session_id && await input.inputValue() === '草稿', replies);
+    await shot(page, 'quick-multiple.png');
+    await page.reload();
+    await buttons(0).nth(1).waitFor();
+    await buttons(1).first().waitFor();
+    check('刷新按通信口恢复两套选择，不补发', await buttons(1).count() === 1 && requests.length === 4);
+    await stage(0).getByText('管理', {exact:true}).click();
+    const downloading = page.waitForEvent('download');
+    await action('all').click();
+    const download = await downloading;
+    const json = JSON.parse(fs.readFileSync(await download.path(), 'utf8'));
+    check('JSON 导出只有命令与顺序', json.sets.length === 2 && json.sets[0].commands[1].line_ending === 'none'
+      && !JSON.stringify(json).includes(requests[0].session_id));
+    const upload = obj => dialog.locator('input[type=file]').setInputFiles({
+      name:'commands.json', mimeType:'application/json', buffer:Buffer.from(JSON.stringify(obj))});
+    const snapshot = () => page.evaluate(() => localStorage.getItem('ba.quick.v1'));
+    const baseline = await snapshot();
+    const bad = structuredClone(json);
+    bad.sets[0].commands[1].content = 'F';
+    bad.sets[1].commands[0].line_ending = 'bad';
+    await upload(bad);
+    await dialog.getByText(/未导入/).waitFor();
+    check('整份拒绝，列出两处错误', (await dialog.locator('.quick-error').textContent()).includes('第 2 套')
+      && await snapshot() === baseline);
+    await upload(json);
+    await dialog.getByText('确认导入').waitFor();
+    await action('save').click();
+    await dialog.getByText(/名称重复/).waitFor();
+    check('同名拒绝默认覆盖', await snapshot() === baseline);
+    await dialog.getByLabel('导入集名').first().fill('另存');
+    await dialog.locator('[type=checkbox]').last().check();
+    await action('save').click();
+    await dialog.waitFor({state:'hidden'});
+    check('改名与显式替换一次提交，导入无发送', JSON.parse(await snapshot()).library.sets.length === 3 && requests.length === 4);
+    await stage(0).getByText('管理', {exact:true}).click();
+    const stored = await snapshot();
+    await dialog.getByLabel('命令集名称').fill('保留草稿');
+    await page.evaluate(() => {
+      Storage.prototype.setItem = () => { throw new DOMException('空间不足', 'QuotaExceededError'); };
+    });
+    await action('save').click();
+    await dialog.getByText(/空间不足/).waitFor();
+    check('本地存储失败保留原库和草稿', await snapshot() === stored
+      && await dialog.getByLabel('命令集名称').inputValue() === '保留草稿');
+    await action('cancel').click();
+    await page.reload();
+    await buttons(0).nth(1).waitFor();
+
+    // 延迟第一条到达服务端，在同一个会话里重开串口。第二条绝不能落进新连接。
+    const stale = requests[0];
+    let releaseOld, started;
+    const held = new Promise(resolve => { releaseOld = resolve; });
+    const first = new Promise(resolve => { started = resolve; });
+    await page.route('**/api/observe/send', async route => {
+      started();
+      await held;
+      await route.fallback();
+    }, {times:1});
+    await buttons(0).first().click();
+    await first;
+    await buttons(0).nth(1).click();
+    const reopened = await page.request.post(url + 'api/observe/reconnect',
+      {data:{instance_id:stale.instance_id}});
+    check('模拟同口重连成功', reopened.status() === 202);
+    const rejected = page.waitForResponse('**/api/observe/send');
+    releaseOld();
+    check('旧请求被写锁拒绝', (await rejected).status() === 409);
+    await page.waitForResponse(r => new URL(r.url()).pathname === '/api/state');
+    await buttons(0).nth(1).waitFor();
+    check('同口重连保留选择，没有补发', requests.length === 5 &&
+      (await stage(0).locator('.quick-bar select').evaluate(el => el.selectedOptions[0].text)) === '调试');
+    await page.setViewportSize({width:390,height:850});
+    await shot(page, 'quick-narrow.png');
+    check('快捷栏窄屏不撑宽页面', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2));
+    const late = await buttons(0).first().elementHandle();
+    check('窄屏并排仍有可点的快捷按钮', await stage(0).locator('.quick-strip').evaluate(
+      strip => strip.clientWidth >= strip.firstElementChild.offsetWidth));
+    await page.click('.mode-btn[data-mode="offline"]');
+    await late.evaluate(btn => btn.click());
+    await page.waitForTimeout(100);
+    check('跨模式点击零发送', requests.length === 5);
+  } catch (err) {
+    await shot(page, 'quick-error.png');
+    console.log('快捷命令失败', await dialog.innerText().catch(() => ''), replies);
+    throw err;
+  } finally { await ctx.close(); }
+}
+
+async function checkIndependentDevices(browser) {
+  const ctx = await browser.newContext();
+  try {
+    const a = await ctx.newPage();
+    // 前面窄屏用例可以留下实时会话。这时首页按契约不会自动加载历史 run。
+    await a.goto(url + '#run=20260101-120000-demo-demo');
+    // 参考链没有演示项目的指标解析器，历史文件存在也不能跨项目重算。
+    await waitForText(a, 'lines-raw', 'demo run finished', 5000);
+    const evidence = await a.evaluate(readingEvidence);
+    check('终端裁剪同步保留时间和行号', evidence.trim);
+    check('分路回填按证据起始行保存时间', evidence.offset);
+    check('同型号设备按口区分，缺口时保留配置名', evidence.labels.join('|') === 'port-A|port-B|Board');
+    const note = await a.innerText('#metricsNote');
+    check('演示 run 装载成功并说明指标不可重算', /无法重算/.test(note)
+      && !await a.isVisible('#runMessage'), note + await a.innerText('#runMessage'));
+    await a.evaluate(async () => {
+      const state = await (await fetch('/api/state')).json();
+      for (const row of state.observe.instances.filter(r => r.holding))
+        await fetch('/api/observe/disconnect', {method:'POST', headers:{'Content-Type':'application/json'},body:JSON.stringify({instance_id:row.instance_id})});
+    });
+    await a.click('.mode-btn[data-mode="live"]');
+    await a.click('#sniffBtn');
+    const boxes = a.locator('#sniffCards input:enabled');
+    await boxes.nth(1).waitFor();
+    await boxes.nth(0).check();
+    await boxes.nth(1).check();
+    const ports = await a.locator('#serialDevice option').evaluateAll(opts => opts.map(o => o.value));
+    const prompt = await a.getAttribute('#observeConnect', 'title');
+    check('批量连接前能核对两个目标', ports.length === 2 && ports.every(p => prompt.includes(p)), prompt);
+    check('实时观察不残留自动验证摘要与错误', !await a.isVisible('#runPreview') && !await a.isVisible('#runMessage'));
+    for (const [i, baud] of ['9600','115200'].entries()) {
+      await a.selectOption('#serialDevice', ports[i]);
+      await a.selectOption('#serialBaud', baud);
+    }
+    const workspaceTop = () => a.locator('#logWorkspace').evaluate(el => Math.round(el.getBoundingClientRect().top + scrollY));
+    const beforeConnect = await workspaceTop();
+    await a.click('#observeConnect');
+    await a.locator('#observeInstances .observe-instance').nth(1).waitFor();
+    await a.locator('#deviceStages .device-stage').nth(1).waitFor();
+    check('多路连接不移动工作台', beforeConnect === await workspaceTop());
+    const commands = await a.locator('#deviceStages [id^="observeCmdInput"]').evaluateAll(
+      els => els.map(el => [el.getBoundingClientRect().bottom + scrollY, innerHeight, el.offsetHeight]));
+    check('桌面并排命令框首屏可见', commands.length === 2
+      && commands.every(([bottom,h,size]) => size && bottom <= h), JSON.stringify(commands));
+    await shot(a, 'live-multiple.png');
+    const finds = a.locator('#deviceStages [id^="find-raw"]:visible');
+    check('并排筛选默认收起，选项留在窗头', await finds.count() === 0
+      && await a.locator('#deviceStages [id^="menu-raw"]:visible').count() === 2);
+    const menu = a.locator('#deviceStages [id^="menu-raw"]:visible').first();
+    const menuGap = async () => {
+      await menu.click();
+      const gap = await menu.evaluate(btn => {
+        const panel = btn.closest('.log-pane').querySelector('.pane-menu');
+        // 双击菜单留白不能触发标题行的折叠手势。
+        panel.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+        return panel.offsetHeight ? panel.getBoundingClientRect().top - btn.getBoundingClientRect().bottom : null;
+      });
+      await menu.click();
+      return gap;
+    };
+    const foldedGap = await menuGap();
+    await a.click('#foldAll');
+    check('一次展开所有设备筛选', await finds.count() === 2);
+    const expandedGap = await menuGap();
+    check('并排选项紧贴按钮，展开筛选不下移', [foldedGap, expandedGap].every(gap =>
+      gap !== null && gap >= 0 && gap <= 16) && Math.abs(foldedGap - expandedGap) <= 1,
+      JSON.stringify({ foldedGap, expandedGap }));
+    await a.click('#foldAll');
+    check('一次收起所有设备筛选', await finds.count() === 0);
+    await a.locator('#deviceStages [id^="fold-raw"]').first().click();
+    check('单独展开一路时总开关同步', await finds.count() === 1 && await a.innerText('#foldAll') === '收起筛选行');
+    await a.click('#foldAll');
+    check('总开关能收起单独展开的一路', await finds.count() === 0);
+    await checkReading(a, a.locator('#deviceStages .log-grid').first());
+    const state = await (await ctx.request.get(url + 'api/state')).json();
+    const rows = state.observe.instances.filter(r => r.holding);
+    check('服务器确认两路持有', rows.length === 2);
+    for (const row of rows) {
+      const stage = a.locator('#deviceStages [data-instance-id="' + row.instance_id + '"] .device-stage-head');
+      const stop = a.locator('.observe-instance-stop[data-instance-id="' + row.instance_id + '"]');
+      check('分栏和断开操作指向同一端口 ' + row.port,
+        await stage.innerText() === row.port + ' · ' + row.state_label
+        && await stop.getAttribute('aria-label') === '断开 ' + row.port);
+    }
+    for (const [i, port] of ports.entries()) {
+      const row = rows.find(r => r.port === port);
+      const res = await ctx.request.get(url + 'api/state', {headers:{'X-Observe-Instance':row.instance_id}});
+      const obs = (await res.json()).observe;
+      check('每路串口使用其所选参数 '+port, Number(obs.serial.effective.baud) === [9600,115200][i]);
+    }
+    const b = await ctx.newPage();
+    await b.goto(url);
+    await b.waitForResponse(r => new URL(r.url()).pathname === '/api/state');
+    check('新页面保留实时观察且不把未勾选和历史隔离当作告警',
+      await b.isVisible('#liveStatus') && !await b.isVisible('#identSwitch')
+      && !await b.isVisible('#observeMessage'));
+    await b.click('.mode-btn[data-mode="live"]');
+    const tab = (page,id) => page.locator('#observeInstances .observe-instance[data-instance-id="'+id+'"]');
+    await tab(a,rows[0].instance_id).click();
+    await tab(b,rows[1].instance_id).click();
+    await Promise.all([a,b].map(page => page.waitForResponse(r=>new URL(r.url()).pathname==='/api/state')));
+    check('两个页面独立保持当前设备', await tab(a,rows[0].instance_id).getAttribute('aria-selected') === 'true'
+      && await tab(b,rows[1].instance_id).getAttribute('aria-selected') === 'true');
+    await checkModeIsolation(a, b, rows);
+  } finally { await ctx.close(); }
+}
+
+async function checkModeIsolation(a, b, rows) {
+  const mode = name => a.click('.mode-btn[data-mode="' + name + '"]');
+  const poll = page => page.waitForResponse(r => new URL(r.url()).pathname === '/api/state');
+  const pane = (page, i) => page.locator('#deviceStages [data-instance-id="' + rows[i].instance_id + '"]');
+  // 首路请求仍在途时在另一路敲键。只延迟转发，最终两批都由真实服务处理。
+  const raw = i => pane(a, i).locator('[id^="lines-raw--"]');
+  const keyUrl = '**/api/observe/keys';
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  await a.route(keyUrl, async route => { await gate; await route.continue(); }, {times:1});
+  const first = a.waitForRequest(keyUrl, {timeout:5000});
+  const second = a.waitForRequest(r => r.url().endsWith('/api/observe/keys')
+    && r.postDataJSON().keys.some(k => k.key === 'y'), {timeout:8000});
+  try {
+    await raw(0).click();
+    await a.keyboard.press('x');
+    await first;
+    await raw(1).click();
+    await a.keyboard.press('y');
+  } finally { release(); }
+  const secondBody = (await second).postDataJSON();
+  check('首路按键在途时次路按键仍送往次路', secondBody.instance_id === rows[1].instance_id,
+    JSON.stringify(secondBody));
+  check('按键请求绑定次路实时会话', secondBody.view_mode === 'live' && secondBody.session_id === rows[1].session_id);
+  const drafts = rows.map((_, i) => pane(a, i).locator('textarea[id^="observeCmdInput"]'));
+  for (const [i, box] of drafts.entries()) await box.fill('draft-' + i);
+  const writes = [];
+  a.on('request', r => { if (/\/api\/observe\/(send|keys)$/.test(r.url())) writes.push(r.url()); });
+  const refreshed = a.waitForResponse(r => new URL(r.url()).pathname === '/api/observe/sessions');
+  await mode('offline');
+  await refreshed;
+  const history = '20260101-120500-live-fake';
+  // 切屏后清单会从服务器更新，等两条刚创建的会话可见再选择。
+  for (const row of rows) {
+    await a.locator('#sessionPick option[value="' + row.session_id + '"]').waitFor({state:'attached'});
+  }
+  const option = a.locator('#sessionPick option[value="' + history + '"]');
+  await option.waitFor({state:'attached'});
+  check('旧会话缺行数不能当成未解码或未结束', !/没有解码|还没结束/.test(await option.textContent()));
+  await a.selectOption('#sessionPick', history);
+  await a.click('#sessionLoad');
+  await a.locator('#offlineState').filter({hasText:history}).waitFor({timeout:5000});
+  const markers = ['first-during-review', 'live-during-review'];
+  // 用已有的模拟回显覆盖终端实时接收。另一路保持行视图，随后再回放。
+  await pane(b, 0).locator('[id^="terminal-raw"]').click();
+  for (const [i, marker] of markers.entries()) {
+    const other = pane(b, i).locator('textarea[id^="observeCmdInput"]');
+    await other.fill(marker);
+    await other.press('Enter');
+    await pane(b, i).locator(i === 0 ? '.term-row' : '.log-line')
+      .filter({hasText:new RegExp('echo.*' + marker)}).first().waitFor({timeout:5000});
+  }
+  const echo = pane(b, 0).locator('.term-row').filter({hasText:markers[0]}).first();
+  check('终端新回显有时间且未串到另一路',
+    await echo.evaluate(el => /\d\d:\d\d:\d\d\.\d{3}/.test(getComputedStyle(el, '::before').content))
+    && !await pane(b, 1).locator('.log-line').filter({hasText:markers[0]}).count());
+  for (const i of [0,1]) {
+    const line = i === 0 ? echo : pane(b,i).locator('.log-line').filter({hasText:markers[i]}).first();
+    await line.hover();
+    await line.locator('.byte-eye').click();
+    const panel = line.locator('.byte-detail');
+    await panel.locator('header').waitFor();
+    await panel.locator('code').first().waitFor({timeout:3000}).catch(() => {});
+    const ascii = (await panel.locator('samp').allTextContents()).join('');
+    check('原始字节按本路回显定位 ' + i, ascii.includes(markers[i]) && !ascii.includes(markers[1-i]),
+      JSON.stringify([ascii,await panel.locator('header').allTextContents()]));
+    await b.keyboard.press('Escape');
+  }
+  await pane(b, 0).locator('[id^="terminal-raw"]').click();
+  await checkTimestamp(pane(b, 1).locator('[id^="pane-raw"]'), markers[1]);
+  await poll(a);
+  check('离线只显示历史正文与对应下载', await a.isVisible('#logGrid')
+    && !await a.isVisible('#deviceStages') && (await a.innerText('#lines-raw')).includes('demo run finished')
+    && (await a.getAttribute('#download-raw', 'href')).includes(history));
+  check('离线不能操作实时命令框', !await a.locator('#deviceStages textarea:enabled:visible').count());
+  // 即使旧输入框收到了延迟的按键事件，也不能向后台设备发送。
+  await drafts[0].dispatchEvent('keydown', {key:'Enter', bubbles:true});
+  await poll(a);
+  check('离线延迟回车零请求', writes.length === 0, writes);
+  const joints = (await (await a.request.get(url + 'api/observe/joints')).json()).joints;
+  const newest = joints.at(-1);
+  check('联合清单默认选最新并按北京时间展示', await a.inputValue('#jointPick') === newest.joint_id
+    && (await a.innerText('#jointPick option:checked')).includes(
+      new Date(Date.parse(newest.opened_utc) + 8*3600000).toISOString().slice(5,16).replace('T',' ')));
+  const grouped = a.locator('#runsBody tr[data-history-action="joint"]').first();
+  check('离线历史按账本归组，最新一组只列一次', await grouped.getAttribute('data-history-id') === newest.joint_id
+    && await a.locator('#runsBody tr[data-history-id="' + newest.joint_id + '"]').count() === 1
+    && !await a.locator('#runsBody tr[data-history-id="' + rows[0].session_id + '"]').count());
+  // 固定两路接收时刻，让第一路在第二路覆盖范围内，再模拟相隔一天的旧记录。
+  const ioRoute = '**/api/observe/sessions/*/evidence/io_events.jsonl*';
+  let outside = false;
+  await a.route(ioRoute, async route => {
+    const response = await route.fetch();
+    const first = route.request().url().includes(rows[0].session_id);
+    const body = (await response.text()).replace(/("host_time"\s*:\s*")[^"]+"/g, (_, prefix) => {
+      const stamp = !first && outside ? '2026-01-01T01:00:00.000Z' : '2026-01-02T01:00:00.000Z';
+      return prefix + stamp + '"';
+    });
+    await route.fulfill({response, body});
+  });
+  await grouped.click();
+  const joint = a.locator('#jointDetail');
+  await joint.locator('.joint-member .log-line').first().waitFor();
+  await checkReading(a, joint.locator('.log-grid').first(), {joint:true});
+  for (const [i, row] of rows.entries()) {
+    const member = joint.locator('.joint-member').filter({
+      has: a.locator('.joint-member-download[href*="' + row.session_id + '"]'),
+    });
+    const body = member.locator('[id^="lines-raw"]');
+    const text = await body.innerText();
+    check('并排回看独立正文、时间与下载 ' + i, text.includes(markers[i]) && !text.includes(markers[1-i])
+      && (await member.locator('[id^="download-raw"]').getAttribute('href')).includes(row.session_id)
+      && await body.locator('.log-line[data-time]').count() > 0);
+  }
+  await joint.locator('.joint-align').first().click();
+  check('联合回看支持按主机时间定位且无命令输入', (await joint.innerText()).includes('已定位 1 路')
+    && !await a.isVisible('#logGrid') && !await joint.locator('.cmd-dock, .pane-capture').count()
+    && writes.length === 0);
+  outside = true;
+  await grouped.click();
+  await joint.locator('.joint-position').filter({hasText:'已定位'}).waitFor({state:'hidden'});
+  await joint.locator('.joint-align').first().click();
+  check('超出另一条日志时间范围时不能声称已定位', (await joint.innerText()).includes('1 路超出时间范围，位置未变'));
+  await a.unroute(ioRoute);
+  await joint.getByText('单路查看', {exact:true}).first().click();
+  await a.locator('#logGrid').waitFor();
+  check('返回单路后阅读位仍在工具栏', await a.isVisible('.ws-head #alignWorkspace'));
+  await a.selectOption('#sessionPick', history);
+  await a.locator('#offlineState').filter({hasText:history}).waitFor();
+  check('改选单路直接装载，旧联合正文已释放', !await joint.locator('.joint-member').count()
+    && (await a.innerText('#lines-raw')).includes('demo run finished'));
+  const jointPath = '**/api/observe/joints/' + newest.joint_id;
+  let resolveJoint;
+  const waiting = new Promise(resolve => { resolveJoint = resolve; });
+  await a.route(jointPath, async route => { await waiting; await route.continue(); });
+  const started = a.waitForRequest(jointPath);
+  await a.click('#jointLoad');
+  await started;
+  await a.click('#sessionLoad');
+  const finished = a.waitForResponse(jointPath);
+  resolveJoint();
+  await finished;
+  await a.unroute(jointPath);
+  await poll(a);
+  check('迟到的联合结果不覆盖后选单路', !await joint.isVisible()
+    && (await a.innerText('#offlineState')).includes(history));
+  const missingPath = '**/api/observe/sessions/' + rows[0].session_id + '?content=none';
+  await a.route(missingPath, route => route.fulfill({status:404, json:{error:'成员文件缺失'}}));
+  await a.click('#jointLoad');
+  await joint.locator('.joint-member').first().waitFor();
+  check('单路证据缺失时仍显示其他路并说明失败', (await joint.innerText()).includes('读取失败')
+    && (await joint.innerText()).includes(markers[1]) && await joint.locator('.device-stage-body').count() === 1);
+  await a.unroute(missingPath);
+  await mode('auto');
+  await poll(a);
+  check('自动验证不混入设备容器', await a.isVisible('#logGrid') && !await a.isVisible('#deviceStages'));
+  await mode('live');
+  await poll(a);
+  check('回到实时保留独立草稿与后台回显', await drafts[0].inputValue() === 'draft-0'
+    && await drafts[1].inputValue() === 'draft-1' && (await pane(a, 1).innerText()).includes('live-during-review'));
+  await checkTimestamp(pane(a, 0).locator('[id^="pane-raw"]'), markers[0]);
+  for (const remaining of [1, 0]) {
+    const [response] = await Promise.all([a.waitForResponse(r => r.url().endsWith('/api/observe/disconnect')), a.click('#observeDisconnect')]);
+    const held = (await response.json()).observe.instances.filter(r => r.holding);
+    check('断开后服务端持有 ' + remaining + ' 路', held.length === remaining);
+    await Promise.all([poll(a), poll(b)]);
+    for (const page of [a,b]) {
+      check('剩余 ' + remaining + ' 路时恢复主窗口并同步发送权限 ' + (page === a ? 'A' : 'B'),
+        !await page.isVisible('#deviceStages') && await page.isVisible('#logGrid')
+        && await page.isEnabled('#observeCmdSend') === Boolean(remaining));
+      if (remaining) {
+        const index = rows.findIndex(r => r.session_id === held[0].session_id);
+        const text = await page.innerText('#lines-raw');
+        check('收起并排窗口后正文和下载都属于剩余会话 ' + (page === a ? 'A' : 'B'),
+          index >= 0 && text.includes(markers[index]) && !text.includes(markers[1-index])
+          && (await page.getAttribute('#download-raw', 'href')).includes(held[0].session_id), text);
+        await page.click('#terminal-raw');
+        const terminal = await page.innerText('#term-raw');
+        await page.click('#terminal-raw');
+        check('终端只投影剩余会话且不改行视图 ' + (page === a ? 'A' : 'B'),
+          terminal.includes(markers[index]) && !terminal.includes(markers[1-index])
+          && await page.innerText('#lines-raw') === text, terminal);
+      }
+    }
+  }
+}
+
+async function checkSingleContinuation(page) {
+  // EchoTransport 分次回吐。等待半行已经可见，确保后续字节走续行路径。
+  const emit = async hex => {
+    const state = await (await page.request.get(new URL('/api/state', url).href)).json();
+    const {instance_id, session_id, opens} = state.observe.instances.find(r => r.holding);
+    const res = await page.request.post(new URL('/api/observe/send', url).href, {
+      data: {view_mode:'live', instance_id, session_id, opens, mode:'text', text:'@@RAW ' + hex, line_ending:'crlf'},
+    });
+    if (!res.ok()) throw Error('fixture write failed: ' + res.status());
+  };
+  await emit('4b4545500d0a50415254'); // KEEP\r\nPART
+  const rows = page.locator('#lines-raw .log-line');
+  const partial = rows.filter({hasText:/^PART$/});
+  await partial.waitFor();
+  const stamp = await partial.getAttribute('data-time');
+  const index = await partial.getAttribute('data-src');
+  await rows.filter({hasText:/^KEEP$/}).evaluate(row => {
+    const range = document.createRange();
+    range.selectNodeContents(row);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+  });
+  await emit('085820590d0a'); // 退格覆盖 T，补齐本行
+  const done = rows.filter({hasText:/^PARX Y$/});
+  await done.waitFor();
+  const selected = await page.evaluate(() => getSelection().toString());
+  check('单路续写保留旧行选区、原行号与时间，退格接在半行后',
+    selected === 'KEEP' && stamp && await done.getAttribute('data-time') === stamp
+    && await done.getAttribute('data-src') === index && !await partial.count(), JSON.stringify({selected,stamp,index}));
+  await page.evaluate(() => getSelection().removeAllRanges());
+}
+
+async function checkCompactPorts(page, mode, width, logTop) {
+  const chips = await page.evaluate(() => {
+    const api = globalThis.PWLogWorkspace.observe;
+    const saved = api.sniffBlock();
+    const cards = ['confirmed','confirmed','confirmed','unknown','unknown','conflict','unqueryable']
+      .map((state,i) => ({port:'P'+i, num:i+1, software_version:"v1.2", available:i!==6, identity_state:state,
+        observation:{identity_fields:i<3 ? {project:'module-demo'} : {}}}));
+    try {
+      api.showSniffProgress({progress:{state:'running'}, partial:{cards,pending:[]}}, true);
+      const host = document.getElementById('sniffCards');
+      const rows = [...host.querySelectorAll('.sniff-card')];
+      return {visible:rows.filter(r => r.getBoundingClientRect().right <= host.getBoundingClientRect().right+1).length,
+        top:Math.round(document.getElementById('logWorkspace').getBoundingClientRect().top+scrollY),
+        widths:rows.map(r=>r.offsetWidth), heights:rows.map(r=>r.offsetHeight),
+        title:rows[0].title, aria:rows[0].querySelector('input').getAttribute('aria-label'),
+        names:rows.map(r=>r.innerText), disabled:rows.map(r=>r.querySelector('input').disabled)};
+    } finally { api.showSniffProgress(saved, false); }
+  });
+  check(mode + ' 单行端口紧凑排列且不移动日志 ' + width, chips.heights.every(h=>h>0 && h<=34)
+    && chips.widths.every(w=>w<190) && chips.visible >= (width>=1200 ? 5 : 2)
+    && chips.top === logTop, JSON.stringify({logTop, ...chips}));
+  check(mode + ' 无身份可选，冲突和不可用仍清晰', chips.names[3].includes('?') && !chips.disabled[3]
+    && chips.names[5].includes('冲突') && chips.names[6].includes('不可用') && chips.disabled[6], JSON.stringify(chips));
+  check(mode + ' 具名设备只显示端口和名称，版本可核对',
+    chips.names[0].replace(/\s/g, '') === 'P0module-demo' && chips.title.includes('v1.2')
+    && chips.aria?.includes('module-demo') && chips.aria.includes('v1.2'), JSON.stringify(chips));
+}
+
+async function checkObservationHistory(browser) {
+  const page = await browser.newPage({viewport:{width:1280,height:800}});
+  page.setDefaultTimeout(10000);
+  const id = "20250101-163000-live-demo";
+  const row = page.locator('#runsBody tr[data-history-id="' + id + '"]');
+  const rows = page.locator("#runsBody .history-row");
+  const open = async () => {
+    await page.goto(url);
+    await page.click('.mode-btn[data-mode="offline"]');
+    await page.locator("#historyTools").scrollIntoViewIfNeeded();
+    await page.locator("#historyCount").filter({hasText:"/2"}).waitFor();
+  };
+  try {
+    await open();
+    check("历史每页 20 条，旧记录不占首页", await rows.count() === 20 && !await row.count());
+    await page.click("#historyNext");
+    await row.waitFor();
+    await row.getByRole("button",{name:"收藏"}).click();
+    await row.getByText("命名",{exact:true}).click();
+    const edit = row.locator("input");
+    await edit.fill("现场 <A>");
+    await page.waitForTimeout(2200);
+    await edit.press("Enter");
+    check("名称按文本显示，编辑跨轮询不丢失且不打开会话",
+      await row.locator("strong").innerText() === "现场 <A>" && !(await page.innerText("#offlineState")).includes(id));
+    await open();
+    await page.click("#historyStars");
+    await row.waitFor();
+    check("刷新后可从收藏取回第二页记录", await rows.count() === 1 && await row.locator("strong").innerText() === "现场 <A>");
+    await page.fill("#historySearch","现场");
+    await page.fill("#historyDate","2025-01-01");
+    await page.getByText("没有匹配的记录",{exact:true}).waitFor();
+    await page.fill("#historyDate","2025-01-02");
+    await row.waitFor();
+    await page.fill("#historySearch","unmatched");
+    await page.getByText("没有匹配的记录",{exact:true}).waitFor();
+    await page.click("#historyReset");
+    for (const term of ["DEMO-0", "probe-0", id]) {
+      await page.fill("#historySearch",term);
+      await row.waitFor();
+      check("筛选历史 " + term, await rows.count() === 1);
+    }
+    await row.getByRole("button",{name:"取消收藏"}).click();
+    await row.getByText("改名",{exact:true}).click();
+    await row.locator("input").fill("");
+    await row.locator("input").press("Enter");
+    check("清除名称与收藏", !await row.locator("strong").count() && await row.locator('[aria-pressed="false"]').count() === 1);
+    await row.locator("a").first().click();
+    await page.locator("#offlineState").filter({hasText:id}).waitFor();
+    await page.locator('#sessionPick option[value="' + id + '"]').waitFor({state:"attached"});
+    check("旧记录回看后可在原下拉框定位", await page.locator('#sessionPick option[value="' + id + '"]').count() === 1);
+    await page.setViewportSize({width:390,height:844});
+    await page.locator("#historyTools").scrollIntoViewIfNeeded();
+    check("窄屏历史工具栏不撑宽页面", await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  } finally { await page.close(); }
+}
+
+async function checkHistoryLayout(browser, width) {
+  const page = await browser.newPage({viewport:{width, height:900}});
+  page.setDefaultTimeout(10000);
+  const id = '20260101-120000-demo-demo';
+  const measure = () => page.evaluate(() => {
+    const box = document.getElementById('logWorkspace').getBoundingClientRect();
+    return { top: box.top + scrollY, overflow: document.documentElement.scrollWidth - innerWidth };
+  });
+  try {
+    for (const failed of [false, true]) {
+      let release;
+      const gate = new Promise(resolve => { release = resolve; });
+      const pending = page.waitForRequest("**/api/runs/" + id);
+      await page.route('**/api/runs/' + id, async route => {
+        const response = await route.fetch();
+        const body = await response.json();
+        if (failed) {
+          body.report.result = 'FAIL';
+          body.report.failure_reason = '失败原因'.repeat(60);
+          Object.assign(body.report.steps[1], {status:'fail', detail:'长说明'.repeat(80) + 'END'});
+        }
+        await gate;
+        await route.fulfill({response, json:body});
+      }, {times:1});
+      let before;
+      try {
+        if (failed) await page.reload();
+        else await page.goto(url + '#run=' + id);
+        await pending;
+        await page.locator('#autoPanel').waitFor();
+        before = await measure();
+        check('历史返回前步骤不预判 ' + width,
+          await page.locator('#steps li[data-status="unknown"]').count() === 6);
+      } finally { release(); }
+      await page.locator('#runSub[data-result="' + (failed ? 'FAIL' : 'PASS') + '"]').waitFor();
+      await waitForText(page, 'lines-raw', 'demo run finished', 5000);
+      if (failed) {
+        const message = page.locator('#runMessage').filter({hasText:'失败原因'});
+        await message.waitFor();
+        check('失败原因可读到末尾 ' + width, await message.evaluate(el => {
+          el.scrollTop = el.scrollHeight;
+          return el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+        }));
+        const readable = await page.locator('#steps li[data-status="fail"] .step-detail').evaluate(el => {
+          el.scrollTop = el.scrollHeight;
+          return el.textContent.endsWith('END') && el.clientHeight > 0
+            && el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+        });
+        check('长步骤说明可读到末尾 ' + width, readable);
+      }
+      const after = await measure();
+      await page.waitForResponse(r => new URL(r.url()).pathname === '/api/state');
+      const polled = await measure();
+      const metrics = JSON.stringify({width,failed,before,after,polled});
+      console.log('自动验证历史位置 ' + metrics);
+      check('历史步骤和结果加载不移动日志 ' + width + (failed ? ' 失败' : ' 通过'),
+        [after,polled].every(m => m.top === before.top && m.overflow <= 2)
+        && await page.locator('#steps li:visible').count() === 6, metrics);
+      await shot(page, 'auto-history-' + width + (failed ? '-fail' : '-pass') + '.png');
+    }
+  } finally { await page.close(); }
+}
+
+async function checkAutoPorts(browser, width) {
+  const page = await browser.newPage({ viewport: { width, height: 900 } });
+  const runs = [];
+  page.on('request', r => { if (new URL(r.url()).pathname === '/api/run') runs.push(r.url()); });
+  try {
+    // 前面的实时测试可留下会话。显式加载同一份历史，等步骤栏就绪再测嗅探。
+    await page.goto(url + '#run=20260101-120000-demo-demo');
+    await waitForText(page, 'lines-raw', 'demo run finished', 5000);
+    const top = () => page.locator('#logWorkspace').evaluate(el => Math.round(el.getBoundingClientRect().top + scrollY));
+    const before = await top();
+    await page.click('#sniffBtn');
+    await page.locator('#sniffCards .sniff-card:not(.pending) input:enabled').nth(1).waitFor();
+    await page.waitForFunction(() => !document.getElementById('sniffBtn').disabled);
+    await checkCompactPorts(page, 'auto', width, before);
+    const card = await cardByPort(page, declaredPort);
+    await card.click();
+    await page.waitForResponse(r => new URL(r.url()).pathname === '/api/state');
+    check('自动验证选口刷新后保留目标且不启动 ' + width,
+      await card.locator('input').isChecked() && (await page.innerText('#portStatus')).includes(declaredPort)
+      && !runs.length && await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2));
+    await shot(page, 'auto-ports-' + width + '.png');
+  } finally { await page.close(); }
+}
+
+async function checkLiveIdentity(browser, width = 1280) {
+  const page = await browser.newPage({ viewport: { width, height: 900 } });
+  page.setDefaultTimeout(12000);
+  const position = () => page.evaluate(() => {
+    const top = id => Math.round(document.getElementById(id).getBoundingClientRect().top + scrollY);
+    return { logs: top('logWorkspace'), input: top('observeCmdInput'),
+      overflow: document.documentElement.scrollWidth - innerWidth };
+  });
+  try {
+    await page.goto(url);
+    await page.waitForResponse(r => new URL(r.url()).pathname === '/api/state');
+    await page.click('.mode-btn[data-mode="live"]');
+    const initial = await position();
+    await page.click('#sniffBtn');
+    await page.locator('#sniffCards .sniff-card:not(.pending) input:enabled').nth(1).waitFor();
+    const card = await cardByPort(page, declaredPort);
+    check('端口选择区保留嗅探依据且不重复常驻状态',
+      !(await card.innerText()).includes('嗅探已回应') && (await card.getAttribute('title')).includes('嗅探已回应'));
+    await checkCompactPorts(page, 'live', width, initial.logs);
+    await pickCard(page, card, '复核身份');
+    const picked = await position();
+    await page.click('#observeConnect');
+    await page.waitForFunction(() => document.getElementById('observeState').dataset.state === 'connected'
+      && document.getElementById('identChip').textContent === '项目与构建号一致', null, {timeout:6000});
+    check('单设备默认直接在原始串口输入', await page.isVisible('#pane-raw #observeCmdInput'));
+    await page.locator('#observeCmdInput').waitFor();
+    const online = await position();
+    if (width <= 640) {
+      const firstPane = await page.locator('#logGrid .log-pane:visible').evaluateAll(panes =>
+        panes.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0]?.id);
+      check('窄屏单路优先显示原始串口', firstPane === 'pane-raw', firstPane);
+    }
+    if (width >= 1280) {
+      const rails = await page.locator('#logGrid .log-pane[data-collapsed="1"]:visible')
+        .evaluateAll(nodes => nodes.map(el => el.offsetWidth));
+      check('折叠标签留足标题宽度', rails.every(w => w >= 24), JSON.stringify(rails));
+      const sendBottom = await page.locator('#observeCmdSend').evaluate(el => el.getBoundingClientRect().bottom + scrollY);
+      check('桌面首屏可直接发送', sendBottom <= page.viewportSize().height, String(sendBottom));
+    }
+    await page.click('#liveTestsMenu summary');
+    check('主动打开受控用例不挤动工作台', await page.isVisible('#liveTestPanel')
+      && await page.locator('#liveTestPanel').evaluate(el => el.offsetWidth > 240)
+      && (await position()).logs === online.logs);
+    await page.keyboard.press('Escape');
+    await shot(page, 'live-stable-' + width + '.png');
+    check('连接后不自动展开诊断、测试和成功消息', !await page.isVisible('#diskLine')
+      && !await page.isVisible('#liveTestCases') && !await page.isVisible('#observeMessage'));
+    await page.click('#identDetailBtn');
+    check('无解码能力不会误报字典不匹配', !await page.isVisible('#identDict')
+      && await page.innerText('#identDecode') === '解码不适用');
+    check('详情披露复核范围', (await page.innerText('#identDetail')).includes('未核验构建产物'));
+    const detail = await position();
+    await page.click('#identDetailBtn');
+    await page.route('**/api/observe/send', route => route.fulfill({status:409,
+      json:{error:'模拟串口写入失败' + '很长的诊断说明'.repeat(65)}}), {times:1});
+    await page.fill('#observeCmdInput', 'test');
+    await page.press('#observeCmdInput', 'Enter');
+    await waitForText(page, 'observeMessage', '发送失败', 4000);
+    const error = await position();
+    check('发送失败仍有可见原因', await page.isVisible('#observeMessage'));
+    await page.fill('#observeCmdInput', 'try-again');
+    await page.press('#observeCmdInput', 'Enter');
+    await waitForText(page, 'lines-raw', 'try-again', 5000);
+    const sent = await position();
+    check('成功后保留日志并撤销上次发送错误', !await page.isVisible('#observeMessage'));
+    check('发送与失败不挤动输入框', online.input === error.input && online.input === sent.input,
+      JSON.stringify({online,error,sent}));
+    await page.fill('#observeCmdInput', 'draft');
+    await page.waitForResponse(r => new URL(r.url()).pathname === '/api/state');
+    check('轮询保持草稿和输入焦点', await page.inputValue('#observeCmdInput') === 'draft'
+      && await page.locator('#observeCmdInput').evaluate(el => document.activeElement === el));
+    if (width >= 1200) {
+      await checkTimestamp(page.locator('#pane-raw'), 'try-again');
+      await checkReading(page, page.locator('#logGrid'));
+      await checkSingleContinuation(page);
+    }
+    await page.click('#observeDisconnect');
+    await waitForText(page, 'identChip', '上次连接', 5000);
+    const offline = await position();
+    const stages = {initial,picked,online,detail,error,sent,offline};
+    console.log('实时观察布局', width, JSON.stringify(stages));
+    check('各状态保持工作台顶边且页面无横向溢出 ' + width,
+      Object.values(stages).every(s => s.logs === picked.logs && s.overflow <= 1), JSON.stringify(stages));
+    check('断开后计数悬停保留上次会话来源',
+      /上次会话.*TX [1-9]\d* B.*RX [1-9]\d* B/.test(await page.getAttribute('#observeCounters', 'title')));
+  } finally { await page.close(); }
+}
+
+async function checkFlashConsent(browser) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5500);
+  const requests = [];
+  page.on('pageerror', e => console.log('自动验证页面异常', e.message));
+  page.on('request', r => {
+    if (new URL(r.url()).pathname === '/api/run') requests.push(r.postDataJSON());
+  });
+  try {
+    await page.goto(process.env.PW_E2E_FLASH_URL);
+    await page.click('.mode-btn[data-mode="auto"]');
+    await page.click('#moreToggle');
+    await page.check('#flashConfirm');
+    await page.waitForResponse(r => new URL(r.url()).pathname === '/api/state');
+    check('等待状态刷新不消耗本次覆盖授权', await page.isChecked('#flashConfirm'));
+    await page.click('#startRun');
+    await page.locator('#riskDialog[open]').waitFor();
+    await page.click('#riskCancel');
+    check('取消本次烧录后零请求且需重新勾选', !requests.length && !await page.isChecked('#flashConfirm'));
+    await page.click('#startRun');
+    check('不重新勾选不能再次进入烧录确认', !requests.length && !await page.isVisible('#riskDialog'));
+    await page.check('#flashConfirm');
+    await page.click('#startRun');
+    await page.locator('#riskDialog[open]').waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('#riskDialog').waitFor({state:'hidden'});
+    check('Esc 取消也不发送或保留授权', !requests.length && !await page.isChecked('#flashConfirm'));
+    await page.check('#flashConfirm');
+    await page.click('#startRun');
+    const [response] = await Promise.all([
+      page.waitForResponse(r => new URL(r.url()).pathname === '/api/run'),
+      page.click('#riskOk'),
+    ]);
+    check('真实 Web 入口只提交一次双确认且不复用勾选', response.status() === 202
+      && requests.length === 1 && requests[0].confirm_flash === true && requests[0].allow_overwrite === true
+      && !await page.isChecked('#flashConfirm'), String(response.status()));
+  } finally { await page.close(); }
+}
+
 async function launchBrowser() {
   const attempts = [
     ['playwright 自带 Chromium', {}],
@@ -3322,8 +4468,20 @@ async function launchBrowser() {
     process.exit(0);
   }
   try {
+    await checkObservationHistory(browser);
+    await checkRowBytes(browser);
+    await checkQuickFirstUse(browser);
     await runDesktop(browser);
     await runNarrow(browser);
+    await checkIndependentDevices(browser);
+    await checkLiveIdentity(browser);
+    await checkLiveIdentity(browser, 390);
+    await checkHistoryLayout(browser, 1280);
+    await checkHistoryLayout(browser, 390);
+    await checkAutoPorts(browser, 1280);
+    await checkAutoPorts(browser, 390);
+    await checkFlashConsent(browser);
+    await checkQuickCommands(browser);
   } finally {
     await browser.close();
   }
@@ -3336,7 +4494,7 @@ async function launchBrowser() {
     + '断开重连 / 三种模式 / 布局不溢出）');
   process.exit(0);
 })().catch((error) => {
-  console.log('FAIL 浏览器 E2E 抛出异常：' + (error && error.message));
+  console.log('FAIL 浏览器 E2E 抛出异常：' + (error && error.stack));
   console.log('RESULT: 1 条失败 —— 浏览器 E2E 抛出异常');
   process.exit(1);
 });

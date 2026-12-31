@@ -27,6 +27,16 @@ from pathlib import Path
 import subprocess
 import sys
 
+# ⚠️ Windows 控制台默认是 GBK（cp936）：子进程输出按 UTF-8 解出来以后，再 `print`
+#    回去会因为 `⇒` / `—` 这类字符抛 UnicodeEncodeError。真机量到的后果是
+#    **一次"检查失败"变成一段 traceback** —— 真正的那几行结论全被吞了。
+#    所以这里把两个流显式换成 UTF-8（替换式解码，绝不因为一个字符中断汇总）。
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, OSError):  # pragma: no cover - 老解释器 / 被重定向到不支持的对象
+        pass
+
 ROOT = Path(__file__).resolve().parent.parent
 TOOLS_DIR = ROOT / "tools"
 
@@ -68,7 +78,13 @@ def main() -> int:
         (f"参考适配：{path.stem}", [sys.executable, str(path)])
         for path in sorted((ROOT / "tests").glob("test_*_target.py"))
     )
+    # Target scenarios use fake contexts only, never physical devices.
+    scripts.extend(
+        (f"目标用例：{name}", [sys.executable, str(ROOT / "tests" / name)])
+        for name in ("test_telink_uart_tests.py", "test_telink_i2s_tests.py", "test_telink_project_tests.py")
+    )
     # Web 验收（需求 §6.8/§6.9/§6.10/§6.11）：与上面几项一样是**必绿**入口。
+    scripts.append(("证据与资源", [sys.executable, str(ROOT / "tests" / "test_integrity.py")]))
     scripts.append(
         ("Web 验收", [sys.executable, str(ROOT / "tests" / "test_web_acceptance.py")])
     )

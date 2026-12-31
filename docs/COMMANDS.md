@@ -111,6 +111,8 @@ python tools\hwops.py [全局开关] [子命令] [子命令开关]
 | `python tests\test_stm32_target.py` / `test_esp32_target.py` | 参考适配的契约测试 |
 | `python tests\target_contract_harness.py` | 共用夹具的自检 |
 | `python tests\test_web_acceptance.py` | Web 验收：页面 / 静态资源 / 三种模式 / 历史回放 / 嗅探 / 连接生命周期 / 空候选口 / 未知身份 / 串口参数 / 公共传输实现与失败面（无需硬件与 pyserial） |
+| `python tests/raw_bytes_perf.py --output artifacts/row-bytes --rounds 3 --rate 100 --seconds 10` | Windows、Node 和 Playwright。两路模拟串口，五种查看状态，按组保留会话和采样。每次使用新目录 |
+| `python tests/raw_bytes_perf.py --output artifacts/row-repeat --repeat --rounds 1 --seconds 3` | 同一页面固定日志，反复展开五行后全部收起，共 20 次，随后复核收数 |
 | `python tests\test_repo_hygiene.py` | 仓库卫生：随发布的文本文件不许带 UTF-8 BOM |
 | `python tests\browser_e2e.py` | **真实浏览器** E2E：桌面 1280×800 + 窄屏 390×844（嗅探 / 选择 / 连接 / 终端收发 / 断开重连 / 三种模式）。需本机有 `node` + `playwright`；没有就如实打 `SKIP`（`run_all` 会把它单独记成跳过，**不算通过**） |
 
@@ -129,6 +131,10 @@ python tools\hwops.py [全局开关] [子命令] [子命令开关]
   能收发、能断开重连**（“通用串口”，没有身份与能力声明）—— 适配是**增强**，不是使用前置条件；
 - 基础串口参数（波特率 / 数据位 / 校验位 / 停止位）在**打开之前**设上去，非法值当场 400；
 - 普通模式是**只读**的：不构建、不烧录、不动调制线；嗅探不抢占已连接的口。
+
+两台设备的波特率不同时，在实时观察中勾选两张卡片，从「配置设备」依次选择端口并填写各自的参数，然后点「连接」。连接进行中可以继续观察已经在线的设备。要追加一台，勾选新设备再点「连接」，已经打开的口会保持原样。
+
+两路同时采集时，两个浏览器页面可以分别切看各自的设备。断开一路后，另一台继续采集。恢复到两路时，可以在离线诊断中找到恢复后的联合记录。若旧实例对应的端口已经被新实例占用，重连会说明占用原因，两路已有连接保持原样。
 
 ## 5. `tools/webconsole/platform_boundary.py`
 

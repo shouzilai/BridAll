@@ -96,6 +96,113 @@ function buildLineNode(source, item) {
 
 /* 只推模型、不建 DOM：宿主回归用它驱动与浏览器完全相同的判定。 */
 
+// 尾块保持挂载以接收续行。只在换行且一条源行对应一个节点时回收整块。
+const BLOCK_ROWS = 96;
+let rawWindow = null;
+
+function createRawWindow(source) {
+  const host = source.el;
+  const gaps = new Map();
+  let selecting = false;
+
+  // 占位只保存绝对行号和高度。裁剪会移动 baseIndex，恢复时必须重新换算下标。
+  function restore(block) {
+    const gap = gaps.get(block);
+    if (!gap) return;
+    const fragment = document.createDocumentFragment();
+    for (let i = 0; i < gap.heights.length; i += 1) {
+      const index = gap.start + i - source.baseIndex;
+      const item = visibleItem(source, index, null);
+      fragment.appendChild(buildLineNode(source, item));
+    }
+    block.appendChild(fragment);
+    block.style.height = "";
+    gaps.delete(block);
+  }
+
+  function park(block) {
+    if (!block.firstElementChild || block === host.lastElementChild || !block.offsetHeight) return;
+    // 定位标记随行保留，下一次定位会先清掉旧标记并重新观察。
+    if (block.querySelector('[data-hit="1"], .byte-detail')) return;
+    const start = Number(block.firstElementChild.dataset.src);
+    const heights = Array.from(block.children, row => row.offsetHeight);
+    gaps.set(block, { start, heights });
+    block.style.height = block.offsetHeight + "px";
+    block.replaceChildren();
+  }
+
+  const observer = new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) {
+      if (target.parentElement !== host) continue;
+      if (isIntersecting || selecting) restore(target);
+      else park(target);
+    }
+  }, { root: host, rootMargin: "1000px 0px" });
+
+  function showAll() {
+    for (const block of gaps.keys()) restore(block);
+  }
+
+  function observeBlocks() {
+    observer.disconnect();
+    for (const block of host.children) {
+      if (block !== host.lastElementChild) observer.observe(block);
+    }
+  }
+
+  // 原生拖选和“全选本窗口”都需要跨块的真实文本。保留现有选区端点所在的节点。
+  function selectionChanged() {
+    const selection = document.getSelection();
+    const active = Boolean(selection && !selection.isCollapsed && selection.containsNode(host, true));
+    if (active === selecting) return;
+    selecting = active;
+    if (active) showAll();
+    else observeBlocks();
+  }
+  document.addEventListener("selectionchange", selectionChanged);
+  selectionChanged(); // 第一块写满之前，用户可能已经开始拖选。
+
+  function trimGap(block) {
+    const gap = gaps.get(block);
+    if (!gap) return null;
+    const count = Math.min(source.baseIndex - gap.start, gap.heights.length);
+    if (count <= 0) return 0;
+    gap.start += count;
+    gap.heights.splice(0, count);
+    if (gap.heights.length) {
+      block.style.height = gap.heights.reduce((sum, h) => sum + h, 0) + "px";
+    } else {
+      observer.unobserve(block);
+      gaps.delete(block);
+      block.remove();
+    }
+    return count;
+  }
+  return {
+    observer, trimGap, showAll,
+    prepareRows(el) {
+      if (el !== host) return;
+      showAll();
+      observeBlocks();
+    },
+    dispose() {
+      document.removeEventListener("selectionchange", selectionChanged);
+      observer.disconnect();
+      gaps.clear();
+    },
+  };
+}
+
+function disposeRawWindow() {
+  rawWindow?.dispose();
+  rawWindow = null;
+}
+
+function plainView(view) {
+  return !view.query && !view.dedupe && !view.exclude && !view.errorsOnly
+    && view.level === "all" && view.module === "all";
+}
+
 /* 只追加：既有节点（连同其中的选区）一个都不碰。
  * 过滤与折叠也走这条路 —— 被过滤掉的行根本不生成节点。 */
 function renderPending(store, id) {
@@ -104,6 +211,9 @@ function renderPending(store, id) {
   if (!host || source.rendered >= source.lines.length) return 0;
   const view = source.view;
   const fragment = document.createDocumentFragment();
+  const grouped = id === "raw" && deps.groupRaw?.(store) && view.wrap && plainView(view)
+    && typeof IntersectionObserver === "function";
+  let block = grouped ? host.lastElementChild : null;
   let appended = 0;
   for (let index = source.rendered; index < source.lines.length; index += 1) {
     const item = visibleItem(source, index, view.tail);
@@ -114,7 +224,16 @@ function renderPending(store, id) {
       continue;
     }
     item.node = buildLineNode(source, item);
-    fragment.appendChild(item.node);
+    if (grouped && (!block || !block.classList.contains("log-block") || block.childElementCount >= BLOCK_ROWS)) {
+      if (block) {
+        if (!rawWindow) rawWindow = createRawWindow(source);
+        rawWindow.observer.observe(block);
+      }
+      block = document.createElement("div");
+      block.className = "log-block";
+      fragment.appendChild(block);
+    }
+    (block || fragment).appendChild(item.node);
     if (acceptItem(view, item, source.baseIndex + index)) appended += 1;
   }
   host.appendChild(fragment);
@@ -145,6 +264,7 @@ function renderView(store, id) {
   // 【卡片窗】的正文不是行，行机制整个跳过它（内容由 `renderStepCards()` 自己画）：
   // 否则随便一次行重建都会把这一窗清成一片空白 —— 而“空白”看起来就像“测试没跑”。
   if (SOURCE_BY_ID[id] && SOURCE_BY_ID[id].cards) return 0;
+  if (id === "raw") disposeRawWindow();
   if (source.el) source.el.textContent = "";
   resetView(store, id);
   const appended = renderPending(store, id);
@@ -153,6 +273,31 @@ function renderView(store, id) {
   // 两套画法共用同一份视图状态，不能一边变了另一边停在旧画面上。
   if (id === "raw" && terminalOn()) renderTerminalNow();
   return appended;
+}
+
+// 续写可能包含退格或回车，按整行重算显示文本。普通视图无需触碰其他行的选区。
+function renderContinuation(store, id) {
+  if (!isAttached(store)) return;
+  const source = store.sources[id];
+  const { el, view } = source;
+  if (!el) return;
+  const index = source.lines.length - 1;
+  const absolute = source.baseIndex + index;
+  const node = view.tail?.node;
+  if (plainView(view) && node?.dataset.src === String(absolute) && el.contains(node)) {
+    view.tail.text = source.lines[index];
+    appendLineBody(node, view.tail.text, null);
+    const time = lineTimeLabel(source, absolute, view.tail.text);
+    if (time) node.dataset.time = time + " ";
+    else delete node.dataset.time;
+    if (source.followTail) el.scrollTop = el.scrollHeight;
+    if (id === "raw" && terminalOn()) renderTerminalNow();
+    return;
+  }
+  // 过滤、命中和折叠结果可能改变，沿用整窗重算。
+  const top = el.scrollTop;
+  renderView(store, id);
+  if (!source.followTail) el.scrollTop = top;
 }
 
 /* 整体装载（历史 run、切换 run、清空）时才允许清空重建。 */
@@ -191,8 +336,22 @@ function dropOldestNodes(source) {
   const host = source.el;
   if (!host) return 0;
   let removed = 0;
-  while (host.firstChild && Number(host.firstChild.dataset.src) < source.baseIndex) {
-    host.removeChild(host.firstChild);
+  while (host.firstChild) {
+    const first = host.firstChild;
+    const trimmed = rawWindow?.trimGap(first);
+    if (trimmed != null) {
+      if (!trimmed) break;
+      removed += trimmed;
+      continue;
+    }
+    const parent = first.classList?.contains("log-block") ? first : host;
+    const index = Number(parent.firstChild.dataset.src);
+    if (!Number.isFinite(index) || index >= source.baseIndex) break;
+    parent.removeChild(parent.firstChild);
+    if (parent !== host && !parent.firstChild) {
+      rawWindow?.observer.unobserve(parent);
+      parent.remove();
+    }
     removed += 1;
   }
   return removed;
@@ -238,7 +397,9 @@ function settle(store, id, added) {
 
     return Object.freeze({
       appendLineBody, buildLineNode, dropOldestNodes, highlighted, lineTimeLabel, pruneViewState,
-      rebuildSource, renderPending, renderView, settle, showEmptyHint,
+      rebuildSource, renderContinuation, renderPending, renderView, settle, showEmptyHint, disposeRawWindow,
+      prepareSelection: id => { if (id === "raw") rawWindow?.showAll(); },
+      prepareRows: el => rawWindow?.prepareRows(el),
     });
   }
 

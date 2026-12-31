@@ -241,6 +241,10 @@ function wireFloatingControls(store) {
     });
     const head = document.querySelector("#logWorkspace .ws-head");
     if (head) observer.observe(head);
+    for (const id of ["workbar", "deviceStages", "logGrid"]) {
+      const node = $(id);
+      if (node) observer.observe(node);
+    }
     // 窗口头也会因为字号、折叠、标题换行而变高变矮：同样是量一次不够。
     for (const id of SOURCE_IDS) {
       const paneHead = document.querySelector(`#pane-${id} .pane-head`);
@@ -254,8 +258,10 @@ function wireFloatingControls(store) {
     }
     // 解码窗的底栏（常驻说明 + 命令输入行）同属这一类：说明行是按状态出现的、命令行还能被拖高，
     // 量一次就不管 ⇒ 正文多吃几十像素 ⇒ 四窗底边掉到屏幕外面（`--pane-foot-h` 的唯一保鲜处）。
-    const foot = $("paneFootDecoded");
-    if (foot) observer.observe(foot);
+    for (const id of ["paneFootRaw", "paneFootDecoded"]) {
+      const foot = $(id);
+      if (foot) observer.observe(foot);
+    }
   }
   syncGeometryVariables();
   // 全文搜索的结果列表与历史运行那一窗，用**同一套**滚轮边界处理（PW-UX-001 第 1/3 条）。
@@ -563,6 +569,7 @@ function wirePaneRails(store) {
     const source = store.sources[id];
     if (!source || !source.pane) continue;
     const pane = source.pane;
+    edgeWheelTarget(pane);
     const isRail = () => pane.dataset.collapsed === "1";
     pane.addEventListener("click", (event) => {
       if (!isRail()) return;
@@ -598,8 +605,8 @@ function wirePaneRails(store) {
   grid.addEventListener("dblclick", (event) => {
     const row = event.target.closest ? event.target.closest(".pane-row") : null;
     if (!row) return;
-    // 工具栏里全是按钮：双击按钮不该把窗口收掉（那是用户想点它）。
-    if (event.target.closest("button, a, input, select, label")) return;
+    // 按钮和选项面板（含留白）都不属于标题行的折叠手势。
+    if (event.target.closest("button, a, input, select, label, .pane-menu")) return;
     const pane = row.closest(".log-pane");
     if (!pane || pane.dataset.collapsed === "1") return;     // 标签有自己的处理
     /* ⚠️ 窗口名读 `data-source`：额外工作区的 pane id 带命名空间（`pane-raw--inst-2`），

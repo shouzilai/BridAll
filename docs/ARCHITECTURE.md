@@ -3,26 +3,27 @@
 > 权威来源是代码里的 `tools/webconsole/platform_boundary.py`（它同时是**机器检查**的数据源）。
 > 本文只解释它，不复制它的表。
 
-## 1. 三层
+## 1. 工程职责与模块分组
 
 ```text
 core            平台核心：契约、编排、检查、脚手架、假工具、台架、体检模型、边界自述
-target-*        目标适配：这块板 / 这套工具链的知识（工具、命令、判据、故障、身份协议）
+target-*        目标适配与随目标交付的项目包（职责见第 7 节）
 ```
 
 依赖方向只能是 **core ← target**。core 里出现目标知识就是边界破了，而这条**有机器判据**：
 
 | 判据 | 挡的是什么 |
 | --- | --- |
-| `module_layer_problems()` | 新模块没在分层表里登记（"没人知道它属于谁"） |
+| `module_layer_problems()` | 模块未登记，或已登记的文件缺失 |
 | `scope_problems()` | core 模块 import 了目标层模块（唯一口子：`COMPOSITION_MODULES`） |
 | `token_hit_problems()` | core 的**代码**里出现目标层字面量（工具名 / 芯片族名） |
+| `orchestration_problems()` | 编排模块被移出核心、列入豁免、无法解析或出现目标知识 |
 
-跑一次就看到结论：
+快照与构建清单保留既有工具路径键。兼容范围仅限输出键，条件判断和命令参数仍受检查。
 
 ```powershell
 python tools\webconsole\platform_boundary.py
-python tools\hwops.py check          # `Core 泄漏` 那一项就是上面三条
+python tools\hwops.py check          # `Core 泄漏` 那一项使用同一组判据
 ```
 
 ## 2. core 里有什么
@@ -79,3 +80,8 @@ BUILD ──> FLASH ──> VERIFY_IDENTITY ──> DEBUG_CHECK ──> PASS
 
 硬件卡住时报错**每次措辞都不一样**，而处置**只有一条**。挂在措辞上等于没有熔断；
 挂在"适配器 + 故障码"上，才能真正做到"两次之后停下来让人处理"。
+
+
+## 7. 测试用例与项目包
+
+Core管理执行契约、资源闸门、阶段、结果和证据；设备命令、二进制格式和判据由目标项目包提供。多个用例模块在项目包装配处组合，彼此不互相导入。新增项目用例不应要求修改Core或前端；只有缺少通用执行能力时才扩展契约，并提供无硬件回归。固件SDK提供设备端能力，宿主测试脚本在目标项目包维护；本机端口及真实运行证据各归其位。具体范围与不覆盖内容见各目标README，不把数字流检查等同于实际通话验收。

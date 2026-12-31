@@ -225,6 +225,7 @@ async function copyView(id) {
 function selectAllInPane(id) {
   const source = app.log.sources[id];
   if (!source || !source.el) return;
+  hooks.prepareSelection?.(id);
   const selection = window.getSelection();
   const range = document.createRange();
   range.selectNodeContents(source.el);
@@ -290,7 +291,7 @@ function setFindFolded(store, id, folded, { persist = true } = {}) {
   const source = store.sources[id];
   if (!source) return;
   source.view.folded = !!folded;
-  if (source.view.folded) source.menuOpen = false;   // 选项面板在那一行里，不能留个孤儿开着
+  if (source.view.folded) source.menuOpen = false;
   if (persist) {
     app.prefs.folded = { ...app.prefs.folded, [id]: source.view.folded };
     // 用户自己按过 ⇒ 从此“默认收起”那条不再插手（同 `layoutTouched` 的形状）。

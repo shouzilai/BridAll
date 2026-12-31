@@ -58,8 +58,13 @@ function renderRunProgress(run, steps) {
 }
 
 async function refreshState() {
+  // SSE may advance while this HTTP snapshot is in flight. Compare against
+  // the cursor at dispatch, never the newer cursor at response time.
+  const requestedSeq = app.lastSeq;
   try {
+    const viewAtRequest = app.observe?.instance_id;
     const state = await getJson("/api/state");
+    if (viewAtRequest !== app.observe?.instance_id) return;
     const buildMovedReason = noteBuild(state.build);
     /* ⚠️ 用户实测（2026-10-17）：服务重启后总线序号**从头开始**，而页面的 `app.lastSeq`
      * 还停着重启前那个大数 ⇒ `handleEvent()` 里 `event.seq <= app.lastSeq` 把之后**每一条**
@@ -67,7 +72,7 @@ async function refreshState() {
      * （刷新一下又全对，所以特别难认）。两条判据任一条成立就当换了新总线：
      * ① 构建戳说进程换了；② 广播水位比我的游标还低（序号回退）。 */
     const watermarkSeq = Number((state.broadcast || {}).seq) || 0;
-    if (buildMovedReason === "restart" || app.lastSeq > watermarkSeq) rebaseEventCursor();
+    if (buildMovedReason === "restart" || requestedSeq > watermarkSeq) rebaseEventCursor();
     // 设备登记要在手上：`updateButtons()` 里判断"实时观察会不会挡住这次 run"要用它
     // （每个目标的 device_key → 那块板的口）。
     app.devices = Array.isArray(state.devices) ? state.devices : [];
@@ -77,12 +82,12 @@ async function refreshState() {
     // 需求 §12.3：进度只读服务端那份快照（本函数每 2 s 跑一遍，**不发**任何动作）。
     // ⚠️ 它同时负责把**逐口已经问完的卡片**画出来（`sniff.partial`）—— 于是不再单独
     //    调一次 `renderSniffCards()`（那会把同一批卡片每 2 s 重建两遍）。
-    renderSniffProgress();
     // 采集窗口的生效区间（）：输入框的 min/max 跟着 core 走。
     app.observeLimits = state.observe_limits || {};
     renderRunCatalog(state.web_catalog, Boolean(app.webCatalog));
     app.platformAssemblies = (state.platform && state.platform.assemblies) || [];
     renderObserve(state.observe);
+    renderSniffProgress();   // 端口占用与本次快照同步，不能继承上一次嗅探的占用状态。
     // ：这一路不解码时把解码窗默认收成标签。
     // ⚠️ 放在**这里**（每次状态刷新必经，且在 catalog 更新之后）而不是 `renderDecodeWhy()` 里：
     //    那个函数只画“解码窗底那一行说明”，它在这条路径上不一定被调到 —— 我第一版放在那里，
@@ -241,21 +246,32 @@ function updateButtons() {
     const combo = app.observeCombo || { available: false, note: "", firmware_id: "", usable: false };
     const card = app.selectedCard;
     const portOk = Boolean(card) && card.available !== false;
-    connect.disabled = !live || holding || app.running || !card || !portOk;
+    const activePorts = new Set((observe.instances || []).filter(r => r.holding).map(r => r.port));
+    const selected = app.selectedCards || [];
+    const pending = selected.filter(c => !activePorts.has(c.port));
+    const allConnected = selected.length > 0 && !pending.length;
+    connect.textContent = selected.length > 1 && pending.length ? `连接 ${pending.length} 台` : "连接";
+    connect.disabled = !live || allConnected || app.running || !card || !portOk;
     connect.title = app.running
       ? "自动验证正在占用串口：等它结束或先取消"
-      : holding ? "已经连接：要换设备请先断开"
+      : allConnected ? "所选端口已由实时观察持有，交给其他工具前请先断开"
         : !card ? "先在设备卡片里选一个通信口（没检测过就点一次「嗅探」）"
           : !portOk
             ? `${card.port} 现在不能连接：${card.available_reason || "这个口不可用"}`
+            : selected.length > 1 ? `将连接：${pending.map(c => c.port).join("、")}`
             : `连到 #${card.num} ${card.port}`
               + (combo.firmware_id ? `（按实测身份：${combo.firmware_id}）` : "");
   }
-  if ($("observeDisconnect")) $("observeDisconnect").disabled = !live || !holding;
+  const disconnect = $("observeDisconnect");
+  if (disconnect) {
+    disconnect.disabled = !live || !holding;
+    disconnect.title = holding ? `只断开当前设备 ${observe.device?.port || observe.port || ""}` : "当前没有连接";
+  }
   const again = $("observeReconnect");
   if (again) {
-    again.disabled = !live || app.running || !(observe.target || observe.device);
-    again.title = app.running
+    const pendingRelease = observe.state === "release_failed";
+    again.disabled = !live || app.running || pendingRelease || !(observe.target || observe.device);
+    again.title = pendingRelease ? "请先重试断开" : app.running
       ? "自动验证正在占用串口：等它结束"
       : "关闭并重新打开串口：不复位、不清设备数据；成功后自动查询身份";
   }
@@ -281,6 +297,7 @@ function updateButtons() {
   }
   // 窗口内直敲：没连着就不把键盘给窗口（没设备可收字节）；连着时窗口自己的状态说了算。
   if (!captureConnected()) releaseCapture();
+  hooks.refreshQuick();
   //  / D8：端口/身份就绪那一格要跟着“选中的卡片 / 撞不撞口”一起动。
   // 它由状态轮询、切模式、选卡片三处驱动 —— 放在 `updateButtons()` 末尾就只算一处。
   renderPortStatus();

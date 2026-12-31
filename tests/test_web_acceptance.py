@@ -241,10 +241,101 @@ def check_demo_pages() -> None:
     console_server.use_demo_data(False)
 
 
+def live_route(observe):
+    return {"instance_id": observe["instance_id"], "view_mode": "live",
+            "session_id": observe["session"]["session_id"], "opens": observe["session"]["opens"]}
+
+
+def check_serial_fault_recovery() -> None:
+    """模拟长时间持有后的静默、驱动读失败、释放失败与显式恢复。"""
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        bench_setup.install_from(root=root, environ={})
+        fake = FakeTransport({}, enumerated=(PORT_GENERIC,))
+        assembly = console_server.build_live_assembly(
+            root / "runs", sessions_dir=root / "ses", imports_dir=root / "imp",
+            transport=fake.as_transport(), sniff_dir=root / "sniff",
+        )
+        running = Running(assembly)
+        def post(action, body):
+            return running.call("POST", "/api/observe/" + action, body)
+        def sniff():
+            return running.call("POST", "/api/sniff", {})[1]["sniff"]["cards"][0]
+        try:
+            card = sniff()
+            connect = {"device": {"port": card["port"], "scan_seq": card["scan_seq"]}}
+            obs = post("connect", connect)[1]["observe"]
+            iid = obs["instance_id"]
+            route = {"instance_id": iid}
+            session = assembly.observe.resolve(iid)[1]
+            handle = fake.handles[PORT_GENERIC]
+            path = root / "ses" / obs["session"]["session_id"]
+            count = len(fake.exchanges)
+            held = sniff()
+            record = held["observation"]
+            check("已持有的静默口不报空闲、未探不报无响应",
+                  record["access"] == "busy" and record["held_by_observe"] and record["outcome"] == "skipped"
+                  and held["available"] and not record["tx_hex"] and len(fake.exchanges) == count)
+            handle.feed(bytes([0, 255, 0]))
+            check("二进制到达不导致主动重开或额外发包",
+                  wait_for(lambda: (path / "raw.bin").stat().st_size == 3)
+                  and not handle.writes and handle.opened == 1)
+            error = PermissionError(13, "GetOverlappedResult failed", None, 5)
+            with patch.object(handle, "read", side_effect=error):
+                check("读取异常后释放，关闭会话并保留原始错误",
+                      wait_for(lambda: session.snapshot()["state"] != "connected" and (path / "manifest.json").exists()
+                               and session.snapshot()["last"] is not None)
+                      and session.snapshot()["state"] == "read_failed" and handle.closed == 1
+                      and not assembly.observe.held_ports())
+            events = [json.loads(l) for l in (path / "io_events.jsonl").read_text("utf8").splitlines()]
+            manifest = json.loads((path / "manifest.json").read_text("utf8"))
+            check("磁盘证据能区分驱动读取异常与实际拔线",
+                  "GetOverlappedResult" in str(manifest.get("end_reason"))
+                  and any(e["kind"] == "read_failed" and e["error_type"] == "PermissionError"
+                          and e.get("winerror") == getattr(error, "winerror", None)
+                          and e["opens"] == 1 and e["port"] == PORT_GENERIC for e in events))
+            recovered = post("reconnect", route)[1]["observe"]
+            check("手工恢复开启独立会话", recovered["session"]["session_id"] != obs["session"]["session_id"])
+            current = fake.handles[PORT_GENERIC]
+            with patch.object(current, "close", side_effect=OSError("close failed")):
+                status, _ = post("disconnect", route)
+                check("关闭失败保留所有权和自动验证互斥", status == 503 and session.snapshot()["holding"]
+                      and session.snapshot()["state"] == "release_failed"
+                      and assembly.observe.port_conflict(PORT_GENERIC))
+                check("未确认释放不发送也不重开", post("send", {**live_route(recovered), "text": "x"})[0] == 409
+                      and post("reconnect", route)[0] == 409 and fake.handles[PORT_GENERIC] is current)
+            check("重试断开后才释放", post("disconnect", route)[0] == 200
+                  and current.closed == 1 and not assembly.observe.port_conflict(PORT_GENERIC))
+            status, reply = post("reconnect", route)
+            handle = fake.handles[PORT_GENERIC]
+            handle.is_open = True
+            with patch.object(handle, "read", side_effect=PermissionError("read error")):
+                check("读取与关闭连续失败时仍保留句柄", status == 202
+                      and wait_for(lambda: session.snapshot()["state"] == "release_failed")
+                      and assembly.observe.port_conflict(PORT_GENERIC))
+            handle.is_open = False
+            check("显式重试后结束故障会话", post("disconnect", route)[0] == 200
+                  and not assembly.observe.held_ports())
+            with patch.object(RespondingPort, "open", side_effect=PermissionError("cannot open")):
+                failed = post("reconnect", route)[1]["observe"]
+            ledger = root / "ses" / "connection_failures.jsonl"
+            check("未能打开也能按端口追溯失败，不创建成功会话",
+                  failed["state"] == "open_failed" and not failed["session"]
+                  and ledger.exists() and "cannot open" in ledger.read_text("utf8"))
+        finally:
+            assembly.observe.disconnect_all()
+            running.close()
+
+
 def check_live_without_bench() -> None:
     """**零配置路径**（没有 `bench.local.json`、没有任何 Adapter）：系统枚举到的口就能用（需求 §6.10/§6.11）。"""
     print("\n[2] 零配置：只靠系统串口枚举也能选、连、收发")
-    bench_setup.install_from(root=Path(tempfile.mkdtemp()))  # 有台架文件，但一格都不填
+    # ⚠️ `environ={}`：这一条测的是"这台机器**什么都没配**"。台架层取值梯子的第二级是
+    #    环境变量，而它**不受台架文件影响** —— 不把它固定成空的话，一台按文档配好的机器
+    #    （例如设了 `PW_*`）会把真实串口漏进来，于是下面的「台架一格都没填」变红。
+    #    `environ=` 就是台架层为这件事留的口子（传了就只认那一份）。
+    bench_setup.install_from(root=Path(tempfile.mkdtemp()), environ={})
     work = Path(tempfile.mkdtemp())
     fake = FakeTransport({}, enumerated=(PORT_GENERIC,))
     assembled = console_server.build_live_assembly(
@@ -260,7 +351,9 @@ def check_live_without_bench() -> None:
         status, payload = running.call("GET", "/api/state")
         check("GET /api/state = 200", status == 200, str(status))
         ports = [str(spec.port) for row in assembled.assemblies for spec in row.pipeline.devices.specs()]
-        check("台架一格都没填", ports == ["", ""], str(ports))
+        # ⚠️ 条数 = **随仓库发布的参考观察链**各一条（stm32 / esp32 / telink）。
+        #    这是一条金丝雀：加了参考目标就必须跟着改这里，免得"多了一条链"没人发现。
+        check("台架一格都没填", ports == ["", "", ""], str(ports))
 
         status, payload = running.call("POST", "/api/sniff", {})
         check("POST /api/sniff = 202（不是 503）", status == 202, str(status))
@@ -285,12 +378,100 @@ def check_live_without_bench() -> None:
               str(observe.get("transparent_reason")))
 
         status, payload = running.call("POST", "/api/observe/send",
-                                       {"mode": "text", "text": "hello", "line_ending": "crlf"})
+                                       {**live_route(observe), "mode": "text", "text": "hello", "line_ending": "crlf"})
         check("能往通用串口发（202/200）", status in (200, 202), f"{status} {payload}")
         handle = fake.handles.get(PORT_GENERIC)
         check("发出去的字节真的到了那个口",
               bool(handle) and any(b"hello" in chunk for chunk in handle.writes),
               str(getattr(handle, "writes", None)))
+
+        # 快捷命令必须绑定当前连接段，既不能走默认实例，也不能改变手输 HEX 语义。
+        sid = observe["session"]["session_id"]
+        quick = {"mode": "quick", "session_id": sid, "instance_id": observe["instance_id"],
+                 "view_mode": "live", "opens": observe["session"]["opens"],
+                 "command": {"name": "测试", "mode": "text", "content": "测", "line_ending": "none"}}
+        endpoint = "/api/observe/send"
+        before = len(handle.writes)
+        bad_requests = [dict(quick, **patch) for patch in (
+            {"session_id": "stale"}, {"opens": True}, {"instance_id": " "},
+            {"view_mode": "offline"}, {"instance_id": ""}, {"command": None})]
+        bad_requests.extend({k: v for k, v in quick.items() if k != key} for key in quick)
+        bad_requests.extend(dict(quick, command=dict(quick["command"], **patch)) for patch in (
+            {"name": " "}, {"mode": "unknown"}, {"line_ending": "auto"}, {"content": "a\nb"},
+            {"content": "F", "mode": "hex"}, {"content": "GG", "mode": "hex"}, {"extra": 4}))
+        statuses = [running.call("POST", endpoint, data)[0] for data in bad_requests]
+        check("无效快捷请求整条拒绝", all(s in (400, 409) for s in statuses)
+              and len(handle.writes) == before, str(statuses))
+        for mode, content, body in [("text", " 测 ", " 测 ".encode()), ("hex", "0x55 AA 00 0D", b"\x55\xaa\0\r")]:
+            for ending, suffix in [("none", b""), ("cr", b"\r"), ("lf", b"\n"), ("crlf", b"\r\n")]:
+                cmd = dict(quick["command"], mode=mode, content=content, line_ending=ending)
+                status, reply = running.call("POST", endpoint, dict(quick, command=cmd))
+                check(f"快捷 {mode}/{ending} 实际字节", status == 202 and handle.writes[-1] == body + suffix,
+                      str(reply)[:180])
+        timeline = work / "ses" / sid / "io_events.jsonl"
+        events = [json.loads(line) for line in timeline.read_text(encoding="utf-8").splitlines()]
+        tx = [e for e in events if e.get("source") == "quick_command"]
+        check("快捷发送保留实际字节与当时名称", len(tx) == 8 and tx[-1]["quick"] == {
+            "name": "测试", "mode": "hex", "line_ending": "crlf"} and
+            [bytes.fromhex(e["bytes_hex"]) for e in tx] == handle.writes[before:], str(tx[-1:]))
+        from unittest.mock import patch
+        session = assembled.observe.resolve(quick["instance_id"])[1]
+        context = {k: quick[k] for k in ("instance_id", "view_mode", "session_id", "opens")}
+        inputs = [(endpoint, dict(context, mode="hex", text="41 42 43")),
+                  (endpoint, dict(context, mode="text", text="ABC", line_ending="lf")),
+                  ("/api/observe/keys", dict(context, keys=[{"key": "A"}, {"key": "B"}]))]
+        for path, body in inputs:
+            for invalid in (None, False, 0, "1"):
+                bad = dict(body, opens=invalid)
+                if invalid is None:
+                    del bad["opens"]
+                with patch.object(handle, "write") as writer:
+                    check("缺少连接次数或无效不得写入", running.call("POST", path, bad)[0] == 409
+                          and not writer.called)
+            with patch.object(handle, "write", return_value=1):
+                status, _ = running.call("POST", path, body)
+                last = json.loads(timeline.read_text(encoding="utf8").splitlines()[-1])
+                check("手输短写只记录前缀", status == 502 and last["length"] == 1
+                      and last["bytes_hex"] == "41")
+            with patch.object(handle, "write", return_value=0):
+                size = timeline.stat().st_size
+                check("零写入不能产生发送记录", running.call("POST", path, body)[0] == 502
+                      and timeline.stat().st_size == size)
+            with patch.object(session._store, "write_tx", side_effect=OSError("disk")):
+                status, reply = running.call("POST", path, body)
+                check("手输证据失败必须明确已写入", status == 502 and "已写入" in reply.get("error", ""))
+        with patch.object(handle, "flush", side_effect=OSError("flush")):
+            status, reply = running.call("POST", endpoint, inputs[0][1])
+            last = json.loads(timeline.read_text(encoding="utf8").splitlines()[-1])
+            check("驱动已写入而刷新失败，保留写入事实并报告未知", status == 502
+                  and "未知" in reply["error"] and last["bytes_hex"] == "41 42 43")
+        count = len(handle.writes)
+        with patch.object(handle, "write", return_value=1):
+            status, _ = running.call("POST", endpoint, quick)
+            last = [json.loads(line) for line in timeline.read_text(encoding="utf8").splitlines()
+                    if '"quick_command"' in line][-1]
+            check("部分写入仅记录实际部分，返回失败", status == 502 and last["length"] == 1
+                  and last["bytes_hex"] == "E6" and last["quick"]["requested_length"] == 3)
+        with patch.object(session._store, "write_tx", side_effect=OSError("disk")):
+            status, reply = running.call("POST", endpoint, quick)
+            check("写入后证据失败不伪报成功", status == 502 and "证据" in reply.get("error", "")
+                  and len(handle.writes) == count + 1)
+        running.call("POST", "/api/observe/reconnect", {"instance_id": quick["instance_id"]})
+        status, _ = running.call("POST", endpoint, quick)
+        check("同一会话重连后拒绝旧连接段", status == 409, str(status))
+        reopened = fake.handles[PORT_GENERIC]
+        for path, body in inputs:
+            with patch.object(reopened, "write") as writer:
+                check("旧手输请求不能跨重连", running.call("POST", path, body)[0] == 409 and not writer.called)
+        with patch.object(session, "_emit") as emit:
+            with patch.object(session._store, "write_rx", side_effect=OSError("disk")):
+                session._on_rx(reopened, b"lost\n")
+            session._on_rx(reopened, b"later\n")
+            check("落盘失败停止本路，不再发布无证据行", not session.snapshot()["holding"]
+                  and "证据" in session.snapshot()["detail"]
+                  and not any(c.args[0] in ("term", "raw") for c in emit.call_args_list))
+        status, reply = running.call("POST", "/api/observe/reconnect", {"instance_id": quick["instance_id"]})
+        check("证据中断后手动重连新建会话", status == 202 and reply["observe"]["session"]["session_id"] != sid)
 
         status, payload = running.call("POST", "/api/observe/disconnect", {})
         check("通用串口能断开", status == 200, str(status))
@@ -312,6 +493,82 @@ def check_live_without_bench() -> None:
         running.close()
 
 
+def check_partial_utf8() -> None:
+    """跨空读的未完成字符不得被提前消费；无效字节和最终截断仍可见。"""
+    from observe import ObserveSession
+    from pipeline import _LineCollector
+
+    for name, chunks, expected in (
+        ("跨段中文", [b"\xe8\xb0", b"\x83\xe8", b"\xaf\x95\n"], [("调", False), ("试", True)]),
+        ("四字节", [b"a\xf0", b"\x9f", b"\x8c", b"\x8d\n"], [("a", False), ("🌍", True)]),
+        ("非法字节", [b"\xff\xe8", b"x\n"], [("�", False), ("�x", True)]),
+        ("换行截断", [b"\xe8\xb0", b"\n"], [("�", False)]),
+        ("断开截断", [b"a\xe8\xb0"], [("a", False), ("�", True)]),
+    ):
+        live, run, decoded = [], [], []
+
+        def emit(kind, **event):
+            if kind == "raw":
+                live.append((event["line"], event["continuation"]))
+
+        session = ObserveSession(emit=emit)
+        port = session._port = object()
+        collector = _LineCollector(lambda line, continuation: run.append((line, continuation)),
+                                   lambda _: None, lambda line: decoded.append(line) or line)
+        for chunk in chunks:
+            session._on_rx(port, chunk)
+            collector.feed(chunk)
+            session._last_rx_mono = collector._last_rx_mono = time.monotonic() - 1
+            for _ in range(2):
+                session._flush_idle_tail(port)
+                collector.idle_flush()
+        session._flush_lines()
+        collector.flush()
+        check(f"半行 UTF-8 · {name}", live == run == expected and decoded == [b"".join(chunks)],
+              f"{live=} {run=} {decoded=}" if live != expected or run != expected else "")
+
+
+def check_interactive_idle() -> None:
+    """按输入、普通接收、换路和慢串口分别推进空读，不依赖系统调度速度。"""
+    from unittest.mock import patch
+    from observe import OBSERVE_CONNECTED, ObserveSession
+
+    def sample(action, *, elapsed=0.005, baud=115200, idle=0.012):
+        seen = []
+        def emit(kind, **event):
+            if kind == "raw":
+                seen.append(event["line"])
+
+        port = fake_target.FakePort("memory", baud)
+        session = ObserveSession(emit=emit, baud=baud)
+        session._port, session._state = port, OBSERVE_CONNECTED
+        with patch("observe.time.monotonic", return_value=10.0) as clock:
+            if action == "keys":
+                session.send_keys([{"key": "Enter"}])
+            elif action == "text":
+                session.send(mode="text", text="help")
+            elif action == "test":
+                session._write_tx(b"test", source="live_test", display="test")
+            elif action == "reset":
+                session.send_keys([{"key": "Enter"}])
+                session._flush_lines()
+            clock.return_value = 10.0 + elapsed
+            session._on_rx(port, b"prompt")
+            clock.return_value += idle
+            session._flush_idle_tail(port)
+            session._flush_idle_tail(port)
+        return seen
+
+    check("终端和命令框的短回应一次空读后可见且不重复",
+          sample("keys") == sample("text") == ["prompt"])
+    check("普通日志、受控命令、过期输入及新连接沿用普通等待",
+          sample(None) == sample("test") == sample("keys", elapsed=1) == sample("reset") == []
+          and sample(None, idle=0.035) == ["prompt"])
+    check("短等待不早于读周期，慢串口保留字符传输时间",
+          sample("keys", idle=0.005) == sample("keys", baud=1200, idle=0.04) == []
+          and sample("keys", baud=1200, idle=0.18) == ["prompt"])
+
+
 def check_live_lifecycle() -> None:
     """普通模式（配了候选口）：嗅探 → 连接 → 身份 → 断开 → 重连 + 不抢占。"""
     print("\n[3] 普通模式（有候选口）：嗅探 / 连接 / 身份 / 断开 / 重连 / 不抢占")
@@ -331,7 +588,9 @@ def check_live_lifecycle() -> None:
         ),
         encoding="utf-8",
     )
-    bench_setup.install_from(cli_path=str(bench_file))
+    # ⚠️ `environ={}`：同 [2] —— 台架层取值梯子里环境变量**不受台架文件影响**，
+    #    不固定的话开发机上的 `PW_*`（真实串口）会漏进这些合成台架里。
+    bench_setup.install_from(cli_path=str(bench_file), environ={})
     fake = FakeTransport(
         {PORT_ANSWERS: IDENTITY_LINE, PORT_SILENT: b""},
         # 第三个口**台架没点名**、只在系统枚举里 —— 走“通用串口”那条路（需求 §6.11）。
@@ -440,7 +699,7 @@ def check_live_lifecycle() -> None:
         running.close()
 
 
-def check_multi_device_instances() -> None:
+def check_multi_device_instances(*, recovery=False) -> None:
     """MULTIOBS-001 / M1：多设备并行 = 每一路一份会话实例。
 
     盖住的几条（对应任务 M1 的完成定义）：
@@ -464,7 +723,7 @@ def check_multi_device_instances() -> None:
         ),
         encoding="utf-8",
     )
-    bench_setup.install_from(cli_path=str(bench_file))
+    bench_setup.install_from(cli_path=str(bench_file), environ={})
     # 六个“台架没点名、系统枚举到”的口：它们会登记成同一条链上的通用设备
     # ⇒ 正好是“同一份固件的两台（六台）设备并行”那个场景。
     generics = tuple(f"socket://127.0.0.1:878{index}" for index in range(6))
@@ -542,7 +801,52 @@ def check_multi_device_instances() -> None:
             json.dumps(observe().get("instances"), ensure_ascii=False)[:200],
         )
 
+        if recovery:
+            live = running.call("GET", "/api/observe/sessions")[1]["sessions"]
+            check("同时采集的两路历史都标实时", sum(bool(r["live"]) for r in live) == 2)
+            running.call("POST", "/api/observe/disconnect", {"instance_id": first_id})
+            status, _ = running.call("POST", "/api/observe/reconnect", {"instance_id": first_id})
+            joints = running.call("GET", "/api/observe/joints")[1]["joints"]
+            check("重连后有一份进行中的联合记录", status == 202 and sum(r["state"] == "open" for r in joints) == 1)
+            running.call("POST", "/api/observe/disconnect", {"instance_id": first_id})
+            _, replacement = running.call("POST", "/api/observe/connect", {"device": ref(generics[0])})
+            old_id, first_id = first_id, replacement["observe"]["instance_id"]
+            status, _ = running.call("POST", "/api/observe/reconnect", {"instance_id": old_id})
+            check("旧实例不能抢回已重新连接的端口", status == 409 and len(center.held_ports()) == 2)
+            running.call("POST", "/api/observe/focus", {"instance_id": second_id})
+            from unittest.mock import patch
+            failed = center.resolve(first_id)[1]
+            old_sid = failed.active_session_id()
+            raw = failed._store._raw
+            with patch.object(raw, "write", return_value=0):
+                failed._on_rx(failed._port, b"unrecorded\n")
+            closed = running.call("GET", "/api/observe/joints")[1]["joints"][-1]
+            check("原始文件短写只结束故障路，联合记录收口",
+                  raw.closed and not failed.active_session_id() and closed["closed_utc"]
+                  and "证据" in closed["reason"] and center.holding_instance_ids() == (second_id,))
+            status, _ = running.call("POST", "/api/observe/reconnect", {"instance_id": first_id})
+            latest = running.call("GET", "/api/observe/joints")[1]["joints"][-1]
+            check("重连后联合观察只记录新的会话号", status == 202 and failed.active_session_id() != old_sid
+                  and failed.active_session_id() in {m["session_id"] for m in latest["members"]})
+            return
+
         # ---- 动作必须指名
+        first_session = next(r["session_id"] for r in rows if r["instance_id"] == first_id)
+        for backspace, expected in (("bs", b"\x08"), ("del", b"\x7f")):
+            status, _ = running.call("POST", "/api/observe/keys", {
+                **live_route(first["observe"]),
+                "keys": [{"key": "Backspace"}], "backspace": backspace,
+            })
+            check(f"实时会话退格 {backspace} 经过服务和中心层写入指定字节",
+                  status == 202 and fake.handles[generics[0]].writes[-1] == expected, str(status))
+        for action, data in (("send", {"text": "blocked"}), ("keys", {"keys": [{"key": "x"}]})):
+            for view, sid in (("offline", first_session), ("auto", first_session), ("live", "expired"), ("live", "")):
+                before = list(fake.handles[generics[0]].writes)
+                status, _ = running.call("POST", "/api/observe/" + action, {
+                    **data, **live_route(first["observe"]), "view_mode": view, "session_id": sid,
+                })
+                check(f"{action} 拒绝非实时视图或过期会话 {view}/{sid}",
+                      status == 409 and before == fake.handles[generics[0]].writes, str(status))
         status, payload = running.call("POST", "/api/observe/send", {"mode": "text", "text": "x"})
         check("两路同时连着时不带实例号发送 = 409", status == 409, str(status))
         blob = json.dumps(payload, ensure_ascii=False)
@@ -551,7 +855,7 @@ def check_multi_device_instances() -> None:
         status, payload = running.call(
             "POST",
             "/api/observe/send",
-            {"mode": "text", "text": "to-first", "line_ending": "crlf", "instance_id": first_id},
+            {"mode": "text", "text": "to-first", "line_ending": "crlf", **live_route(first["observe"])},
         )
         check("指名发送 = 202", status == 202, str(status))
         handle_first = fake.handles.get(generics[0])
@@ -734,8 +1038,8 @@ def check_multi_device_instances() -> None:
         )
         addressed = page_text.count("instance_id: instanceId(app.observe)")
         check(
-            "断开 / 重连 / 发送 / 按键 / 受控测试共 7 处都带实例号",
-            addressed == 7,
+            "断开 / 重连 / 发送 / 快捷连接段 / 按键 / 受控测试共 8 处都带实例号",
+            addressed == 8,
             str(addressed),
         )
         posts = re.findall(
@@ -851,7 +1155,7 @@ def check_joint_sessions_and_graceful_stop() -> None:
         ),
         encoding="utf-8",
     )
-    bench_setup.install_from(cli_path=str(bench_file))
+    bench_setup.install_from(cli_path=str(bench_file), environ={})
     generics = tuple(f"socket://127.0.0.1:877{index}" for index in range(3))
     answers = {port: IDENTITY_LINE for port in (*generics, PORT_ANSWERS)}
     bus = console_server.EventBus()
@@ -913,7 +1217,7 @@ def check_joint_sessions_and_graceful_stop() -> None:
         running.call(
             "POST",
             "/api/observe/send",
-            {"mode": "text", "text": "probe", "line_ending": "crlf", "instance_id": second_id},
+            {"mode": "text", "text": "probe", "line_ending": "crlf", **live_route(second["observe"])},
         )
         tool_events = [event for event in bus.since(0) if str(event.get("kind")) == "tool"]
         check(
@@ -1101,7 +1405,7 @@ def check_joint_sessions_and_graceful_stop() -> None:
         json.dumps({"schema": 1, "tools": {}, "projects": {}, "devices": {}}),
         encoding="utf-8",
     )
-    bench_setup.install_from(cli_path=str(stop_bench))
+    bench_setup.install_from(cli_path=str(stop_bench), environ={})
     stop_fake = FakeTransport({port: IDENTITY_LINE for port in generics}, enumerated=generics)
     stop_assembled = console_server.build_live_assembly(
         stop_work / "runs",
@@ -1214,7 +1518,7 @@ def check_disk_guard_lines() -> None:
     bench_file.write_text(
         json.dumps({"schema": 1, "tools": {}, "projects": {}, "devices": {}}), encoding="utf-8"
     )
-    bench_setup.install_from(cli_path=str(bench_file))
+    bench_setup.install_from(cli_path=str(bench_file), environ={})
     ports = tuple(f"socket://127.0.0.1:876{index}" for index in range(2))
     fake = FakeTransport({port: IDENTITY_LINE for port in ports}, enumerated=ports)
     assembled = console_server.build_live_assembly(
@@ -1308,7 +1612,7 @@ def check_serial_settings() -> None:
     """需求 §6.10：基础串口参数（波特率 / 数据位 / 校验位 / 停止位）能设、能生效、非法值当场拒。"""
     print("\n[4] 基础串口参数（设置 → 打开前应用 → 非法值拒绝）")
     work = Path(tempfile.mkdtemp())
-    bench_setup.install_from(root=work)
+    bench_setup.install_from(root=work, environ={})   # environ={}：同 [2]，别让开发机的 PW_* 漏进来
     fake = FakeTransport({PORT_GENERIC: b""}, enumerated=(PORT_GENERIC,))
     assembled = console_server.build_live_assembly(
         work / "runs", sessions_dir=work / "ses", imports_dir=work / "imp",
@@ -1380,7 +1684,7 @@ def check_sniff_transport_and_failure_modes() -> None:
     """
     print("\n[5] 嗅探的传输来源与失败面（公共 Transport / 不许 500）")
     work = Path(tempfile.mkdtemp())
-    bench_setup.install_from(root=work)
+    bench_setup.install_from(root=work, environ={})   # environ={}：同 [2]，别让开发机的 PW_* 漏进来
 
     # ---- 真实系统枚举的**形状**（不注入、不打开任何口）：零配置路径的基础候选源
     real = bench_target.system_ports()
@@ -1601,7 +1905,7 @@ def check_sniff_progress_and_the_concurrency_gate() -> None:
     port_second = "socket://127.0.0.1:8798"
     fake = FakeTransport(
         {PORT_GENERIC: IDENTITY_LINE, port_second: IDENTITY_LINE},
-        enumerated=(PORT_GENERIC, port_second),
+        enumerated=(port_second, PORT_GENERIC),
     )
     assembled = console_server.build_live_assembly(
         work / "runs", sessions_dir=work / "ses", imports_dir=work / "imp",
@@ -1661,7 +1965,6 @@ def check_sniff_progress_and_the_concurrency_gate() -> None:
     try:
         check("第一轮真的走进了第二个口（第一个口已问完，正卡在第二个）",
               entered.wait(10), str(fake.exchanges))
-        before = dict(sniff_calls)
         row: dict = {}
         partial: dict = {}
         for _ in range(20):
@@ -1681,6 +1984,9 @@ def check_sniff_progress_and_the_concurrency_gate() -> None:
               [card.get("port") for card in (partial.get("cards") or [])] == [PORT_GENERIC]
               and list(partial.get("pending") or []) == [port_second],
               json.dumps(partial, ensure_ascii=False)[:240])
+        before = dict(sniff_calls)
+        for _ in range(3):
+            running.call("GET", "/api/state")
         check("反复读 /api/state 不产生任何端口动作（进度读的只是内存快照）",
               sniff_calls == before,
               f"嗅探自己的调用 {before} → {dict(sniff_calls)}")
@@ -1693,6 +1999,15 @@ def check_sniff_progress_and_the_concurrency_gate() -> None:
         check("被拒的第二轮没有开第二轮（端口访问没涨）",
               sniff_calls == before,
               f"嗅探自己的调用 {before} → {dict(sniff_calls)}")
+        early = partial["cards"][0]
+        status, reply = running.call("POST", "/api/observe/connect",
+                                     {"device": {"scan_seq": early["scan_seq"], "port": early["port"]}})
+        check("首个候选仍在等待时，后面的设备已允许连接", status == 202 and
+              reply.get("observe", {}).get("holding") and not release.is_set())
+        iid = reply.get("observe", {}).get("instance_id", "")
+        status, _ = running.call("POST", "/api/observe/send",
+                                 {**live_route(reply["observe"]), "mode": "text", "text": "early", "line_ending": "lf"})
+        check("本轮尚未结束就能向已确认的设备发送", status == 202 and not release.is_set())
         release.set()
         worker.join(timeout=15)
         row = {}
@@ -1854,10 +2169,17 @@ def check_case_surface_and_run_state_follow_the_truth() -> None:
 
     check("服务重启后页面自己复位事件游标并重连",
           "function rebaseEventCursor()" in stream_js
-          and 'if (buildMovedReason === "restart" || app.lastSeq > watermarkSeq) rebaseEventCursor();'
+          and 'if (buildMovedReason === "restart" || requestedSeq > watermarkSeq) rebaseEventCursor();'
           in page_js
           and "const liveRun = state.active_run || state.last_run || null;" in page_js,
           "")
+
+    refresh = server_state_js.split("async function refreshState() {", 1)[1].split("\nasync function ", 1)[0]
+    check("HTTP状态在途时SSE前进不会误判总线回退",
+          refresh.index("const requestedSeq = app.lastSeq;") < refresh.index('await getJson("/api/state")')
+          and "requestedSeq > watermarkSeq" in refresh
+          and "app.lastSeq > watermarkSeq" not in refresh,
+          "请求时100、快照101、响应时SSE102：不得从0重放")
 
     # ⚠️ 用户实测（2026-10-17）：1～5 窗在窄一点的窗口上会**换行**（≤1044 px 的 2×2+1、
     #    ≤640 px 的单列），而「阅读位」只按一个窗格算高度 ⇒ 整块工作区变成 2～3 屏、
@@ -2127,7 +2449,8 @@ def check_raw_terminal_view() -> None:
     )
     check(
         "终端只是显示层：行模型与证据一字未改",
-        "termFeedEvent(event);" in app_js
+        "termFeedEvent(event, store);" in app_js
+        and "const source = store?.sources.raw || rawSource();" in app_js
         and 'add("raw", feed(store, "raw", event.line, event.ts, { defer, lineNo: event.line_no }));' in app_js,
         "",
     )
@@ -2225,6 +2548,37 @@ def check_raw_terminal_view() -> None:
         and "tx_source" not in observe_py
         and 'add("tool", feed(store, "tool", event.line, event.ts, { defer, event_seq: event.event_seq }));' in app_js,
         "",
+    )
+
+    # 「hooks 漏接」这一类错：功能域从 `hooks` 里解构出来的名字，组合根装配时**必须**真的给上。
+    # 漏一个，调用点就是 `undefined is not a function`，而它不一定当场报警 ——
+    # 2026-11-19 真机：`line-base.js` 的 `continueLine` 要 `renderView` 把改过的最后一行
+    # 重画一遍，组合根漏了这一格 ⇒ 续行只改模型、DOM 停在第一截：行视图里敲字符只出现
+    # 第一个字母，终端视图（走 `term` 字节块）却一切正常。所以这里**逐个功能域**核对，
+    # 而不是只盯 `renderView` 一个名字。
+    missing_hooks = []
+    for feature_path in sorted((CONSOLE_DIR / "static" / "js" / "features").glob("*.js")):
+        feature_text = feature_path.read_text(encoding="utf-8")
+        factory = re.search(r"function (create\w+Feature)\(", feature_text)
+        names = re.search(r"const \{([^}]*)\} = hooks;", feature_text, re.S)
+        if not factory or not names:
+            continue
+        call = re.search(
+            re.escape(factory.group(1)) + r"\(\{(.*?)\n\}\);", app_js, re.S
+        )
+        if not call:
+            missing_hooks.append(f"{feature_path.name}：组合根没装配")
+            continue
+        for name in (part.strip() for part in names.group(1).split(",")):
+            if not name:
+                continue
+            # 两种写法都算给上了：`name: ...`（包一层）与 `name,`（对象简写）。
+            if not re.search(r"(?:^|[\s{,])\s*%s\s*[:,}]" % re.escape(name), call.group(1), re.M):
+                missing_hooks.append(f"{feature_path.name} → {name}")
+    check(
+        "每个功能域从 hooks 解构出来的名字，组合根都真的给上了（漏一个就是静默不重画）",
+        not missing_hooks,
+        "；".join(missing_hooks),
     )
 
 
@@ -2628,7 +2982,8 @@ def check_transport_is_the_only_way_out() -> None:
     check(
         "页面从 PWTransport 取名字",
         "} = globalThis.PWTransport;" in app_js
-        and "jsonGet: getJson" in app_js and "jsonPost: postJson" in app_js,
+        and "return jsonGet(url, viewHeaders())" in app_js
+        and "return jsonPost(url, body, viewHeaders())" in app_js,
         "",
     )
     check(
@@ -2674,7 +3029,8 @@ def check_preferences_keep_the_old_key_working() -> None:
         "页面有键别名与读写封装",
         "function prefAliasKey(key)" in prefs_js
         and 'replace(/^pw\\./, "ba.")' in prefs_js
-        and "function readPref(key)" in prefs_js and "function writePref(key, value)" in prefs_js
+        and "function readPref(key, strict = false)" in prefs_js
+        and "function writePref(key, value, strict = false)" in prefs_js
         and "function readPref(" not in app_js and "function writePref(" not in app_js,
         "",
     )
@@ -2765,10 +3121,10 @@ def check_dangerous_actions_confirm_in_page() -> None:
     )
     check(
         "确认只说四类事实，不列项目包/探针命令",
-        'dangers.push("覆盖设备 Flash")' in app_js
+        'dangers.push("烧录固件并覆盖设备 Flash")' in app_js
         and 'dangers.push("显式复位设备")' in app_js
         and "危险动作：" in app_js and "后果：" in app_js
-        and "项目包：" not in app_js.split("async function startRun()", 1)[1].split("try {", 1)[0],
+        and "项目包：" not in app_js.split("async function requestRun()", 1)[1].split("async function cancelRun()", 1)[0],
         "",
     )
     check(
@@ -2841,7 +3197,7 @@ def check_backspace_is_selectable() -> None:
     )
     check(
         "服务端把 backspace 透传给发键",
-        "def send_keys(self, keys: object, backspace: object = None)" in observe_py
+        "def send_keys(self, keys: object, backspace: object = None, *," in observe_py
         and 'body.get("backspace")' in server_py,
         "",
     )
@@ -2852,7 +3208,8 @@ def check_backspace_is_selectable() -> None:
         # 钉形状会让一次合法的签名扩展变成假红。
         "def send_keys(" in center_py
         and "backspace: object = None" in center_py
-        and "send_keys(keys, backspace)" in center_py,
+        and "send_keys(keys, backspace, expected_session=expected_session, expected_opens=expected_opens)" in center_py
+        and "self.observe.send_keys(" in server_py,
         "",
     )
     sys.path.insert(0, str(CONSOLE_DIR))
@@ -3446,12 +3803,178 @@ def check_structure_gates() -> None:
     check("跨域依赖点的都是那个域导出的名字", not missing_exports, "；".join(missing_exports))
 
 
+def flash_fixture(work: Path):
+    """用不存在的工具和内存串口装配可运行链。保留真实 HTTP、登记、启动和 manifest。"""
+    import telink_target as target
+
+    previous = bench_config.active()
+    try:
+        env = target.ENV_VARS
+        bench_setup.install_from(root=work, environ={
+            env["telink_script"]: str(work / "fake-script"),
+            env["powershell"]: str(work / "fake-shell"),
+            env[target.FIRMWARE_ID]: str(work),
+            env[target.DEVICE_KEY + ".port"]: PORT_GENERIC,
+        })
+        assembled = console_server.build_live_assembly(
+            work / "runs", sessions_dir=work / "sessions", imports_dir=work / "imports",
+            transport=FakeTransport({}).as_transport(), sniff_dir=work / "sniff",
+        )
+    finally:
+        bench_config.install(previous)
+    row = next(item for item in assembled.assemblies if item.requires_flash_confirmation)
+    # 仅接受启动，绝不执行构建、上传或设备操作。
+    row.pipeline._execute = lambda run_id: None
+    return assembled, row
+
+
+def check_live_identity_continuity() -> None:
+    import identity
+
+    for bad in (-1, "4294967296", "0x11234abcd", False, "0x_1234abcd"):
+        check(f"无效构建号不能截断匹配 {bad}", identity.build_id32({"build_id": bad}) is None)
+    for value in (0, "0x00000000", 4294967295, "0xFFFFFFFF"):
+        check(f"保留有效构建号边界 {value}", identity.build_id32({"build_id": value}) is not None)
+
+    with tempfile.TemporaryDirectory() as folder:
+        work = Path(folder)
+        bench_file = work / "bench.local.json"
+        bench_file.write_text(json.dumps({"schema": 1, "tools": {}, "projects": {},
+                                          "devices": {"stm32a": {"port": PORT_GENERIC}}}), encoding="utf8")
+        bench_setup.install_from(cli_path=str(bench_file), environ={})
+        fake = FakeTransport({PORT_GENERIC: IDENTITY_LINE})
+        assembly = console_server.build_live_assembly(
+            work / "runs", sessions_dir=work / "sessions", imports_dir=work / "imports",
+            transport=fake.as_transport(), sniff_dir=work / "sniff")
+        running = Running(assembly)
+        try:
+            _, response = running.call("POST", "/api/sniff", {"ports": [PORT_GENERIC]})
+            card = response["sniff"]["cards"][0]
+            device = {"port": card["port"], "scan_seq": card["scan_seq"]}
+
+            def observed():
+                return running.call("GET", "/api/state")[1]["observe"]
+
+            for reply, expected in (
+                (IDENTITY_LINE, "matched"),
+                (b'@PWINFO {"project":"other","build_id":"0x1234abcd"}\r\n', "conflict"),
+                (b'@PWINFO {"build_id":"0x1234abcd"}\r\n', "incomplete"),
+                (b'@PWINFO {"project":"stm32f103-demo"}\r\n', "incomplete"),
+                (IDENTITY_LINE.replace(b"1234abcd", b"1234abce"), "conflict"),
+                (IDENTITY_LINE, "matched"),
+            ):
+                fake.answers[PORT_GENERIC] = reply
+                status, payload = running.call("POST", "/api/observe/connect", {"device": device})
+                if not check("实时连接成功", status == 202, str(payload)[:200]):
+                    return
+                check("本次连接实际收到回答", wait_for(lambda: observed()["identity"].get("responded_utc")))
+                obs = observed()
+                ident = obs["identity"]
+                comparison = ident.get("comparison") or {}
+                check(f"连接后复核项目和构建号 {expected}", comparison.get("status") == expected,
+                      str(comparison))
+                check("未声明解码时不报告字典缺失", not obs["decode"]["ready"]
+                      and "没有解码能力" in obs["decode"]["reason"], obs["decode"]["reason"])
+                if expected != "matched":
+                    ctx = running.server._live_test_context(instance_id=obs["instance_id"])
+                    check("复核未通过不装配受控用例", ctx.get("applicable") is False, ctx.get("reason", ""))
+                running.call("POST", "/api/observe/disconnect", {"instance_id": obs["instance_id"]})
+                evidence = work / "sessions" / obs["session"]["session_id"]
+                stored = json.loads((evidence / "manifest.json").read_text(encoding="utf-8"))["identity"]
+                check("保存原始回答和逐次核对依据", reply in (evidence / "raw.bin").read_bytes()
+                      and stored.get("comparison") == comparison
+                      and comparison.get("sniff_build_id") == "0x1234abcd")
+
+            # 保留会话重开串口。新口先静默，再返回不同的构建号。
+            running.call("POST", "/api/observe/connect", {"device": device})
+            check("重连前已核对", wait_for(lambda: observed()["identity"]["comparison"].get("status") == "matched"))
+            before = observed()
+            fake.answers[PORT_GENERIC] = b""
+            instance = {"instance_id": before["instance_id"]}
+            status, _ = running.call("POST", "/api/observe/reconnect", instance)
+            check("同会话重连也要重新询问", status == 202 and wait_for(lambda: fake.handles[PORT_GENERIC].writes))
+            pending = observed()
+            check("静默期间不借用旧身份", not pending["identity"]["fields"]
+                  and pending["identity"]["comparison"].get("status") == "pending"
+                  and not pending["identity"]["responded_utc"])
+            fake.handles[PORT_GENERIC].feed(IDENTITY_LINE.replace(b"1234abcd", b"1234abce"))
+            check("重连后按新回答判冲突", wait_for(lambda: observed()["identity"]["comparison"].get("status") == "conflict"))
+            running.call("POST", "/api/observe/disconnect", instance)
+            timeline = work / "sessions" / before["session"]["session_id"] / "io_events.jsonl"
+            events = [json.loads(line) for line in timeline.read_text(encoding="utf8").splitlines()]
+            check("同一会话保留两次复核依据", [e["comparison"]["status"] for e in events
+                  if e.get("kind") == "identity" and e.get("source") == "device"] == ["matched", "conflict"])
+        finally:
+            running.close()
+
+
+def check_flash_consent() -> None:
+    from dataclasses import replace
+    from unittest.mock import patch
+    from pipeline import StepFailure
+
+    with tempfile.TemporaryDirectory() as folder:
+        assembled, row = flash_fixture(Path(folder))
+        pipe = row.pipeline
+        flags = assembled.runners._flash_confirmation
+        with patch.dict(flags, {row.firmware_id: False}):
+            check("装配自检能识别登记处遗漏的烧录门槛",
+                  any("runner" in p and "烧录" in p for p in assembled.problems()))
+        running = Running(assembled)
+        request = dict(target_id=row.target_id, firmware_id=row.firmware_id, suite=row.suites[0])
+        try:
+            with patch.object(pipe, "start", return_value={"run_id": "unexpected"}) as start:
+                for fields in ({}, {"confirm_flash": True}, {"allow_overwrite": True},
+                               {"allow_overwrite": True, "confirm_flash": "false"},
+                               {"allow_overwrite": 1, "confirm_flash": True},
+                               {"allow_overwrite": False, "confirm_flash": True},
+                               {"allow_overwrite": True, "confirm_flash": False}):
+                    start.reset_mock()
+                    status, reply = running.call("POST", "/api/run", request | fields)
+                    check(f"Web 烧录拒绝不完整或非布尔授权 {fields}",
+                          status == 403 and not start.called, f"{status} {reply}")
+                existing = replace(pipe.project, suite_run_defaults={row.suites[0]: {"skip_flash": True}})
+                with patch.object(pipe, "project", existing):
+                    status, _ = running.call("POST", "/api/run", request)
+                    check("已有镜像套件仍可免确认启动", status == 202)
+            both = {"confirm_flash": True, "allow_overwrite": True}
+            status, result = running.call("POST", "/api/run", request | both)
+            if not check("Web 双确认后进入真实编排启动", status == 202, str(result)):
+                return
+            pipe._thread.join(timeout=3)
+            run = pipe.store.read_json(result["run_id"], "manifest.json")["run"]
+            check("清单与实际编排各自保留两项授权",
+                  all(run.get(k) is True and pipe._run.get(k) is True for k in both))
+            check("双确认后上传步骤可执行", not pipe._skip_reason("upload"))
+            with patch.object(pipe, "_adapter", side_effect=AssertionError("不应触达烧录器")):
+                for field in both:
+                    with patch.dict(pipe._run, {field: "false"}):
+                        denied = False
+                        try:
+                            pipe._step_upload()
+                        except StepFailure:
+                            denied = True
+                        except AssertionError:
+                            pass
+                        check("执行前再次拒绝无效 " + field, denied and bool(pipe._skip_reason("upload")))
+                with patch.object(pipe, "project", existing):
+                    check("已有镜像套件即使确认也跳过上传", bool(pipe._skip_reason("upload")))
+        finally:
+            running.close()
+
+
 def main() -> int:
     print("Web 验收（无硬件、无 pyserial）")
     check_demo_pages()
+    check_live_identity_continuity()
+    check_flash_consent()
     check_live_without_bench()
+    check_serial_fault_recovery()
+    check_partial_utf8()
+    check_interactive_idle()
     check_live_lifecycle()
     check_multi_device_instances()
+    check_multi_device_instances(recovery=True)
     check_joint_sessions_and_graceful_stop()
     check_joint_bundle_roundtrip()
     check_disk_guard_lines()

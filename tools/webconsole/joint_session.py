@@ -231,10 +231,9 @@ def _apply_member_closed(row: dict[str, Any], record: dict[str, Any]) -> None:
     member = _member_row(record.get("member"))
     wanted = member.get("instance_id") or member.get("session_id")
     for existing in row["members"]:
-        same = (
-            (member.get("instance_id") and existing.get("instance_id") == member.get("instance_id"))
-            or (member.get("session_id") and existing.get("session_id") == member.get("session_id"))
-        )
+        # 同一实例中断后可能在同一联合观察中开启新会话，按会话号匹配收口。
+        same = (existing.get("session_id") == member["session_id"] if member.get("session_id")
+                else existing.get("instance_id") == member.get("instance_id") and bool(wanted))
         if not same:
             continue
         existing["closed_utc"] = str(record.get("utc") or "")

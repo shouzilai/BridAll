@@ -27,7 +27,7 @@
     } = models;
     const {
       applyRowLayout, collapsePane, evidenceRouteWorkspace, expandPane, mountRouteWorkspace,
-      paneTouched, receivingStore, renderObserve, resetSources, routeWorkspace, showMessage,
+      paneTouched, renderObserve, routeWorkspace, showMessage,
       syncRouteLines, updateLogIndicators,
     } = hooks;
 
@@ -162,19 +162,18 @@ function renderIdentDetail() {
   const button = $("identDetailBtn");
   if (!host || !button) return;
   const said = app.identDetailSay;
-  const hasDetail = Boolean(said && said.text);
+  const hasDetail = Boolean(said);
   const open = Boolean(app.identDetailOpen && hasDetail);
   button.hidden = !hasDetail;
   button.setAttribute("aria-expanded", open ? "true" : "false");
-  button.textContent = open ? "收起详情" : "详情";
+  button.textContent = "详情";
   host.hidden = !open;
-  if (open) {
-    host.textContent = said.text;
-    host.title = identityHoverTitle(said);
-  } else {
-    host.textContent = "";
-    host.removeAttribute("title");
-  }
+  const skipped = app.replaySkip?.session;
+  if (open && skipped) app.replaySkip.reported = true;
+  $("identityExplanation").textContent = open
+    ? [said.full, skipped && `本页已隔离旧会话 ${skipped} 的回放，可在离线诊断查看。`]
+      .filter(Boolean).join(" · ")
+    : "";
 }
 
 /* ：**这一屏**看的对象声明了“能不能解码”吗？
@@ -325,7 +324,6 @@ function startLiveWindows() {
    * “一边把实时观察存下来、一边分析离线包”就是这一条。 */
   app.receivingMode = "live";
   const view = app.views.live;
-  resetSources(receivingStore());
   resetTerminal();      // 按键队列与“哪个窗口拿着键盘”都属于“这一次会话”，不混上一轮
   view.viewing = null;  // 下载链接改指向会话证据（见 updateLogIndicators）
   view.review = null;   // 这一屏是**这次会话**的，不再是在回看某一次历史会话
@@ -385,6 +383,12 @@ function renderDiskLine(observe) {
   if (observe && observe.disk) app.disk = observe.disk;
   const disk = (observe && observe.disk) || app.disk || null;
   const text = diskSay(disk);
+  const warning = $("diskWarning");
+  const diskAlert = { warn: "磁盘空间不足", stop: "磁盘已达停采阈值", unknown: "磁盘余量未知" }[disk?.level];
+  warning.hidden = !diskAlert;
+  warning.textContent = diskAlert || "";
+  warning.title = text || "";
+  warning.dataset.kind = disk?.level === "stop" ? "fail" : "warn";
   if (!text) {
     host.hidden = true;
     host.textContent = "";
@@ -466,6 +470,9 @@ function renderInstanceList(observe) {
   const host = $("observeInstances");
   if (!host) return;
   const rows = instanceList(observe);
+  const focused = instanceId(observe);
+  // 标签和正文都要处理 2→1→0。即使隐藏标签也不能跳过工作区切换。
+  renderDeviceStages(rows, focused);
   if (rows.length < 2) {
     host.hidden = true;
     host.replaceChildren();
@@ -476,7 +483,6 @@ function renderInstanceList(observe) {
   const keepTab = active && active.closest && active.closest(".observe-instance")
     ? String(active.dataset.instanceId || "")
     : "";
-  const focused = instanceId(observe);
   const fragment = document.createDocumentFragment();
   for (const row of rows) {
     const item = document.createElement("span");
@@ -493,16 +499,21 @@ function renderInstanceList(observe) {
     line.setAttribute("aria-selected", current ? "true" : "false");
     // roving tabindex：Tab 键只停在“正在看的那一路”上，其余靠方向键（浏览器与读屏器的惯例）。
     line.tabIndex = current ? 0 : -1;
-    /* 这一路**自己**收了多少行（页面按 SSE 的实例号分路留下来的那份缓冲）。
-       还没有行时不写“0 行”：标签上挂一个 0 会让人以为“这一路什么也没收到”。 */
+    // 只知道页面保留的最近一段，不能把缓存长度说成整个会话的总行数。
     const mine = (app.instanceLines && app.instanceLines[row.id]) || [];
-    line.textContent = [`${row.label} · ${row.state || "未知"}`, mine.length ? `${mine.length} 行` : ""]
-      .filter(Boolean).join(" · ");
+    line.textContent = row.stateCode === "release_failed" ? row.label + " · " + row.state : row.label;
+    if (mine.length) {
+      const count = document.createElement("span");
+      count.className = "observe-instance-count";
+      count.textContent = ` · 近 ${mine.length} 行`;
+      line.appendChild(count);
+    }
+    line.setAttribute("aria-label", `${line.textContent} · ${row.state || "未知"}`);
     line.title = [
-      row.id,
-      row.port,
+      row.label,
+      row.state,
+      mine.length ? `页面缓存 ${mine.length} 行` : "",
       `RX ${row.rx} B / TX ${row.tx} B`,
-      current ? "页面正在看这一路" : "点一下（或方向键）：页面改看这一路",
     ]
       .filter((part) => String(part || "").trim())
       .join(" · ");
@@ -512,8 +523,8 @@ function renderInstanceList(observe) {
     stop.className = "observe-instance-stop";
     stop.dataset.instanceId = row.id;
     stop.textContent = "✕";
-    stop.setAttribute("aria-label", `断开${row.label}（只停这一路）`);
-    stop.title = `断开这一路：只停 ${row.id}（${row.port || row.label}），其它路照旧`;
+    stop.title = `断开 ${row.label}`;
+    stop.setAttribute("aria-label", stop.title);
     item.appendChild(stop);
     fragment.appendChild(item);
   }
@@ -523,7 +534,6 @@ function renderInstanceList(observe) {
     if (again) again.focus({ preventScroll: true });
   }
   wireInstanceList(host);
-  renderDeviceStages(rows, focused);
 }
 
 /* 设备容器的列数：每台至少 `STAGE_MIN_W` 宽才放得下一个能读的三窗容器。
@@ -549,20 +559,23 @@ function renderDeviceStages(rows, focused) {
   const host = $("deviceStages");
   const grid = $("logGrid");
   if (!host || !grid) return;
+  // 轮询与模式切换共用这条路径。后台保留各路日志和草稿，主窗口展示当前历史证据。
+  const parallel = app.mode === "live" && rows.length >= 2;
+  if (grid.hidden !== parallel) app.readingEngaged = false;
+  if (!parallel) host.style.removeProperty("--stage-reading-offset");
+  host.hidden = !parallel;
+  grid.hidden = parallel;
   if (rows.length < 2) {
-    host.hidden = true;
     host.replaceChildren();
     host.removeAttribute("data-signature");
-    grid.hidden = false;
     if (grid.parentElement !== host.parentElement) host.insertAdjacentElement("afterend", grid);
     return;
   }
-  host.hidden = false;
+  if (!parallel) return;
   /* 等宽铺网格（用户 2026-11-18：「第 4 台比谁都宽」）：列数由“每台至少能读多窄”算，
      且**不留横单**—— 4 台排 2×2 而不是 3+1。窗口宽度变了下一轮刷新（2 s）就会跟上。 */
   host.style.setProperty("--stage-cols", String(stageColumnCount(host, rows.length)));
   /* ⚠️ 多设备时主工作区只是**收起来**：DOM 父子关系保持不变（判据就盯这一条）。 */
-  grid.hidden = true;
   const signature = rows.map((row) => `${row.id}:${row.label}:${row.state}`).join("|");
   if (host.dataset.signature !== signature) {
     host.textContent = "";
@@ -599,9 +612,6 @@ function renderDeviceStages(rows, focused) {
     const routeId = String(stage.dataset.instanceId || "");
     const row = rows.find((one) => one.id === routeId) || null;
     const buffer = (app.instanceLines && app.instanceLines[routeId]) || [];
-    const texts = buffer
-      .map((row) => (typeof row === "string" ? row : row && row.text))
-      .filter((one) => one !== null && one !== undefined);
     try {
       /* ⚠️ 容器每 2 s 重画：**已经把这一份工作区放在里面时不要再 `replaceChildren`** ——
          把根节点摘下来再挂回去，`.log-lines` 的 `scrollTop` 会归零，
@@ -612,7 +622,7 @@ function renderDeviceStages(rows, focused) {
       /* 只给**刚立起来**的那一份做一次回填（`app.instanceLines` 只留了最近 400 行）。
          之后新到的行走 SSE 事件那一路径 —— 与主工作区同一套 `settle`/贴尾规则。 */
       if (body.dataset.backfilled !== "1") {
-        syncRouteLines(`inst-${routeId}`, "raw", texts);
+        syncRouteLines(`inst-${routeId}`, "raw", buffer);
         body.dataset.backfilled = "1";
       }
       /* 证据归属（需求 §4）：这一份工作区的下载链接要指向**这一路自己**的会话；
@@ -623,6 +633,7 @@ function renderDeviceStages(rows, focused) {
       );
       routeWorkspace(`inst-${routeId}`, {
         instance_id: routeId,
+        session: row && row.session ? { session_id: row.session, port: row.port, opens: row.opens } : null,
         state: row ? String(row.stateCode || "") : "",
         port: row ? String(row.port || "") : "",
       });
@@ -724,6 +735,7 @@ function renderObserveTargets(observe) {
   if (note) {
     note.hidden = !combo.note;
     note.textContent = combo.note || "";
+    note.title = note.textContent;
     note.dataset.kind = combo.note ? "fail" : "";
   }
   const signature = `${combo.state}|${rows.map((row) => `${row.firmware_id}:${row.label}`).join("|")}`;

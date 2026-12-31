@@ -36,16 +36,19 @@ ObserveCenter
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import wraps
 import threading
 import time
 from typing import Any, Iterable, Mapping
 
 try:  # 包内 import（`python -m webconsole.server`）
     from .observe import ObserveError, ObserveSession
+    from .observe_store import record_connection_failure
     from . import disk_guard
     from . import joint_session
 except ImportError:  # 直接跑脚本/测试时的回退
     from observe import ObserveError, ObserveSession  # type: ignore[no-redef]
+    from observe_store import record_connection_failure
     import disk_guard  # type: ignore[no-redef]
     import joint_session  # type: ignore[no-redef]
 
@@ -80,6 +83,14 @@ class ObserveTarget:
     capability_table: Any = field(default=None, repr=False, compare=False)
 
 
+def _lifecycle_action(method):
+    @wraps(method)
+    def run(self, *args, **kwargs):
+        with self._lifecycle_lock:
+            return method(self, *args, **kwargs)
+    return run
+
+
 class ObserveCenter:
     """N 份会话 + 一个"当前选中"（core；不 import 任何目标/项目模块）。"""
 
@@ -91,6 +102,7 @@ class ObserveCenter:
         primary: str = "",
         disk_probe: disk_guard.Probe | None = None,
         clock: Any = None,
+        lifecycle_lock: Any = None,
     ) -> None:
         rows = {str(row.firmware_id): row for row in targets}
         table = {str(key): value for key, value in dict(sessions).items()}
@@ -118,6 +130,7 @@ class ObserveCenter:
             )
         self._selected = self._primary
         self._lock = threading.RLock()
+        self._lifecycle_lock = lifecycle_lock if lifecycle_lock is not None else threading.RLock()
         # ---- 设备实例（MULTIOBS-001 / M1）-------------------------------------
         #: 一次连接 = 一个实例。键是实例号（`inst-1` …），值是**这一路自己的会话**。
         self._instances: dict[str, ObserveSession] = {}
@@ -126,7 +139,8 @@ class ObserveCenter:
         self._instance_transparent: dict[str, bool] = {}
         self._instance_seq = 0
         #: 不带实例号的调用默认作用在哪一路（最近一次连接/重连成功的那一路）。
-        self._default_instance = ""
+        self._request_view = threading.local()
+        self._last_instance = ""
         # ---- 联合清单（MULTIOBS-001 / M2）------------------------------------
         #: 两路以上同时观察时开一份联合清单（只追加的 `joints.jsonl`）。
         self._joints = joint_session.JointLedger(self.sessions_dir)
@@ -147,7 +161,7 @@ class ObserveCenter:
         self._transparent = False
 
     # ----------------------------------------------------- 连接段（D1 v1）
-    def _reject(self, device_key: str, host: str, port: str, reason: str) -> None:
+    def _reject(self, device_key: str, host: str, port: str, reason: str, *, how: str = "connect") -> None:
         """把一次**没走到打开串口**的拒绝也记成连接段（需求 §8 D1 v1）。
 
         六路上限 / 端口被占 / 磁盘保护线这三类拒绝，都不经过会话的 `_open`，
@@ -155,7 +169,7 @@ class ObserveCenter:
         """
         self._rejects.append({
             "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "how": "connect",
+            "how": how,
             "device": str(device_key or ""),
             "target": str(host or ""),
             "port": str(port or ""),
@@ -163,6 +177,7 @@ class ObserveCenter:
             "reason": str(reason or ""),
         })
         del self._rejects[:-8]
+        self._rejects[-1]["reason"] += record_connection_failure(self.sessions_dir, self._rejects[-1])
 
     def rejects(self) -> list[dict[str, Any]]:
         """最近几次**被拒绝的连接尝试**（最新的在后）。"""
@@ -170,6 +185,19 @@ class ObserveCenter:
             return [dict(row) for row in self._rejects]
 
     # ------------------------------------------------------------- 只读属性
+    def set_request_view(self, instance_id: str) -> None:
+        self._request_view.instance = instance_id
+
+    @property
+    def _default_instance(self) -> str:
+        wanted = getattr(self._request_view, "instance", "")
+        return wanted if wanted in self._instances else self._last_instance
+
+    @_default_instance.setter
+    def _default_instance(self, value: str) -> None:
+        self._last_instance = value
+        self._request_view.instance = value
+
     @property
     def primary(self) -> str:
         return self._primary
@@ -430,6 +458,7 @@ class ObserveCenter:
             self._default_instance = wanted
         return self.snapshot()
 
+    @_lifecycle_action
     def connect(
         self,
         device_key: str,
@@ -437,6 +466,7 @@ class ObserveCenter:
         *,
         transparent: bool = False,
         serial: Mapping[str, Any] | None = None,
+        identity_reference: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """连接所选设备；给了 `firmware_id` 就先切到那一路（切换规则同上）。
 
@@ -474,27 +504,8 @@ class ObserveCenter:
             return dict(self.snapshot())
         # ② 端口独占：任意一路（包括其它实例）握着这个口都不行。
         port = self._port_of(host, key)
-        if port:
-            taken = self._port_taken(port)
-            if taken:
-                self._reject(key, host, port, taken)
-                raise ObserveError(taken, status=409)
-        # ③ 六路上限：超限明确拒绝，不隐式挤掉已在跑的那几路。
-        with self._lock:
-            holding = self._holding_ids_locked()
-            if len(holding) >= MAX_INSTANCES:
-                detail = (
-                    f"已经同时连着 {len(holding)} 路（上限 {MAX_INSTANCES}）："
-                    f"先断开其中一路再连新的（当前：{'、'.join(holding)}）"
-                )
-                self._reject(key, host, port, detail)
-                raise ObserveError(detail, status=409)
-        # ④ 磁盘保护线（需求 §8 D2）：低于 1 GiB 不再开始新的采集，理由写清楚。
-        if self.disk_state().get("level") == disk_guard.LEVEL_STOP:
-            detail = "卷剩余空间低于 1 GiB：先腾出空间再连（已有证据一个字都不会动）"
-            self._reject(key, host, port, detail)
-            raise ObserveError(detail, status=409)
-        instance_id = self._new_instance(host, transparent=transparent)
+        self._check_open(host, key, port)
+        instance_id = self._new_instance(host, transparent=transparent, identity_reference=identity_reference)
         try:
             self._instances[instance_id].connect(key, serial=serial)
         except Exception:
@@ -534,6 +545,7 @@ class ObserveCenter:
         selected = self.selected
         return selected if selected in hosts else hosts[0]
 
+    @_lifecycle_action
     def disconnect(
         self, *, reason: str = "用户断开", instance_id: str | None = None
     ) -> dict[str, Any]:
@@ -559,6 +571,7 @@ class ObserveCenter:
                         self._default_instance = still[0]
         return self.snapshot()
 
+    @_lifecycle_action
     def disconnect_all(self, *, reason: str = "停服") -> list[dict[str, Any]]:
         """把**每一路**都优雅收尾（写 `closed_utc` / `totals`），返回收尾的那几路。
 
@@ -582,6 +595,7 @@ class ObserveCenter:
             sealed.append({**row, "reason": reason})
         return sealed
 
+    @_lifecycle_action
     def reconnect(
         self,
         *,
@@ -590,7 +604,15 @@ class ObserveCenter:
     ) -> dict[str, Any]:
         """重连**指定那一路**（沿用同一会话号，`opens` 递增）。"""
         _instance, session = self.resolve(instance_id)
+        if _instance:
+            host = self._instance_firmware[_instance]
+            key = self._instance_device[_instance]
+            port = self._port_of(host, key)
+            self._check_open(host, key, port, exclude=_instance)
         session.reconnect(serial=serial)
+        if _instance:
+            with self._lock:
+                self._note_joint_joined(_instance)
         return self.snapshot()
 
     def serial_settings(self, instance_id: str | None = None) -> dict[str, Any]:
@@ -619,16 +641,21 @@ class ObserveCenter:
         text: str,
         line_ending: object = None,
         instance_id: str | None = None,
+        expected_session: str | None = None,
+        expected_opens: int | None = None,
     ) -> dict[str, Any]:
         """往**指定那一路**发一条（没有实例号时只在只有一路连接时成立）。"""
         _instance, session = self.resolve(instance_id)
-        return session.send(mode=mode, text=text, line_ending=line_ending)
+        return session.send(mode=mode, text=text, line_ending=line_ending,
+                            expected_session=expected_session, expected_opens=expected_opens)
 
     def send_keys(
-        self, keys: object, backspace: object = None, *, instance_id: str | None = None
+        self, keys: object, backspace: object = None, *, instance_id: str | None = None,
+        expected_session: str | None = None,
+        expected_opens: int | None = None,
     ) -> dict[str, Any]:
         _instance, session = self.resolve(instance_id)
-        return session.send_keys(keys, backspace)
+        return session.send_keys(keys, backspace, expected_session=expected_session, expected_opens=expected_opens)
 
     def query_identity(self, instance_id: str | None = None) -> dict[str, Any]:
         _instance, session = self.resolve(instance_id)
@@ -780,7 +807,7 @@ class ObserveCenter:
             if self._instance_firmware.get(instance_id, "") != firmware_id:
                 continue
             snapshot = session.snapshot()
-            if not snapshot.get("holding"):
+            if snapshot.get("state") != "connected":
                 continue
             device = snapshot.get("device") or {}
             if str(device.get("key") or "").strip().lower() == wanted:
@@ -792,13 +819,26 @@ class ObserveCenter:
         spec = self._sessions[firmware_id].registry.get(str(device_key or "").strip().lower())
         return str(getattr(spec, "port", "") or "").strip()
 
-    def _port_taken(self, port: str) -> str:
+    def _check_open(self, host: str, key: str, port: str, *, exclude: str = "") -> None:
+        """连接和重连共用的打开前检查，调用方持有生命周期锁。"""
+        holding = [iid for iid in self.holding_instance_ids() if iid != exclude]
+        reason = self._port_taken(port, exclude=exclude)
+        if not reason and len(holding) >= MAX_INSTANCES:
+            reason = (f"已经同时连着 {len(holding)} 路（上限 {MAX_INSTANCES}）："
+                      f"先断开其中一路再连新的（当前：{'、'.join(holding)}）")
+        if not reason and self.disk_state().get("level") == disk_guard.LEVEL_STOP:
+            reason = "卷剩余空间低于 1 GiB：先腾出空间再连（已有证据一个字都不会动）"
+        if reason:
+            self._reject(key, host, port, reason, how="reconnect" if exclude else "connect")
+            raise ObserveError(reason, status=409)
+
+    def _port_taken(self, port: str, *, exclude: str = "") -> str:
         """这个口已经被哪一路占着（是则给一句点名理由；否则空串）。"""
         wanted = str(port or "").strip().upper()
         if not wanted:
             return ""
         for instance_id, held in self.held_ports():
-            if str(held or "").strip().upper() != wanted:
+            if instance_id == exclude or str(held or "").strip().upper() != wanted:
                 continue
             session = self._instances.get(instance_id) or self._sessions.get(instance_id)
             snapshot = session.snapshot() if session is not None else {}
@@ -810,7 +850,8 @@ class ObserveCenter:
             )
         return ""
 
-    def _new_instance(self, firmware_id: str, *, transparent: bool) -> str:
+    def _new_instance(self, firmware_id: str, *, transparent: bool,
+                      identity_reference: Mapping[str, Any] | None = None) -> str:
         """按这一条链的会话再造一份空实例。
 
         装不下时只腾**已经断开的空容器**（证据在磁盘上，不丢）；正在跑的那几路
@@ -829,7 +870,9 @@ class ObserveCenter:
             instance_id = f"{INSTANCE_PREFIX}{self._instance_seq}"
             self._instances[instance_id] = self._sessions[firmware_id].clone()
             # 事件带实例号（M2）：同一份固件的两台设备靠它分清楚“哪一路”。
-            self._instances[instance_id].attach_instance(instance_id)
+            self._instances[instance_id].attach_instance(
+                instance_id, identity_reference=identity_reference, on_interrupted=self._interrupted
+            )
             self._instance_firmware[instance_id] = firmware_id
             self._instance_transparent[instance_id] = bool(transparent)
             self._instance_device[instance_id] = ""
@@ -853,7 +896,10 @@ class ObserveCenter:
 
         `interrupted=True` = 这次联合观察**没有收口记录**（进程异常退出，或此刻还在进行）。
         """
-        return joint_session.read_joints(self.sessions_dir)
+        rows = [{**row, "origin": origin}
+                for root, origin in ((self.sessions_dir, "local"), (self.imports_dir, "import"))
+                if root is not None for row in joint_session.read_joints(root)]
+        return sorted(rows, key=lambda row: (row["opened_utc"], row["joint_id"]))
 
     def joint_detail(self, joint_id: str) -> dict[str, Any] | None:
         """一份联合观察的详情：成员 + 每路证据状态 + **这次到底该怎么解释**。
@@ -862,9 +908,10 @@ class ObserveCenter:
         只有**本进程**知道自己还在写哪一路。所以这一条事实从实例表拿，
         不写进账本：写进去就会过期，而“过期的事实”比没有更糟。
         """
-        row = joint_session.read_joint(self.sessions_dir, joint_id)
+        row = next((item for item in self.joint_sessions() if item["joint_id"] == joint_id), None)
         if row is None:
             return None
+        root = self.imports_dir if row["origin"] == "import" else self.sessions_dir
         with self._lock:
             sessions = list(self._instances.values())
         # ⚠️ “正在写”只看**真握着串口**的那几路：`active_session_id()` 断开之后仍返回
@@ -883,7 +930,7 @@ class ObserveCenter:
             if not isinstance(member, dict):
                 continue
             facts = joint_session.member_evidence_facts(
-                self.sessions_dir, str(member.get("session_id") or "")
+                root, str(member.get("session_id") or "")
             )
             members.append({**member, **facts, "live": str(member.get("session_id") or "") in live})
         detail = {**row, "members": members}
@@ -914,7 +961,7 @@ class ObserveCenter:
 
     def _note_joint_joined(self, instance_id: str) -> None:
         """（持锁调用）把这一路记进联合清单；第二路出现时才开一份新的。"""
-        if not self._instances.get(instance_id):
+        if instance_id not in self._holding_ids_locked():
             return
         if self._joint_id:
             if instance_id in self._joint_members:
@@ -937,6 +984,14 @@ class ObserveCenter:
             self._joints.member_opened(self._joint_id, self._member_row(iid))
         self._joint_members.append(instance_id)
         self._joints.member_opened(self._joint_id, self._member_row(instance_id))
+
+    def _interrupted(self, instance_id: str, last: dict[str, Any], reason: str) -> None:
+        """读取线程自行结束时，这一路的后续重连属于新会话。"""
+        with self._lock:
+            self._note_joint_left(instance_id, {
+                "instance_id": instance_id, "session_id": last.get("session_id"),
+                "rx_bytes": last.get("rx_bytes"), "tx_bytes": last.get("tx_bytes"),
+            }, reason=reason)
 
     def _note_joint_left(
         self, instance_id: str, row: dict[str, Any], *, reason: str

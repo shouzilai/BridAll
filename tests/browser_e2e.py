@@ -106,6 +106,10 @@ class EchoTransport(fixtures.FakeTransport):
         return handle
 
     def exchange(self, name, baud, payload, max_bytes, wait_s) -> bytes:
+        if name == PORT and not getattr(self, "_slow_port_seen", False):
+            self._slow_port_seen = True
+            # 首轮保留一个慢口，给真页面留出提前选择、连接和收发的窗口。
+            time.sleep(8)
         time.sleep(self.per_port_seconds)
         return super().exchange(name, baud, payload, max_bytes, wait_s)
 
@@ -178,11 +182,29 @@ def main() -> int:
         ),
         encoding="utf-8",
     )
-    bench_setup.install_from(cli_path=str(bench_file))
+    bench_setup.install_from(cli_path=str(bench_file), environ={})
+    # ⚠️ `environ={}`：台架取值梯子的第二级是**环境变量**，它不受台架文件影响 ——
+    #    不固定成空的话，开发机上的 `PW_*`（例如 telink 那几格端口/工具）会漏进这份
+    #    合成台架，于是 E2E 会去嗅探一块真实板子（多出来的卡片/长时间等待都是它）。
+    #    `test_web_acceptance.py` 那几处早就这样做了，这里补上同一条。
     fake = EchoTransport(
         {PORT: fixtures.IDENTITY_LINE, PORT_DECLARED: fixtures.IDENTITY_LINE},
         enumerated=(PORT,),
     )
+    # 已结束的第三方会话与历史 run，复制到临时目录，演示原件保持只读。
+    shutil.copytree(ROOT / "demo" / "runs", work / "runs")
+    shutil.copytree(ROOT / "demo" / "observe-sessions", work / "ses")
+    # 旧会话只出现在第二页。北京时间比 UTC 晚一天，用于校验日期筛选。
+    for index in range(21):
+        sid = f"20250101-1630{index:02d}-live-demo"
+        dest = work / "ses" / sid
+        shutil.copytree(work / "ses" / "20260101-120500-live-fake", dest)
+        path = dest / "manifest.json"
+        meta = json.loads(path.read_text(encoding="utf8"))
+        meta.update(session_id=sid, opened_utc=f"2025-01-01T16:30:{index:02d}.000Z",
+                    closed_utc="2025-01-01T16:31:00.000Z", port=f"DEMO-{index}",
+                    identity={"fields": {"project": f"probe-{index}"}})
+        path.write_text(json.dumps(meta), encoding="utf8")
     assembled = console_server.build_live_assembly(
         work / "runs",
         sessions_dir=work / "ses",
@@ -190,6 +212,8 @@ def main() -> int:
         transport=fake.as_transport(),
         sniff_dir=work / "sniff",
     )
+    flash_assembly, _ = fixtures.flash_fixture(work / "flash")
+    flash = fixtures.Running(flash_assembly)
     running = fixtures.Running(assembled)
     url = f"http://127.0.0.1:{running.port}/"
     print(f"     服务：{url}（装配自检：{assembled.problems() or '空'}）")
@@ -197,6 +221,7 @@ def main() -> int:
         environment = dict(os.environ)
         environment["NODE_PATH"] = module_root
         environment["PW_E2E_PORT"] = PORT
+        environment["PW_E2E_FLASH_URL"] = f"http://127.0.0.1:{flash.port}/"
         environment["PW_E2E_DECLARED_PORT"] = PORT_DECLARED
         environment["PYTHONIOENCODING"] = "utf-8"
         completed = subprocess.run(
@@ -217,6 +242,7 @@ def main() -> int:
         return 1
     finally:
         running.close()
+        flash.close()
 
 
 if __name__ == "__main__":

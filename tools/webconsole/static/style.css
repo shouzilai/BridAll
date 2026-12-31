@@ -76,7 +76,6 @@
   --bar-w: 6px;
   /* D8：设备卡片之间的间隙（卡片宽度 = 可用宽 − 两个间隙 再除以 3 ⇒
      这个值只有一处，JS 的“逐卡滚动”也用它算一步有多远）。 */
-  --sniff-gap: 8px;
   /* 所有滚动条的宽度（用户要求：缩到默认的一半）。
      实测本环境默认 12 px（页面与四个日志窗口一样）→ 6 px。 */
   --scrollbar-w: 6px;
@@ -297,6 +296,8 @@ h1, h2 { margin: 0; font-weight: 600; }
 #workbar[data-mode="auto"] #deviceBar { grid-column: 1; grid-row: 1; }
 #workbar[data-mode="auto"] #autoPanel { grid-column: 1; grid-row: 2; }
 #workbar[data-mode="live"] #deviceBar { grid-column: 1; grid-row: 1; }
+#workbar[data-mode="live"] .run-feedback,
+#workbar[data-mode="auto"] #observeMessage { display: none; }
 #workbar[data-mode="offline"] #offlinePanel { grid-column: 1; grid-row: 1; }
 
 /* 用户口径（2026-10-10）：顶栏那排“板 A / 板 B / STM32F103C8 …”设备芯片整块删掉（含 `.chip` 与
@@ -316,9 +317,9 @@ h1, h2 { margin: 0; font-weight: 600; }
   align-items: start;
   min-width: 0;
 }
-.cp-pick { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.cp-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-width: 0; }
-.cp-title { font-size: 12px; color: var(--muted); }
+.cp-pick { display: flex; flex-direction: column; gap: 4px; min-width: 0; min-height: 74px; }
+.cp-head { display: flex; height: 30px; gap: 8px; align-items: center; min-width: 0; }
+.cp-title { flex: none; font-size: 12px; color: var(--muted); }
 .cp-side {
   display: flex; flex-direction: column; gap: 4px;
   min-width: 0; padding-left: 10px;
@@ -373,7 +374,7 @@ h1, h2 { margin: 0; font-weight: 600; }
 .serial-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .serial-row .field select { min-width: 4.5em; }
 /* 每一项是一个整体：空间不够就**整项换行**，不从中间断开（否则读数会被折成两截）。 */
-.port-status > .port-item { flex: 0 0 auto; white-space: nowrap; }
+.port-status > .port-item { flex: 0 0 auto; max-width: 100%; overflow-wrap: anywhere; }
 .port-status > .port-item[data-kind="ok"] { color: var(--pass); }
 .port-status > .port-item[data-kind="warn"] { color: var(--warn); }
 .port-status > .port-item[data-kind="fail"] { color: var(--fail); }
@@ -415,84 +416,63 @@ h1, h2 { margin: 0; font-weight: 600; }
 #sniffHint[data-kind="warn"] { color: var(--warn); }
 #sniffHint[data-kind="fail"] { color: var(--fail); }
 
-/* 每张卡片是一个原生 radio（`<label><input type=radio>`）⇒ 高亮/勾选/方向键/读屏器
- * 用浏览器自带的，不自己造一套交互。“选中”同时给三种线索：边框、底色、右上角的 ✓
- * —— 只靠颜色的话，色觉不同的用户看不出选中的是哪一个。
- * ⚠️ D8：这一条**一屏最多完整展示 3 张**，更多的在里面横向滚（滚轮逐卡移动 + 吸附），
- *    所以不再折行、也不摆左右移动按钮。 */
+/* 自动验证和实时观察共用一排端口。留出滚动条高度，嗅探时不移动下方内容。 */
 .sniff-cards {
-  /* ⚠️ D8-R：它现在住在**竖向**的 `.cp-pick` 里，所以 flex 只能是 `0 0 auto`
-   *（旧写法 `1 1 320px` 在竖向容器里是**高度** 320 px ⇒ 卡片被拉成 306 px 高）。 */
-  flex: 0 0 auto;
+  flex: none;
   min-width: 0;
-  display: flex; flex-wrap: nowrap; gap: var(--sniff-gap);
-  overflow-x: auto; overflow-y: hidden;
-  overscroll-behavior-x: contain;   /* 滚到两头不要把页面带走 */
+  height: 40px;
+  padding: 1px 0;
+  display: flex;
+  gap: 5px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
   scroll-snap-type: x mandatory;
-  padding: 6px 0 4px;
+  scrollbar-width: thin;
 }
 .sniff-cards[hidden] { display: none; }
-/* D8-R：设备卡只常驻**两层**主要信息（§11.1）：
- *   ① `通信口 + 设备名称`；② `身份状态 + 软件版本`。
- * 其余（序号说明、最近活动与历史会话、收到字节、可用固件清单、拒绝原因、逐份固件结论）
- * 全在悬停 `title` 里 —— 不再用五六行卡片挤占控制区。 */
 .sniff-card {
-  position: relative;
-  display: flex; flex-direction: column; gap: 1px;
-  /* “一次最多完整展示 3 张”：每张 = （可用宽 − 两个间隙）/ 3；
-     窄屏由 media query 改成 2 张 / 1 张。 */
-  flex: 0 0 calc((100% - 2 * var(--sniff-gap)) / 3);
-  min-width: 0; max-width: none;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: min(100%, 260px);
+  height: 30px;
+  padding: 0 8px;
   scroll-snap-align: start;
-  padding: 6px 10px 6px 30px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 5px;
   background: var(--panel);
   font-size: 12px;
   cursor: pointer;
 }
-
-.sniff-card input[type="radio"] {
-  position: absolute; left: 9px; top: 11px;
+.sniff-card input[type="checkbox"] {
+  flex: none;
+  margin: 0;
   accent-color: var(--accent);
-  cursor: pointer;
+  cursor: inherit;
 }
-
-.sniff-card:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
-
+.sniff-card:focus-within { outline: 2px solid var(--accent); outline-offset: -2px; }
 .sniff-card.selected { border-color: var(--accent); background: var(--panel-2); }
-/* ⚠️ 勾选不只靠颜色：选中的卡片右上角多一个 ✓（色觉不同也看得出来）。 */
-.sniff-card.selected::after {
-  content: "✓";
-  position: absolute; right: 8px; top: 6px;
-  color: var(--accent); font-weight: 700;
-}
-
+.sniff-card.selected .sniff-port { color: var(--accent); }
 .sniff-card.unusable { opacity: .6; cursor: not-allowed; }
-.sniff-card.unusable input[type="radio"] { cursor: not-allowed; }
-
-/* 还没轮到的口（本轮占位）：虚线、淡、不可点 —— 它**不是**一台设备，只是在说
- * “这一轮还剩几个口、卡在谁身上”。问完就地换成真卡片（用户口径 2026-11-08）。 */
-.sniff-card.pending {
-  border-style: dashed; opacity: .55; cursor: default;
-  padding-left: 12px;             /* 占位没有单选圈，左边那 30 px 缩进让出来 */
-}
+.sniff-card.pending { border-style: dashed; opacity: .55; cursor: default; }
 .sniff-card.pending .sniff-port { color: var(--muted); }
-.sniff-card.pending .sniff-name { color: var(--muted); }
-
-.sniff-card .sniff-head { display: flex; gap: 5px; align-items: baseline; min-width: 0; }
-.sniff-card .sniff-num { font-family: var(--mono); font-size: 11px; color: var(--muted); flex: 0 0 auto; }
-.sniff-card .sniff-port { font-weight: 600; font-family: var(--mono); flex: 0 0 auto; }
-/* 设备名称（设备自报的芯片 + 项目，一个字都没改造）：一行、过长就省略，细节在悬停里。 */
-.sniff-card .sniff-name {
-  font-family: var(--mono); font-size: 11px; color: var(--text);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+.sniff-card .sniff-head {
+  display: flex; align-items: baseline; gap: 5px; min-width: 0; font-family: var(--mono);
 }
-.sniff-card .sniff-state { font-size: 12px; color: var(--muted); }
-.sniff-card[data-state="confirmed"] .sniff-state { color: var(--pass); }
+.sniff-card .sniff-num,
+.sniff-card .sniff-state:empty,
+.sniff-card .sniff-name:empty { display: none; }
+.sniff-card .sniff-port, .sniff-card .sniff-name, .sniff-card .sniff-state {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sniff-card .sniff-port { flex: none; max-width: 100%; font-weight: 600; }
+.sniff-card .sniff-name { min-width: 0; font-size: 11px; color: var(--muted); }
+.sniff-card .sniff-state { flex: none; color: var(--muted); }
+.sniff-card[data-state="confirmed"]:not(.unusable) .sniff-state { color: var(--pass); }
 .sniff-card[data-state="conflict"] .sniff-state { color: var(--fail); }
-.sniff-card .sniff-state { font-size: 12px; color: var(--muted); }
-
 
 /* --------------------------------------------------------------- 运行模式 */
 .autotest-picker { padding: 0 10px 9px; overflow-x: auto; }
@@ -656,10 +636,6 @@ h1, h2 { margin: 0; font-weight: 600; }
   /* §11.1：窄屏允许把左右两区改上下排列 —— 但**仍属同一个控制面板**（不另起面板）。 */
   .cp-top { grid-template-columns: minmax(0, 1fr); }
   .cp-side { padding-left: 0; border-left: 0; border-top: 1px solid var(--line); padding-top: 6px; }
-  .sniff-card { flex-basis: calc((100% - var(--sniff-gap)) / 2); }
-}
-@media (max-width: 640px) {
-  .sniff-card { flex-basis: 100%; }
 }
 
 /* 四个入口在窄屏上排成 2×2：等宽等高那条不变（同一对 --nav-w/--nav-h），
@@ -732,7 +708,8 @@ h1, h2 { margin: 0; font-weight: 600; }
    底下留一块空白 —— 看起来像日志丢了。所以 min/max 两边都要减（只减 max 没用：
    CSS 里 min-height 优先，50 行那个下限会把上限顶破），并且留一个绝对下限 120 px，
    免得把输入行拉到很高时正文被压成一条缝。 */
-#pane-decoded .log-lines {
+#pane-decoded .log-lines,
+#pane-raw :is(.log-lines, .term-view) {
   min-height: max(120px, calc(var(--pane-body-min) - var(--pane-foot-h, 0px)));
   max-height: calc(var(--pane-body-max) - var(--pane-foot-h, 0px));
 }
@@ -758,9 +735,18 @@ h1, h2 { margin: 0; font-weight: 600; }
 .cmd-input:focus { outline: none; border-color: var(--accent); }
 .cmd-input:disabled { opacity: .5; }
 
-.cmd-hint { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.cmd-hint {
+  flex: 1 1 10em;
+  min-width: 0;
+  height: 18px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
 .cmd-hint[data-kind="fail"] { color: var(--fail); }
-.cmd-hint[data-kind="ok"] { color: var(--pass); }
 
 /* ------------------------------------------------- 窗口内直接敲键（W6）
    点窗口正文的空白处 ⇒ 这个窗口拿到键盘，按键直接变成字节发给设备；
@@ -820,6 +806,9 @@ body.dock-resizing * { cursor: row-resize !important; }
 #observeState[data-state="connecting"],
 #observeState[data-state="reconnecting"],
 #observeState[data-state="disconnecting"] { color: var(--warn); }
+#observeState[data-state="read_failed"],
+#observeState[data-state="release_failed"],
+#observeState[data-state="evidence_failed"],
 #observeState[data-state="port_missing"],
 #observeState[data-state="owned_elsewhere"],
 #observeState[data-state="open_failed"] { color: var(--fail); }
@@ -953,6 +942,132 @@ body.dock-resizing * { cursor: row-resize !important; }
   overflow-wrap: anywhere;
 }
 .segment-line[data-last="failed"] { color: var(--fail); }
+
+/* 实时操作区高度不随端口、勾选或反馈变化。 */
+#workbar[data-mode="live"] .cp-top {
+  grid-template-columns: minmax(0, 1fr) clamp(500px, 36%, 600px);
+}
+.live-connections {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 32px;
+  min-width: 0;
+}
+#observeState {
+  max-width: 48%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#observeInstances:not([hidden]) {
+  display: flex;
+  container-type: inline-size;
+  flex: 1;
+  flex-wrap: nowrap;
+  margin: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+#observeInstances .observe-instance-row { flex: 0 1 auto; min-width: 78px; align-items: center; }
+#observeInstances .observe-instance { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 空间紧张时保留端口和断开入口，缓存行数仍在悬停提示与读屏名称中。 */
+@container (max-width: 360px) {
+  .observe-instance-count { display: none; }
+}
+#observeInstances:has(.observe-instance-row:nth-child(4)) .observe-instance-count { display: none; }
+#liveStatus .actions {
+  display: grid;
+  grid-template-columns: max-content max-content max-content minmax(0, 1fr);
+  grid-template-rows: 30px 29px;
+}
+#serialDeviceField:not([hidden]) { display: flex; align-items: center; gap: 4px; min-width: 0; white-space: nowrap; }
+#serialRow {
+  grid-column: 1 / -1;
+  flex-wrap: nowrap;
+  font-size: 12px;
+}
+#serialRow .field { flex-wrap: nowrap; white-space: nowrap; gap: 4px; }
+#serialRow .field select { min-width: 0; }
+@media (min-width: 901px) {
+  #liveStatus {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) repeat(3, max-content);
+    grid-template-rows: 32px 32px;
+    align-items: center;
+    gap: 4px 6px;
+  }
+  #liveStatus .actions { display: contents; }
+  #serialDeviceField { grid-area: 2 / 2 / 3 / -1; justify-self: end; }
+  #serialRow { grid-row: 2; }
+  #liveStatus:has(#serialDeviceField:not([hidden])) #serialRow { grid-column: 1; }
+  #serialRow .field { min-width: 0; }
+  #serialDevice { max-width: 9em; }
+}
+#workbar[data-mode="live"] .cp-bottom { margin-top: 4px; padding-top: 4px; }
+#liveRow {
+  height: 27px;
+  flex-wrap: nowrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+.live-feedback {
+  flex: 1;
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+}
+.live-feedback > *, #diskWarning, #liveTestsMenu summary {
+  white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#liveRow [data-kind="warn"] { color: var(--warn); }
+#liveRow [data-kind="fail"] { color: var(--fail); }
+#liveRow #identDetailBtn { flex: none; border-radius: 5px; }
+#identDetailBtn[aria-expanded="true"], #liveTestsMenu[open] summary { color: var(--accent); }
+#liveTestsMenu { max-width: 32%; }
+#liveTestsMenu summary { cursor: pointer; padding: 3px 1px; }
+#liveTestStatus:not([hidden]) { margin-left: 8px; color: var(--accent); }
+#liveTestPanel, #identDetail {
+  position: absolute;
+  inset: 100% 0 auto auto;
+  z-index: 10;
+  width: min(540px, 100%);
+  max-height: min(42vh, 340px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 14px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 25%);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.65;
+}
+#liveTestPanel { flex-wrap: nowrap; }
+#liveTestCases { flex-direction: column; }
+#liveFeedbackDetail:not(:empty) { margin-bottom: 6px; }
+@media (max-width: 900px) {
+  #workbar[data-mode="live"] .cp-top { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  #liveStatus .live-connections { height: 30px; }
+  #liveStatus .actions { column-gap: 4px; }
+  #liveStatus .actions button { padding-inline: 6px; }
+  #serialDeviceField { font-size: 11px; }
+  #serialRow { gap: 4px; }
+  #serialRow .field { flex: 1; font-size: 11px; gap: 2px; }
+  #serialRow .field:first-child { flex: 1.45; }
+  #serialRow select { width: 100%; }
+  #liveRow { gap: 6px; }
+}
+/* workbar 和 main 是兄弟节点。把实时模式条件放在工作栏，避免每批日志插入
+   都触发 body 上的 :has()，连带重新检查整个工作区的样式。 */
+@media (max-width: 640px) {
+  #workbar[data-mode="live"] ~ main #logGrid[data-mode="grid"] #pane-raw { order: -1; }
+}
 /* 自动验证那一屏的**主状态行**（“结果 PASS · 断言 … · 耗时 …”）：结果本身按语义上色 ——
    成功就是**那个绿**（与阶段卡、断言卡同一个 `--ok`），失败红、取消/未完成用 warn。
    ⚠️ 只上色，一个字都没改（`#runSub` 的正文与悬停事实保持原样）。 */
@@ -1104,10 +1219,42 @@ button.primary:hover:not(:disabled) { background: #63adfb; }
 button.danger { border-color: #7d3a3a; color: #ffb4b4; }
 button.danger:hover:not(:disabled) { border-color: #a34b4b; color: #ffd0d0; }
 
-/* ------------------------------------------------------------------- steps */
-.steps {
+/* 读取历史时只更新内容。运行摘要和步骤条从首屏起就有相同的高度。 */
+#autoPanel .run-meta {
+  min-width: 0;
+  max-width: 100%;
+  height: 36px;
+  line-height: 18px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}
+.run-feedback {
   display: flex;
-  flex-wrap: wrap;
+  gap: 6px;
+  height: 30px;
+  margin: 8px 10px 0;
+  min-width: 0;
+}
+.run-feedback #runPreview, .run-feedback #runMessage {
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0;
+  padding: 5px 8px;
+  line-height: 18px;
+}
+.run-feedback #runMessage {
+  flex-grow: 2;
+  padding-block: 0;
+  line-height: 28px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}
+.steps {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-auto-rows: 74px;
   gap: 6px;
   margin: 0;
   padding: 8px 10px;
@@ -1115,9 +1262,11 @@ button.danger:hover:not(:disabled) { border-color: #a34b4b; color: #ffd0d0; }
 }
 
 .steps li {
-  flex: 1 1 120px;
-  min-width: 120px;
-  padding: 6px 8px;
+  min-width: 0;
+  display: grid;
+  grid-template-rows: 16px 16px minmax(0, 1fr);
+  line-height: 16px;
+  padding: 5px 7px;
   border: 1px solid var(--line);
   border-left-width: 3px;
   border-radius: 9px;
@@ -1130,8 +1279,17 @@ button.danger:hover:not(:disabled) { border-color: #a34b4b; color: #ffd0d0; }
 .steps li[data-status="fail"] { border-left-color: var(--fail); }
 
 .steps .step-name { font-family: var(--mono); font-size: 12px; text-transform: uppercase; letter-spacing: .4px; }
-.steps .step-value { font-size: 12px; }
-.steps .step-detail { font-size: 11px; color: var(--muted); word-break: break-word; }
+.steps .step-value { font-size: 12px; white-space: nowrap; overflow-x: auto; scrollbar-width: none; }
+.steps .step-detail {
+  font-size: 11px; line-height: 15px; color: var(--muted);
+  overflow-wrap: anywhere; overflow: auto; scrollbar-width: thin;
+}
+@media (max-width: 900px) {
+  .steps { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 360px) {
+  .steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 
 /* --------------------------------------------------------- 阶段卡片（T3） */
 /* 被测阶段（用例或受控序列的每一步）。
@@ -1244,8 +1402,6 @@ button.danger:hover:not(:disabled) { border-color: #a34b4b; color: #ffd0d0; }
 /* 本次将执行：稳定摘要。**始终占一行**（NOWRAP + 定高），内容长短只影响省略号，
    不动下面步骤卡与工作台的垂直位置。 */
 .run-preview {
-  margin: 8px 10px 0;
-  padding: 5px 8px;
   border-left: 3px solid var(--accent);
   border-radius: 3px;
   background: var(--log-surface-3);
@@ -1397,6 +1553,15 @@ button.danger:hover:not(:disabled) { border-color: #a34b4b; color: #ffd0d0; }
   );
 }
 .log-grid .log-pane { flex: 1 1 0; min-width: 0; }
+/* 单路和并排都为输入行留出首屏空间。用户主动设置的阅读位仍优先。 */
+#workbar[data-mode="live"] ~ main #logGrid[data-mode="grid"] {
+  --pane-body-max: var(--pane-reading-h, max(250px, calc(100vh - var(--live-grid-top, 0px) - var(--pane-head-h) - 18px)));
+  --pane-body-min: min(calc(var(--log-lines) * var(--log-line-h)), var(--pane-body-max));
+}
+#deviceStages .device-stage-body > .log-grid {
+  height: max(330px, calc(100vh - var(--stage-reading-offset, calc(var(--live-grid-top, 150px) + 18px))));
+}
+#deviceStages .term-view { min-height: 0; }
 @media (max-width: 1044px) {
   .log-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .log-grid .split-bar { display: none; }
@@ -1415,6 +1580,7 @@ button.danger:hover:not(:disabled) { border-color: #a34b4b; color: #ffd0d0; }
   cursor: pointer;
 }
 .log-pane[data-collapsed="1"] .pane-find,
+.log-pane[data-collapsed="1"] .pane-menu,
 .log-pane[data-collapsed="1"] .log-lines,
 .log-pane[data-collapsed="1"] .cmd-dock,
 .log-pane[data-collapsed="1"] .pane-why,
@@ -1665,7 +1831,30 @@ button.danger:hover:not(:disabled) { border-color: #a34b4b; color: #ffd0d0; }
 .joint-head[data-kind="none"] { color: var(--ok); }
 .joint-head[data-kind="running"] { color: var(--accent); }
 .joint-head[data-kind="crashed"], .joint-head[data-kind="crashed_after_seal"] { color: var(--warn); }
-.joint-members { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+#workbar:not([data-mode="offline"]) ~ main #jointDetail,
+#workbar[data-mode="offline"] ~ main #jointDetail:not([hidden]) ~ :is(.ws-head, #fullSearch, #logGrid),
+#workbar[data-mode="offline"] ~ main #cmdDock,
+#workbar[data-mode="offline"] ~ main .pane-capture { display: none; }
+#offlinePanel:has(#offlineState[data-joint]) .observe-meta { display: none; }
+.joint-members.device-stages {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  margin-top: 6px;
+}
+.joint-head { padding-top: 6px; line-height: 21px; }
+.joint-head #alignWorkspace { float: right; margin-left: 8px; }
+.joint-position { margin-left: 12px; color: var(--text); }
+.joint-member .device-stage-head {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px;
+}
+.joint-member .device-stage-head button { padding: 2px 6px; font-size: inherit; }
+.joint-member .joint-time { margin-left: auto; }
+.joint-member .device-stage-body > .log-grid {
+  /* 未点阅读位时沿用 59vh、最高 900px。点击后扣除实测窗头高度。 */
+  height: max(350px, calc(100vh - var(--stage-reading-offset, max(41vh, 100vh - 900px))));
+}
+.joint-member .log-pane[data-source="stage"],
+.joint-member .device-stage-body .log-grid > .split-bar[data-pair="0"] { display: none; }
 .joint-member {
   font-family: var(--mono);
   font-size: 11px;
@@ -1786,6 +1975,8 @@ button.danger:hover:not(:disabled) { border-color: #a34b4b; color: #ffd0d0; }
    收起搜索/筛选行省下的高度就分给日志区，而不是变成窗口底部的空白。
    50 行指屏幕行：长行会折行，所以实际看到的逻辑行可能少于 50 —— 宁可说清楚，
    也不要为了凑数去截断证据。 */
+/* 惯性滚动跨过最后几像素时也不要滚到页面；空窗与边界反馈由 pane-edges 处理。 */
+.log-lines, .log-pane textarea, .log-pane .pane-menu { overscroll-behavior-y: contain; }
 .log-lines {
   flex: 1 1 0px;
   /* ⚠️ 正文高度 = clamp(50 行, 看得见的高度)：
@@ -2132,7 +2323,20 @@ td.run { font-family: var(--mono); }
 /* 模式化历史列表那一窗：可点的行给一只手（点击行为由 `renderHistory` 写在 data-* 上）。 */
 #runsBody tr.history-row { cursor: pointer; }
 #runsBody tr.history-row:hover { background: var(--panel-2); }
-#runsBody td.bad { color: var(--fail); }
+#runsBody td.bad, #historyError { color: var(--fail); }
+#historyTools:not([hidden]), .history-name { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+#historyTools:not([hidden]) { margin: 4px 0 7px; font-size: 12px; }
+#historyTools input, #historyTools button, .history-name :is(input, button) {
+  font-size: 12px; padding: 3px 7px; min-height: 25px; max-width: 100%;
+}
+#historySearch { width: 210px; }
+#historyCount { margin-left: auto; color: var(--muted); }
+#historyStars[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
+.history-name { display: inline-flex; flex-wrap: nowrap; margin-right: 5px; vertical-align: middle; }
+.history-name strong { overflow-wrap: anywhere; max-width: 22em; }
+.history-name button { white-space: nowrap; }
+.history-name button[aria-pressed="true"] { color: var(--warn); }
+.history-name input { width: 12em; }
 
 td .links { display: flex; gap: 8px; flex-wrap: wrap; }
 td a { color: var(--accent); text-decoration: none; font-size: 11px; }
@@ -2234,7 +2438,13 @@ textarea:focus-visible,
 #observeStat,
 #sessionNote,
 #offlineDetail,
-td .links,
+#testSummary,
+#liveTestStatus,
+.quick-row output,
+.quick-error,
+.quick-import section div,
+input:is(:not([type]), [type=text], [type=search], [type=number]),
+textarea,
 .dh-summary,
 .dh-error,
 .dh-flash { user-select: text; }
@@ -2265,7 +2475,20 @@ td .links,
 .observe-counts,
 .ws-stat,
 .find-hits,
-.stage > details > summary,
+/* 弹窗、折叠入口和历史操作只排除控件，保留同一行的证据和状态。 */
+#quickManager > header,
+#riskTitle,
+.panel > h2,
+.ws-fs-title,
+.metric-pane-no,
+.result-title,
+.offline-count,
+.sniff-card,
+[role="button"],
+summary,
+th,
+#runsBody a,
+a[download],
 button,
 select,
 label { user-select: none; }
@@ -2401,14 +2624,13 @@ label { user-select: none; }
    页面工作区里 `.pane-head { position: sticky; top: var(--ws-head-h) }` 是为了滚动时
    把窗头留在页面吸顶栏下面；容器里的“滚动容器”是窗格自己，这一条会把窗头**往下推
    整整 31 px**，于是窗格顶部空出一条和窗头等宽的带子（实测：窗格 top 63、窗头 top 95）。
-   ⚠️ 必须是 `relative` 而不是 `static`：`.pane-menu`（「选项」面板）是**绝对定位**的，
-      它的包含块就是窗头。改成 `static` 时面板会退到以整个窗格为包含块，`top: 100%`
-      于是落到**窗格底部**—— 用户在 2026-11-22 看到的就是“选项严重错位”（实测：按钮 top 106，
-      面板 top 573，相差 467 px）。`relative` + `top: auto` 不产生任何偏移，两件事一次满足。 */
+   保留 relative，让窗头的层级仍然生效。 */
 .device-stage-body .pane-head {
   position: relative;
   top: auto;
 }
+/* 并排原始串口和解码窗的「选项」以按钮行定位，下面的筛选行不参与计算。 */
+.device-stage-body .pane-row { position: relative; }
 /* 容器里三窗的“空态说明”：空着可以，但要说清为什么空
    （以前展开后全白，用户 2026-11-22：“这部分空间为什么要留下来？”）。 */
 .device-stage-body .pane-empty {
@@ -2448,11 +2670,184 @@ label { user-select: none; }
    宽度只剩 2 px（既读不到也点不到）。 */
 #logGrid[data-diag="0"] > .log-pane[data-source="tool"],
 #logGrid[data-diag="0"] > .log-pane[data-source="events"] { display: none; }
-#logGrid[data-diag="0"] > .log-pane { flex: 1 1 0; width: auto !important; min-width: 0; }
+#logGrid[data-diag="0"] > .log-pane:not([data-collapsed="1"]) { flex: 1 1 0; width: auto !important; min-width: 0; }
 
 /* 克隆工作区的“全屏”（已接的那个域）：只在这一份里生效，其他面板让位。 */
 .device-stage-body .log-grid[data-fullscreen="stage"] > .log-pane:not([data-source="stage"]),
 .device-stage-body .log-grid[data-fullscreen="raw"] > .log-pane:not([data-source="raw"]),
 .device-stage-body .log-grid[data-fullscreen="decoded"] > .log-pane:not([data-source="decoded"]) {
   display: none;
+}
+
+/* 实时观察按本路窗口宽度排版。先为手输预留空间，放不下时整组换行。
+   快捷栏用按钮的实际宽度参与换行，不受提示文字或当前输入内容影响。 */
+[data-source="raw"] .cmd-dock {
+  container: command / inline-size;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.cmd-resize { flex: 0 0 100%; }
+[data-source="raw"] .cmd-line {
+  flex: 1 1 550px;
+  flex-wrap: nowrap;
+  min-width: 0;
+  padding: 2px 7px 6px;
+  gap: 5px;
+  align-items: center;
+}
+[data-source="raw"] .cmd-line .field > span { display: none; }
+[data-source="raw"] .cmd-input { flex: 1 1 0; border-radius: 5px; }
+/* 长错误提示可悬停查看全文，给输入框留足空间。 */
+[data-source="raw"] .cmd-hint { flex: 0 1 auto; max-width: clamp(92px, 100% - 480px, 14em); }
+[data-source="raw"] .cmd-hint:empty { display: none; }
+[data-source="raw"] .cmd-line :is(.cmd-ending, .cmd-backspace),
+[data-source="raw"] .cmd-line .primary { order: 1; }
+[data-source="raw"] .cmd-line .primary { padding: 3px 11px; }
+[data-source="raw"] .cmd-line select {
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  padding: 2px 4px;
+  font-size: 12px;
+}
+[data-source="raw"] .cmd-line :is(button, select) {
+  height: 28px;
+  border-radius: 5px;
+}
+
+.cmd-dock[data-collapsed="1"] .quick-bar { display: none; }
+.quick-open, .quick-bar button, .quick-bar select {
+  padding: 3px 7px;
+  height: 28px;
+  border-radius: 5px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.quick-open { align-self: center; color: var(--accent); }
+.quick-bar {
+  display: flex;
+  position: relative;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px 4px;
+  max-width: 100%;
+  min-width: 0;
+}
+.quick-strip { display: flex; flex: 0 1 auto; min-width: 0; gap: 4px; overflow-x: auto; scrollbar-width: thin; }
+.quick-strip button { flex: none; max-width: 15em; overflow: hidden; text-overflow: ellipsis; }
+.quick-bar select { flex: none; max-width: min(135px, 34cqi); }
+.quick-issue {
+  position: absolute;
+  bottom: 100%;
+  left: 6px;
+  max-width: 94%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 4px 7px;
+  background: var(--panel);
+  color: var(--fail);
+  font-size: 12px;
+}
+#quickManager {
+  width: min(760px, 94vw);
+  max-height: 86vh;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+#quickManager::backdrop { background: rgb(0 0 0 / 48%); }
+#quickManager :is(header, footer, .quick-tools, .quick-set) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+#quickManager header strong { font-size: 15px; }
+#quickManager .quick-port { color: var(--accent); }
+#quickManager footer { margin: 10px 0 0; }
+#quickManager :is([data-q="save"], [data-q="cancel"], [data-q="add"]) { margin-left: auto; }
+#quickManager button { font-size: 12px; padding: 5px 9px; }
+.quick-bar select, #quickManager :is(select,input) {
+  min-width: 0;
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+#quickManager :is(select,input) { padding: 5px; font-size: 13px; }
+.quick-tools select { flex: 1; }
+.quick-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 72px minmax(0, 2fr) 84px auto;
+  gap: 6px;
+  border-top: 1px solid var(--line);
+  padding: 9px 0;
+}
+.quick-row output, .quick-import section div { font: 12px var(--mono); color: var(--muted); grid-column: 1/-1; }
+.quick-row span { display: flex; gap: 3px; }
+.quick-import section { margin-bottom: 12px; }
+.quick-import section div { margin-top: 6px; }
+.quick-error { color: var(--fail); white-space: pre-wrap; max-height: 25vh; overflow: auto; }
+@media (max-width: 670px) {
+  .quick-row { grid-template-columns: minmax(0, 1fr) 100px; }
+  .quick-row span { justify-content: end; grid-column: 2; }
+}
+
+@container command (max-width: 510px) {
+  [data-source="raw"] .cmd-line {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    grid-template-areas: "mode input input send" "ending erase hint quick";
+  }
+  .cmd-format { grid-area: mode; }
+  .cmd-input { grid-area: input; width: 100%; }
+  .cmd-ending { grid-area: ending; }
+  .cmd-backspace { grid-area: erase; }
+  .cmd-line .field select { width: 100%; }
+  .cmd-line .primary { grid-area: send; }
+  .cmd-line .quick-open { grid-area: quick; }
+  [data-source="raw"] .cmd-hint { grid-area: hint; max-width: 100%; }
+}
+@container command (max-width: 295px) {
+  [data-source="raw"] .cmd-line {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas: "input input" "mode ending" "erase send" "hint quick";
+    grid-template-rows: auto auto auto minmax(18px, auto);
+    padding-inline: 4px;
+    gap: 3px;
+  }
+  .cmd-line .field, .cmd-line select { min-width: 0; }
+  [data-source="raw"] .cmd-line select { padding-inline: 0; }
+  .cmd-line:has(.quick-open[hidden]) .cmd-hint { grid-column: 1 / -1; }
+  .quick-bar { width: 100%; }
+  .quick-bar > button:first-of-type { display: none; }
+  .quick-bar > select { padding-inline: 0; max-width: 36%; }
+  .quick-strip { flex: 1 1 0; }
+  .quick-bar > button { padding-inline: 4px; }
+  .quick-strip button { padding-inline: 4px; }
+}
+
+/* 只把眼睛靠到行末。详情随原行占位，后续日志正常顺排。 */
+.byte-hover, .byte-picked { position:relative; background:var(--log-row-hover); }
+.byte-picked { box-shadow:inset 2px 0 var(--accent); }
+.byte-eye {
+  position:absolute; top:0; right:0; padding:0; width:24px; height:var(--log-line-h);
+  display:grid; place-items:center; border:0; border-radius:4px; background:var(--panel-2);
+  color:var(--accent); cursor:pointer;
+}
+.byte-eye.byte-suspect { color:var(--warn); }
+.byte-eye::before, .byte-eye::after { content:""; grid-area:1/1; }
+.byte-eye::before { width:13px; height:9px; border:1px solid; border-radius:80% 20%; transform:rotate(45deg); }
+.byte-eye::after { width:5px; height:5px; background:currentColor; border-radius:50%; }
+.byte-detail {
+  box-sizing:border-box; width:100%; border:1px solid var(--accent-line);
+  border-radius:5px; margin:3px 0; background:var(--panel); cursor:auto;
+  text-align:left; user-select:text; overflow-anchor:none;
 }

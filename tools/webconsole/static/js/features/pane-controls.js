@@ -24,6 +24,19 @@
     } = hooks;
 
 /* ------------------------------------------------------------ 工作台控件 */
+function allFindsFolded(store) {
+  return hooks.allLiveFindsFolded?.() ?? SOURCE_IDS.every(id => store.sources[id].view.folded);
+}
+
+function updateFoldButton(store) {
+  const button = $("foldAll");
+  if (!button) return;
+  const folded = allFindsFolded(store);
+  button.textContent = folded ? "展开筛选行" : "收起筛选行";
+  button.setAttribute("aria-pressed", String(folded));
+  button.title = folded ? "展开所有筛选行" : "收起所有筛选行，保留筛选条件";
+}
+
 /* 每个窗口自己一套控件：未读药丸、暂停、跳尾、下载、统计。
  * 这里**不做任何跨窗口的读写** —— 一个窗口的状态变化不允许影响另外三个。 */
 function updateLogIndicators(store) {
@@ -36,17 +49,7 @@ function updateLogIndicators(store) {
      所以要“写页面根”这件事抽成 hook：默认实现写页面根，额外工作区传空实现
      （它们的折叠只作用于自己那份 DOM，不能拨动主工作区的高度）。 */
   foldGain(gain, foldedCount);
-    // 工作区那一栏的“收起/展开筛选行”：四个都收起时才换成“展开”。
-  const foldAllBtn = $("foldAll");
-  if (foldAllBtn) {
-    const allFolded = foldedCount === SOURCE_IDS.length;
-    foldAllBtn.textContent = allFolded ? "展开筛选行" : "收起筛选行";
-    foldAllBtn.setAttribute("aria-pressed", foldedCount ? "true" : "false");
-    foldAllBtn.title = allFolded
-      ? "把五个窗口的搜索/筛选行都展开（也可以逐窗点文件名旁的 ▸，或按 Alt+F）"
-      : `把五个窗口的搜索/筛选行都收起：条件仍然生效，省下的高度分给五份日志（当前已收起 ${foldedCount} 个）。`
-        + "也可以逐窗点文件名旁的 ▾，或按 Alt+F 只收当前窗口";
-  }
+  updateFoldButton(store);
   // 标签条：能点、能 Tab 到、按 Enter 展开；标题里说清楚单击/双击各做什么。
   // ⚠️ 用户口径（2026-10-17）：「分栏」按钮与它的菜单已删 —— 展开几个只靠双击工具条收/展、
   //    拖分隔条改宽度（拖到最窄收成标签）、双击标签全部展开。这里不再回写任何分栏徽标。
@@ -302,7 +305,7 @@ function updateLogIndicators(store) {
 }
 
 
-    return Object.freeze({ updateLogIndicators });
+    return Object.freeze({ allFindsFolded, updateFoldButton, updateLogIndicators });
   }
 
   global.PWFeaturePaneControls = Object.freeze({ createPaneControlsFeature });

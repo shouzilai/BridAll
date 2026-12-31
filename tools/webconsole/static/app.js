@@ -4,8 +4,17 @@
 /* HTTP 与 SSE 只有一个出口：`static/js/transport/client.js`。取名字时沿用页面原来的叫法
  * （`getJson` / `postJson` 就是它的 `jsonGet` / `jsonPost`），调用点一个字都不用改。 */
 const {
-  jsonGet: getJson, jsonPost: postJson, postBlob, textGet, rangeGet, createStream,
+  jsonGet, jsonPost, postBlob, textGet, rangeGet, createStream,
 } = globalThis.PWTransport;
+function viewHeaders() {
+  const id = app.observe && app.observe.instance_id;
+  return id ? { "X-Observe-Instance": id } : {};
+}
+function getJson(url) { return jsonGet(url, viewHeaders()); }
+function postJson(url, body) {
+  if (body?.mode === "quick") return jsonPost(url, body, viewHeaders(), AbortSignal.timeout(10000));
+  return jsonPost(url, body, viewHeaders());
+}
 
 /* 功能域：设备嗅探与卡片（实现在 `static/js/features/devices.js`）。 */
 const { createDevicesFeature } = globalThis.PWFeatureDevices;
@@ -284,6 +293,10 @@ const prefs = createPrefsFeature({
   },
 });
 const { PREFS_KEY, loadPrefs, prefAliasKey, readPref, writePref } = prefs;
+const quickCommands = globalThis.PWFeatureQuick.create({
+  readPref, writePref, model: globalThis.PWModelQuick,
+  dialog: document.getElementById("quickManager"),
+});
 /* 分栏宽度的上下限（比例）与最大栏数：初始化读偏好、以及 normalizeSplit 都会用到，
  * 所以必须声明在 `app` 之前（踩过  的 TDZ 坑）。 */
 /* 最大栏数 = 窗口数（2026-10-10 起是 5：测试阶段也是一个窗口）。
@@ -347,6 +360,7 @@ const modeSwitch = createModeSwitchFeature({
     renderMetrics: (...args) => metricsFeature.render(...args),
     renderObserve: (...args) => liveTestPanel.renderObserve(...args),
     renderOffline: (...args) => offlineDiagnosis.renderOffline(...args),
+    leaveOffline: () => offlineDiagnosis.cancelReview(),
     renderSessionOptions: (...args) => offlineDiagnosis.renderSessionOptions(...args),
     renderStepCards: (...args) => stagePane.renderStepCards(...args),
   },
@@ -539,7 +553,7 @@ const attachedLog = { sources: viewFor(app.mode).sources };
 const sourceIsolation = createSourceIsolationFeature({
   state: app,
   models: {
-    SHED_QUEUED_KINDS, SOURCE_IDS,
+    SHED_QUEUED_KINDS, SOURCE_IDS, createLogStore,
     /* 工作台那一份 log store 是组合根里的常量（`.sources` 会被 `attachView()` 换掉）⇒ 现取现用。 */
     logStore: () => attachedLog,
   },
@@ -550,6 +564,7 @@ const sourceIsolation = createSourceIsolationFeature({
     renderView: (...args) => storeDom.renderView(...args),
     /* 实时流域与全文件搜索域装配在后 ⇒ 延迟取。 */
     applyEvent: (...args) => liveStream.applyEvent(...args),
+    cancelWindow: (...args) => rangeWindow.cancelWindow(...args),
     updateShedIndicator: (...args) => liveStream.updateShedIndicator(...args),
     renderFullSearchChoices: () => fullSearch.renderFullSearchChoices(),
   },
@@ -597,6 +612,7 @@ const { buildRunSources, eventLine, parseEventLog, resumeSource } = derivedViews
  */
 const storeDom = createStoreDomFeature({
   dom: (id) => document.getElementById(id),
+  groupRaw: store => store.sources === viewFor("live").sources,
   models: {
     SOURCE_BY_ID, acceptItem, beijingClock, isWatched, lineTime, markRendered, resetView, trimSource,
     visibleItem, visibleLineText,
@@ -627,12 +643,7 @@ const lineBase = createLineBaseFeature({
   },
   hooks: {
     updateLogIndicators: (...args) => paneControls.updateLogIndicators(...args),
-    /* DOM 层域装配在后 ⇒ 延迟取。
-       ⚠️ `renderView` 是**半行续写**（`continueLine` 把尾巴接在最后一行后）重画那一窗用的：
-       提取成功能域时漏了这个钩子 ⇒ 每来一条续行事件就在域里抛
-       “renderView is not a function”，而这个异常一路冒到 `refreshState` 的 catch，
-       把**整轮状态刷新**（按钮 / 广播水位 / 页脚）一起掐掉 —— 页面上只看到一句红色报错。 */
-    renderView: (...args) => storeDom.renderView(...args),
+    renderContinuation: (...args) => storeDom.renderContinuation(...args),
     rebuildSource: (...args) => storeDom.rebuildSource(...args),
     settle: (...args) => storeDom.settle(...args),
     /* 区间窗口域与派生视图域装配在后 ⇒ 延迟取。 */
@@ -656,6 +667,7 @@ const paneControls = createPaneControlsFeature({
   hooks: {
     /* 六样都是别的功能域的 const 别名（装配在前/后）⇒ 一律延迟取。 */
     evidenceSession: (...args) => observeScreen.evidenceSession(...args),
+    allLiveFindsFolded: () => deviceWorkspace.allLiveFindsFolded(),
     /* 收起筛选行要还给日志区的高度：写页面根这一个地方（额外工作区传空实现）。 */
     foldGain: (gain) => {
       const root = document.documentElement;
@@ -684,6 +696,7 @@ const searchFilter = createSearchFilterFeature({
     totalHits, viewItems, viewText,
   },
   hooks: {
+    prepareSelection: storeDom.prepareSelection,
     updateLogIndicators: (...args) => paneControls.updateLogIndicators(...args),
     /* DOM 层域装配在后 ⇒ 延迟取。 */
     renderView: (...args) => storeDom.renderView(...args),
@@ -817,7 +830,6 @@ const workspaceWiring = createWorkspaceWiringFeature({
     buildMenu: (...args) => searchFilter.buildMenu(...args),
     clampSelection: (...args) => paneEdges.clampSelection(...args),
     closeMenus: (...args) => searchFilter.closeMenus(...args),
-    edgeWheelTarget: (...args) => paneEdges.edgeWheelTarget(...args),
     endPaneSelection: () => paneEdges.endPaneSelection(),
     gotoHit: (...args) => searchFilter.gotoHit(...args),
     jumpToLatest: (...args) => readingPrefs.jumpToLatest(...args),
@@ -839,6 +851,9 @@ const { buildWorkspace } = workspaceWiring;
 /* ---------------------------------------- 每设备一份工作区（并排，MULTIOBS-001）
  * 实现住在 `static/js/features/device-workspace.js`：克隆同一套窗口 → 另一份 DOM + 另一份 store，
  * 行仍然走**同一个** `createStoreDomFeature()`。这里只把名字交给观察屏那一域。 */
+function bindRawBytes(pane, context) {
+  return globalThis.PWFeatureRawBytes.wireRawBytes(pane, context, rangeGet, beijingClock);
+}
 const deviceWorkspace = createDeviceWorkspaceFeature({
   state: app,
   models: {
@@ -856,7 +871,7 @@ const deviceWorkspace = createDeviceWorkspaceFeature({
          容器的行容器也接同一个 scroll 监听，自己维护自己那份 store 的 `followTail`。 */
       setFollowState: globalThis.PWModelLogStore.setFollowState,
     },
-    dom: { createStoreDomFeature: globalThis.PWFeatureStoreDom.createStoreDomFeature },
+    dom: { bindRawBytes, createStoreDomFeature: globalThis.PWFeatureStoreDom.createStoreDomFeature },
     /* 已接的域：用**真身工厂**（不另写投影/搜索），每个工作区各建一份、各绑自己的 store 与 DOM。 */
     features: {
       createPaneControlsFeature: globalThis.PWFeaturePaneControls.createPaneControlsFeature,
@@ -886,7 +901,7 @@ const deviceWorkspace = createDeviceWorkspaceFeature({
     /* 命令输入域：模型整个命名空间 + 发送口（与主工作区同一实现）。
        ⚠️ 这三个口所在的 const 可能晚于本块定义 ⇒ 一律延迟取。 */
     command: {
-      ...globalThis.PWModelCommand,
+      ...globalThis.PWModelCommand, quickCommands,
       instanceId: (...args) => instanceId(...args),
     },
     api: { postJson: (...args) => postJson(...args) },
@@ -894,7 +909,11 @@ const deviceWorkspace = createDeviceWorkspaceFeature({
     /* 命令输入行的高度/折叠只认这三个纯函数。 */
     dock: { CMD_H_DEFAULT, CMD_H_MIN, clampCmdHeight },
   },
-  hooks: { statParts: (...args) => lineBase.statParts(...args) },
+  hooks: {
+    edgeWheelTarget: (...args) => paneEdges.edgeWheelTarget(...args),
+    statParts: (...args) => lineBase.statParts(...args),
+    refreshFoldButton: () => paneControls.updateFoldButton(app.log),
+  },
 });
 
 
@@ -937,7 +956,6 @@ const {
   select: selectSniffCard,
   toggle: toggleSniffCard,
   sniff: sniffDevices,
-  cardStep: sniffCardStep,
   wireWheel: wireSniffCardsWheel,
   showProgress: showSniffProgress,
   clearSelection: clearSniffSelection,
@@ -1004,9 +1022,7 @@ const observeScreen = createObserveScreenFeature({
   },
   api: { postJson },
   hooks: {
-    receivingStore: (...args) => logViews.receivingStore(...args), showMessage: (...args) => toast.showMessage(...args), updateLogIndicators: (...args) => paneControls.updateLogIndicators(...args),
-    /* 行号基准域装配在后 ⇒ 延迟取。 */
-    resetSources: (...args) => lineBase.resetSources(...args),
+    showMessage: (...args) => toast.showMessage(...args), updateLogIndicators: (...args) => paneControls.updateLogIndicators(...args),
     /* 这三样住在布局形态域的 const 里 ⇒ 延迟取。 */
     applyRowLayout: (...args) => layoutForms.applyRowLayout(...args),
     collapsePane: (...args) => layoutForms.collapsePane(...args),
@@ -1037,12 +1053,14 @@ const liveTestPanel = createLiveTestPanelFeature({
   state: app,
   models: {
     identityDetailSay, identityHoverTitle, identitySummary, liveTestCaseMeta, liveTestStatusSay,
-    observeCounters, observeSelectionNote, observeStats, say, sayTitle, instanceId,
+    observeCounters, observeSelectionNote, observeStats, say, sayTitle, instanceId, shortTime,
   },
   hooks: {
     refreshState: (...args) => serverState.refreshState(...args), updateButtons: (...args) => serverState.updateButtons(...args), updateLogIndicators: (...args) => paneControls.updateLogIndicators(...args),
+    renderSniffCards: () => devices.renderCards(),
     /* 契约层域与阶段域装配在后 ⇒ 延迟取。 */
     flushHeldReplayLines: (...args) => sourceIsolation.flushHeldReplayLines(...args),
+    syncLiveStores: (...args) => sourceIsolation.syncLiveStores(...args),
     renderStepCards: (...args) => stagePane.renderStepCards(...args),
     restoreLiveStagesFromState: () => stagePane.restoreLiveStagesFromState(),
     syncLiveStageConclusion: (...args) => stagePane.syncLiveStageConclusion(...args),
@@ -1072,9 +1090,11 @@ const {
 const offlineDiagnosis = createOfflineDiagnosisFeature({
   dom: (id) => document.getElementById(id),
   state: app,
-  api: { getJson, postJson, postBlob },
+  api: { getJson, postJson, postBlob, rangeGet },
   models: {
     IMPORT_POLL_MAX, IMPORT_POLL_MS, bundleLabel, bundleScopeNote,
+    beijingStamp, MAX_LINES, lineBaseIndex, windowContract, tailByteRange,
+    jointLines: globalThis.PWModelOffline.jointLines,
     byteText, importFailureText, importProgressModel, importResultText, offlineSelectedId,
     omittedWindows, sessionOptionLabel, sessionReviewLine, sessionReviewText, sessionRowLine,
     sessionRowText, toLines,
@@ -1085,6 +1105,8 @@ const offlineDiagnosis = createOfflineDiagnosisFeature({
     sessionEvidenceForPane: () => rangeWindow.SESSION_EVIDENCE_FOR_PANE,
   },
   hooks: {
+    mountReview: (...args) => deviceWorkspace.mountReview(...args),
+    unmountReview: (...args) => deviceWorkspace.unmount(...args),
     showMessage: (...args) => toast.showMessage(...args), updateLogIndicators: (...args) => paneControls.updateLogIndicators(...args),
     setMode: (...args) => modeSwitch.setMode(...args),
     /* 历史装载域装配在后 ⇒ 延迟取。 */
@@ -1119,7 +1141,7 @@ const commandInput = createCommandInputFeature({
   models: {
     CAPTURE_PANES, captureClickDecision, captureStateText, capturingId, cmdHint, cmdRequest,
     enqueueTerminalKey, historyStep, keyDescriptor, parseHexText, shouldFlushTerminal,
-    takeTerminalBatch, instanceId,
+    takeTerminalBatch, instanceId, quickCommands,
   },
   hooks: {
     showMessage: (...args) => toast.showMessage(...args), updateButtons: (...args) => serverState.updateButtons(...args),
@@ -1163,7 +1185,7 @@ const stagePane = createStagePaneFeature({
   dom: (id) => document.getElementById(id),
   state: app,
   models: {
-    STEP_ORDER, STEP_STATUS_TEXT, describeRawRef, escapeHtml, formatDuration, frozenLiveTestSteps,
+    STEP_ORDER, STEP_STATUS_TEXT, describeRawRef, formatDuration, frozenLiveTestSteps,
     layoutTouched, liveDurationMs, liveTestStatusText, mergeEvidenceRefs, setPaused,
     /* 工作台那一份 log store 是组合根里的常量（回看/导入会换成另一个会话）⇒ 现取现用。 */
     logStore: () => attachedLog,
@@ -1273,11 +1295,14 @@ const { clearRunMessage, showMessage } = toast;
  * 这里只把依赖接上，再把名字交给调用点（别名 = 同一个实现）。
  */
 const runHistory = createRunHistoryFeature({
+  readPref, writePref,
+  refreshJoints: () => offlineDiagnosis.refreshJoints(true),
+  refreshSessions: () => offlineDiagnosis.refreshSessions(),
   dom: (id) => document.getElementById(id),
   state: app,
   api: { getJson, rangeGet, textGet },
   models: {
-    MODE_IDS, SOURCES, appendMany, escapeHtml, historyModel, lineBaseIndex, mergeByteRanges,
+    MODE_IDS, SOURCES, appendMany, escapeHtml, historyModel, historyPage: globalThis.PWModelHistory.historyPage, lineBaseIndex, mergeByteRanges,
     olderMergePlan, omittedWindows, parseContentRangeTotal, previousByteRange, setSourceLines,
     tailByteRange, toLines, windowContract,
   },
@@ -1292,11 +1317,12 @@ const runHistory = createRunHistoryFeature({
     renderAssertions: (...args) => runPanels.renderAssertions(...args),
     renderPanic: (...args) => runPanels.renderPanic(...args),
     renderRunMeta: (...args) => runMeta.renderRunMeta(...args),
-    renderMetrics: (...args) => metrics.renderMetrics(...args),
+    renderMetrics: (...args) => metricsFeature.render(...args),
     renderTestResults: (...args) => runs.testResults(...args),
     renderDecodeWhy: (...args) => observeScreen.renderDecodeWhy(...args),
     renderFullSearchChoices: () => fullSearch.renderFullSearchChoices(),
     loadSession: (...args) => offlineDiagnosis.loadSession(...args),
+    loadJoint: (...args) => offlineDiagnosis.loadJoint(...args),
     refreshModuleOptions: (...args) => searchFilter.refreshModuleOptions(...args),
     rebuildSource: (...args) => storeDom.rebuildSource(...args),
     buildRunSources: (...args) => derivedViews.buildRunSources(...args),
@@ -1344,6 +1370,7 @@ const locateScroll = createLocateScrollFeature({
   state: app,
   models: { SOURCE_BY_ID, locatePlan, paneFrameIssue, seqRowIndex, setSourceLines },
   hooks: {
+    prepareRows: storeDom.prepareRows,
     showMessage: (...args) => toast.showMessage(...args),
     stageBag: (...args) => logViews.stageBag(...args),
     /* 这两个是别的功能域的 const 别名（装配在后）⇒ 延迟取。 */
@@ -1423,8 +1450,8 @@ const liveStream = createLiveStreamFeature({
     noteRenderedEvent: (...args) => sourceIsolation.noteRenderedEvent(...args),
     noteUnclassified: (...args) => sourceIsolation.noteUnclassified(...args),
     /* 这些是别的功能域的 const 别名（装配在前/后）⇒ 延迟取。 */
-    applyMetrics: (...args) => metrics.applyMetrics(...args),
-    renderMetrics: (...args) => metrics.renderMetrics(...args),
+    applyMetrics: (...args) => metricsFeature.apply(...args),
+    renderMetrics: (...args) => metricsFeature.render(...args),
     applyTestRefs: (...args) => stagePane.applyTestRefs(...args),
     applyTestStep: (...args) => stagePane.applyTestStep(...args),
     renderStepCards: (...args) => stagePane.renderStepCards(...args),
@@ -1432,7 +1459,10 @@ const liveStream = createLiveStreamFeature({
     useLiveStageBatch: (...args) => stagePane.useLiveStageBatch(...args),
     renderObserve: (...args) => liveTestPanel.renderObserve(...args),
     renderTestResults: (...args) => runs.testResults(...args),
-    termFeedEvent: (...args) => terminalView.termFeedEvent(...args),
+    termFeedEvent: (event, store) => {
+      terminalView.termFeedEvent(event, store);
+      deviceWorkspace.feedTerminal(event);
+    },
   },
 });
 const {
@@ -1466,6 +1496,7 @@ const serverState = createServerStateFeature({
     /* 下面这些是各功能域的 const 别名（装配在前）⇒ 延迟取。 */
     applyDecodeRailDefault: (...args) => observeScreen.applyDecodeRailDefault(...args),
     applyDevicesSnapshot: (...args) => devices.applySnapshot(...args),
+    refreshQuick: () => quickCommands.refresh(),
     captureConnected: (...args) => commandInput.captureConnected(...args),
     currentCmdMode: (...args) => commandInput.currentCmdMode(...args),
     liveRunConflict: (...args) => runs.runConflict(...args),
@@ -1503,6 +1534,7 @@ const runActions = createRunActionsFeature({
     /* `CLIENT` 是本文件后面的 const ⇒ 延迟取。 */
     client: () => CLIENT,
     projectOptionValues: (...args) => runs.projectValues(...args),
+    selectedTests: (...args) => runs.selectedTests(...args),
     refuseStart: (...args) => serverState.refuseStart(...args),
     selectedRunFacts: (...args) => runs.selectedFacts(...args),
     updateButtons: (...args) => serverState.updateButtons(...args),
@@ -1611,6 +1643,7 @@ const terminalView = createTerminalViewFeature({
     savePrefs: () => readingPrefs.savePrefs(),
     /* 结果层域装配在后面 ⇒ 延迟取。 */
     renderRawResults: (...args) => rawResults.renderRawResults(...args),
+    rawSource: () => attachedLog.sources.raw,
   },
 });
 const {
@@ -2153,8 +2186,9 @@ function boot() {
   if ($("foldAll")) {
     $("foldAll").addEventListener("click", () => {
       const store = app.log;
-      const allFolded = SOURCE_IDS.every((id) => store.sources[id].view.folded);
-      setAllFindsFolded(store, !allFolded);
+      const folded = !paneControls.allFindsFolded(store);
+      deviceWorkspace.setLiveFindsFolded(folded);
+      setAllFindsFolded(store, folded);
     });
   }
   wirePaneRails(app.log);
@@ -2178,12 +2212,31 @@ function boot() {
   // 「详情」入口（P1）：只改本屏的显示（把已经算好的那段原文摊开/收起），不发任何请求。
   if ($("identDetailBtn")) {
     $("identDetailBtn").addEventListener("click", () => toggleIdentDetail());
+    const tests = $("liveTestsMenu");
+    tests.addEventListener("toggle", () => {
+      if (tests.open && app.identDetailOpen) toggleIdentDetail();
+    });
+    document.addEventListener("click", event => {
+      if (!event.target.closest("#liveRow")) {
+        if (app.identDetailOpen) toggleIdentDetail();
+        tests.open = false;
+      }
+    });
+    document.addEventListener("keydown", event => {
+      if (event.key !== "Escape") return;
+      if (app.identDetailOpen) toggleIdentDetail();
+      if (tests.open) {
+        tests.open = false;
+        tests.querySelector("summary").focus({preventScroll:true});
+      }
+    });
   }
   // 「更多设置」（§11.1）：低频选项默认收起，这是它唯一的开关。
   if ($("moreToggle")) {
     $("moreToggle").addEventListener("click", () => moreOptionsOpen($("moreOptions").hidden));
   }
   moreOptionsOpen(false);
+  renderSteps(null);  // 历史详情异步到达，先按同一份步骤顺序排版，不预判结果。
   applyMode();   // 先把记住的模式画出来（纯显示，不发任何动作）
   app.layout.split = { ...normalizeSplit(app.prefs.split), on: false };
   app.layout.collapsed = normalizeCollapsed(app.prefs.workspace && app.prefs.workspace.collapsed);
@@ -2248,22 +2301,29 @@ function boot() {
          失败的那台如实说出来，其他台照旧连）。没勾任何卡时按钮本来就是禁的。
          ⚠️ 连哪一台**只**由卡片决定（`{scan_seq, port}`）—— 由服务端拿那一次嗅探的结果复核，
          再定用哪一条设备登记（页面说了不算）；固件也由服务端按实测身份唯一匹配（不带 firmware_id）。 */
-      const targets = runDeviceSelections();
+      const chosen = runDeviceSelections();
+      const held = new Set((app.observe?.instances || []).filter(r => r.holding).map(r => r.port));
+      const targets = chosen.filter(d => !held.has(d.port));
       if (!targets.length) return;
-      const serial = serialRequest();
+      const settings = targets.map(device => chosen.length > 1
+        ? { ...(app.serialDrafts || {})[device.port] } : serialRequest());
       const done = [];
       const failed = [];
-      for (const device of targets) {
+      for (const [index, device] of targets.entries()) {
         try {
+          app.connectingPort = device.port;
           const payload = await postJson("/api/observe/connect", {
             device,
             client: { id: CLIENT.id, label: CLIENT.label },
-            serial,
+            serial: settings[index],
           });
           if (payload.observe) renderObserve(payload.observe);
-          done.push(String(device.port || ""));
+          if (payload.observe?.state === "connected" && payload.observe.port === device.port) done.push(String(device.port || ""));
+          else failed.push(device.port + "（" + (payload.observe?.detail || "未连接") + "）");
         } catch (error) {
           failed.push(`${String(device.port || "")}（${error.message}）`);
+        } finally {
+          app.connectingPort = "";
         }
       }
       if (done.length) {
@@ -2288,7 +2348,7 @@ function boot() {
   if ($("observeReconnect")) {
     $("observeReconnect").addEventListener("click", () => observeAction(
       "/api/observe/reconnect", {
-        serial: serialRequest(),
+        serial: (app.selectedCards || []).length > 1 ? undefined : serialRequest(),
         instance_id: instanceId(app.observe),
       },
     ));
@@ -2305,11 +2365,8 @@ function boot() {
     refreshJoints(true);
   });
   if ($("jointLoad")) $("jointLoad").addEventListener("click", () => loadJoint());
-  if ($("jointPick")) $("jointPick").addEventListener("change", () => {
-    app.jointDetail = null;
-    renderJoints();
-  });
-  if ($("sessionPick")) $("sessionPick").addEventListener("change", () => renderOffline());
+  if ($("jointPick")) $("jointPick").addEventListener("change", () => loadJoint());
+  if ($("sessionPick")) $("sessionPick").addEventListener("change", () => loadSession());
   // 模式化历史列表（RUNTIME_MODES §12）：行点击是委托的 —— 两件事：打开 run 证据 / 去离线诊断回看会话。
   if ($("runsBody")) $("runsBody").addEventListener("click", historyRowClick);
   renderHistory();
@@ -2321,6 +2378,11 @@ function boot() {
   wireConsoleInput();
   wirePaneCapture();
   wireTerminalView();
+  bindRawBytes($("pane-raw"), () => ({
+    source: attachedLog.sources.raw,
+    session: app.mode === "live" ? evidenceSession()?.session_id
+      : app.mode === "offline" ? app.review?.session_id : null,
+  }));
   wireResultLayer();
   wireCommandDock();
   window.addEventListener("hashchange", () => {
@@ -2382,7 +2444,7 @@ function boot() {
     // 离线诊断模式下也不自动装 run：那个模式在看**会话**，塞一份 run 的证据进去会让
     // 面板上写的和窗口里显示的变成两件事（用户点会话或点历史 run 就会装载）。
     const live = evidenceSession();
-    const autoRun = live || app.mode === "offline"
+    const autoRun = live || app.mode !== "auto"
       ? null
       : (payload.runs[0]?.run_id || null);
     const requestedId = requested ? decodeURIComponent(requested[1]) : null;

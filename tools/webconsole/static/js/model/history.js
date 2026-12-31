@@ -101,7 +101,7 @@
       rx: value(totals.rx_bytes, sizes.raw_bytes),
       rxChunks: hasTotals ? (totals.rx_chunks ?? null) : null,
       tx: hasTotals ? (totals.tx_bytes ?? 0) : null,
-      decodedLines: hasTotals ? (totals.decoded_lines ?? 0) : null,
+      decodedLines: value(totals.decoded_lines, sizes.decoded_lines),
     };
   }
 
@@ -143,7 +143,9 @@
       parts.push(`RX ${counts.rx} B${counts.fromTotals ? "" : "（文件）"}`);
     }
     if (counts.tx) parts.push(`TX ${counts.tx} B`);
-    if (counts.decodedLines === null) parts.push("还没结束");
+    if (counts.decodedLines === null) {
+      if (row.complete) parts.push("解码行数未知");
+    }
     else parts.push(counts.decodedLines ? `解码 ${counts.decodedLines} 行` : "没有解码");
     if (row.live) parts.push("进行中");
     else if (!row.complete) parts.push("没有结束记录");
@@ -231,6 +233,73 @@
     });
   }
 
+  // 先归组和筛选，再切页。联合观察只占一个位置，成员在其他页也不会重复出现。
+  function historyPage(catalog, joints, marks, { query, date, starred, page }) {
+    const sessions = new Map(catalog.map(row => [row.session_id, row]));
+    const grouped = new Set();
+    const matches = [];
+    const needle = query.trim().toLowerCase();
+    function consider(kind, id, start, fields, joint) {
+      const mark = marks[kind + ":" + id];
+      if (starred && !mark?.star) return;
+      if (date && shortTime(start).slice(0, 10) !== date) return;
+      if (needle && ![id, mark?.name, ...fields].some(v => String(v || "").toLowerCase().includes(needle))) return;
+      matches.push({ id, start, joint });
+    }
+    for (const joint of joints) {
+      const fields = [];
+      for (const m of joint.members || []) {
+        grouped.add(m.session_id);
+        const row = sessions.get(m.session_id);
+        fields.push(m.session_id, m.label, m.port, row?.project, row?.label, row?.port);
+      }
+      consider("joint", joint.joint_id, joint.opened_utc, fields, joint);
+    }
+    for (const row of catalog) {
+      if (!grouped.has(row.session_id)) consider("session", row.session_id, row.opened_utc,
+        [row.port, row.label, row.device_label, row.project]);
+    }
+    matches.sort((a, b) => String(b.start || "").localeCompare(String(a.start || ""))
+      || b.id.localeCompare(a.id));
+    const pages = Math.max(1, Math.ceil(matches.length / 20));
+    const number = Math.min(pages, Math.max(1, page));
+    const items = matches.slice((number - 1) * 20, number * 20);
+    return { pages, number, count: matches.length,
+      ids: items.filter(x => !x.joint).map(x => x.id),
+      joints: items.filter(x => x.joint).map(x => x.joint) };
+  }
+
+  // 只按账本中的会话号归组。端口复用或开始时间相近都不足以判定同一组。
+  function offlineRows(sessions, joints, now) {
+    const grouped = new Set();
+    const rows = [];
+    for (const joint of joints) {
+      const members = joint.members || [];
+      for (const member of members) if (member.session_id) grouped.add(member.session_id);
+      const id = joint.joint_id;
+      const duration = Date.parse(joint.closed_utc) - Date.parse(joint.opened_utc);
+      rows.push({
+        start: joint.opened_utc,
+        row: {
+          action: { kind: "joint", id },
+          cells: [
+            `<a href="#" data-history-action="joint" data-history-id="${escapeHtml(id)}">${joint.origin === "import" ? "导入 · " : ""}联合观察 · ${members.length} 路</a>`,
+            joint.closed_utc ? "已结束" : "无结束记录",
+            escapeHtml(members.map(m => m.port || m.label || m.session_id || "未知").join("、")),
+            Number.isFinite(duration) && duration >= 0 ? escapeHtml(formatDuration(duration)) : "—",
+            escapeHtml(shortTime(joint.opened_utc)), "—", escapeHtml(joint.reason || "—"),
+            `<a download href="/api/observe/joints/${encodeURIComponent(id)}/bundle">整包</a>`,
+          ],
+        },
+      });
+    }
+    for (const session of sessions) {
+      if (grouped.has(session.session_id)) continue;
+      rows.push({ start: session.opened_utc, row: sessionHistoryRows([session], now)[0] });
+    }
+    return rows.sort((a, b) => String(b.start || "").localeCompare(String(a.start || ""))).map(item => item.row);
+  }
+
   /* 三种模式共用的一份列表模型（纯函数）：给定模式与数据，说出标题、提示、列、行和状态行。 */
   function historyModel(mode, view) {
     const spec = view || {};
@@ -238,7 +307,9 @@
     const columns = historyColumns(kind);
     const rows = kind === "auto"
       ? runHistoryRows(spec.runs || [])
-      : sessionHistoryRows(spec.sessions || [], spec.now);
+      : kind === "offline" && spec.joints?.length
+        ? offlineRows(spec.sessions || [], spec.joints, spec.now)
+        : sessionHistoryRows(spec.sessions || [], spec.now);
     const state = spec.state || "ready";
     return {
       mode: kind,
@@ -366,7 +437,7 @@
     sessionRowCounts, sessionTrafficText, sessionEndReasonText,
     sessionOriginBadge, sessionEvidenceHtml, historyNote,
     sessionOptionLabel, importNote,
-    runHistoryRows, sessionHistoryRows, historyModel,
+    runHistoryRows, sessionHistoryRows, historyModel, historyPage,
     escapeHtml,
     DERIVED_ARTIFACTS,
     sessionRowText, sessionRowLine, sessionReviewText,

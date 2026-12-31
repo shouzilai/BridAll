@@ -31,14 +31,22 @@
   function termRowChars(state, index) {
     while (state.rows.length <= index) {
       state.rows.push([]);
-      state.lns.push(state.nextLn);
-      state.times.push(state.nextTs);
+      state.lns.push(null);
+      state.times.push(null);
     }
     return state.rows[index];
   }
 
   function termWriteChar(state, ch) {
     const chars = termRowChars(state, state.row);
+    // 换行只预留光标位置。首个字符才确定这一行来自哪次接收。
+    if (!chars.length) {
+      state.lns[state.row] = state.nextLn;
+      state.times[state.row] = state.nextTs;
+    } else if (state.lns[state.row] !== state.nextLn) {
+      // CSI 跨行覆盖后，同一屏幕行无法再唯一对应原始证据。
+      state.lns[state.row] = null;
+    }
     if (state.col > chars.length) {
       while (chars.length < state.col) chars.push(" ");
     }
@@ -61,6 +69,8 @@
 
   function termClearScreen(state) {
     state.rows = [[]];
+    state.lns = [null];
+    state.times = [null];
     state.row = 0;
     state.col = 0;
   }
@@ -148,6 +158,8 @@
       }
       if (byte === 0x0a) {
         termNewline(state);
+        // 一个串口读取块可以跨多行，事件只标出了第一行。
+        if (state.nextLn) state.nextLn++;
         index += 1;
         continue;
       }
@@ -188,6 +200,8 @@
     if (state.rows.length > TERM_MAX_ROWS) {
       const drop = state.rows.length - TERM_MAX_ROWS;
       state.rows.splice(0, drop);
+      state.lns.splice(0, drop);
+      state.times.splice(0, drop);
       state.row = Math.max(0, state.row - drop);
     }
   }

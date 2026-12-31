@@ -327,7 +327,7 @@ def session_ids(sessions_dir: Path) -> list[str]:
     return sorted(names, reverse=True)
 
 
-def session_summary(sessions_dir: Path, session_id: str, *, active_session_id: str | None = None,
+def session_summary(sessions_dir: Path, session_id: str, *, active_session_ids: tuple[str, ...] = (),
                     origin: str | None = None) -> dict[str, Any]:
     """一个会话的**清单视图**：够了就回答"这是哪次、有多长、结束了没有"。
 
@@ -372,7 +372,7 @@ def session_summary(sessions_dir: Path, session_id: str, *, active_session_id: s
         #（进程被杀、机器断电）：它仍然可以回看，但不能被说成"正常结束"。
         "complete": bool(manifest.get("closed_utc")),
         "broken": None if manifest_bytes is not None else "目录里没有 manifest.json",
-        "live": session_id == active_session_id,
+        "live": session_id in active_session_ids,
         # 来源（切片 8）：本机采集的，还是别人给的包。导入的那份记录里带着
         # “什么时候从哪个文件导进来的、包内声明的 sha256 核没核对过”。
         "origin": origin,
@@ -380,9 +380,32 @@ def session_summary(sessions_dir: Path, session_id: str, *, active_session_id: s
     }
 
 
+def history_catalog(sessions_dir: Path, imports_dir: Path | None) -> list[dict[str, Any]]:
+    """供观察历史筛选。只取 manifest 中的检索字段，不读取日志、导入清单或证据大小。"""
+    rows = []
+    for root in (sessions_dir, imports_dir):
+        if root is None:
+            continue
+        for sid in session_ids(root):
+            try:
+                meta = _manifest(_read_bytes(root, sid, "manifest.json"))
+            except OSError:
+                meta = {}  # 读不到仍可凭会话号找回，在当前页说明缺失
+            device = meta.get("device")
+            identity = meta.get("identity")
+            fields = identity.get("fields") if isinstance(identity, dict) else None
+            rows.append({
+                "session_id": sid, "opened_utc": meta.get("opened_utc"),
+                "port": meta.get("port"),
+                "label": device.get("label") if isinstance(device, dict) else None,
+                "project": fields.get("project") if isinstance(fields, dict) else None,
+            })
+    return rows
+
+
 def list_sessions(
-    sessions_dir: Path, *, limit: int = 20, active_session_id: str | None = None,
-    origin: str | None = None, include: str | None = None,
+    sessions_dir: Path, *, limit: int = 20, active_session_ids: tuple[str, ...] = (),
+    origin: str | None = None, include: str | None = None, selected: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """一个根里的会话清单（新的在前）。读不出来的也列出来并写明原因 —— 藏起来更像"证据丢了"。
 
@@ -392,13 +415,15 @@ def list_sessions(
     下拉框里却没有它"。这里把"指定那一条"放在第一位，再截断。
     """
     ids = session_ids(sessions_dir)
+    if selected is not None:
+        ids = [sid for sid in ids if sid in selected]
     if include and include in ids:
         ids = [include] + [item for item in ids if item != include]
     out = []
     for session_id in ids[: max(1, int(limit))]:
         try:
             out.append(session_summary(
-                sessions_dir, session_id, active_session_id=active_session_id, origin=origin
+                sessions_dir, session_id, active_session_ids=active_session_ids, origin=origin
             ))
         except OSError as error:
             out.append(
@@ -412,7 +437,7 @@ def list_sessions(
                     "counts": {},
                     "totals": {},
                     "identity": {},
-                    "live": session_id == active_session_id,
+                    "live": session_id in active_session_ids,
                     "origin": origin or session_root_origin(Path(sessions_dir)),
                     "import": None,
                 }
@@ -425,8 +450,9 @@ def list_all_sessions(
     imports_dir: Path | None = None,
     *,
     limit: int = 20,
-    active_session_id: str | None = None,
+    active_session_ids: tuple[str, ...] = (),
     include: str | None = None,
+    selected: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """两个根合起来的清单（新的在前）。
 
@@ -439,12 +465,13 @@ def list_all_sessions(
     （调用方只是"顺手带上"，不该因为一条不见了就让整张清单读不出来）。
     """
     rows = list_sessions(
-        sessions_dir, limit=limit, active_session_id=active_session_id, origin="local",
-        include=include,
+        sessions_dir, limit=limit, active_session_ids=active_session_ids, origin="local",
+        include=include, selected=selected,
     )
     if imports_dir is not None:
         rows += list_sessions(
-            imports_dir, limit=limit, active_session_id=None, origin="import", include=include
+            imports_dir, limit=limit, active_session_ids=(), origin="import", include=include,
+            selected=selected,
         )
     rows.sort(key=lambda row: str(row.get("session_id") or ""), reverse=True)
     if include:

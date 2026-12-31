@@ -262,8 +262,10 @@ class Chain:
     transport: Transport
     #: 本机台架里这台设备的口（空串 = 没配；`sniff` 会把它算作"没有候选项"）。
     port: str
-    port_source: str
-
+    port_source: str    #: 这一路**自己带的**适配器（按角色：`build` / `flash` / `discovery`…）。
+    #: 空 = 只读观察链（只有发现适配器）。要不要发运构建/烧录链是**目标自己的声明**，
+    #: 不是 core 替它决定的事。
+    adapters: Any = None
     @property
     def firmware_id(self) -> str:
         return f"{self.facts.target_id}/default"
@@ -497,7 +499,9 @@ def pipeline_kwargs(chain: Chain, *, runs_dir: Any, repository: Any, bus: Any = 
         "project_dir": repository,
         "runs_dir": runs_dir,
         "pio_env": OBSERVE_ONLY_ENV,
-        "adapters": {"discovery": discovery_adapter(chain.facts)},
+        # ⚠️ 目标自带了适配器就用它的（例如实现了构建/烧录的那几路）；
+        #    没带 = 只读观察链，只交发现适配器。
+        "adapters": dict(chain.adapters or {}) or {"discovery": discovery_adapter(chain.facts)},
         "plugins": chain.plugins,
         "project": chain.project,
         "devices": chain.registry,

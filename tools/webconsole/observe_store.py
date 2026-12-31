@@ -88,6 +88,21 @@ def artifact_path(sessions_dir: Path, session_id: str, name: str) -> Path:
     return target
 
 
+_failure_lock = threading.Lock()
+
+
+def record_connection_failure(root: Path, row: dict[str, Any]) -> str:
+    """没有可用会话目录时也能追溯打开或资源闸门失败，绝不建一个空会话。"""
+    try:
+        with _failure_lock:
+            root.mkdir(parents=True, exist_ok=True)
+            with (root / "connection_failures.jsonl").open("a", encoding="utf8") as stream:
+                stream.write(json.dumps({"schema": 1, **row}, ensure_ascii=False) + "\n")
+    except OSError as error:
+        return f"（连接失败记录未保存：{error}）"
+    return ""
+
+
 class ObserveSessionStore:
     """把一个实时观察会话写进它自己的目录。"""
 
@@ -213,6 +228,7 @@ class ObserveSessionStore:
     def note_identity(
         self, *, state: str, source: str, fields: dict[str, Any] | None,
         archive: dict[str, Any] | None, detail: str = "", announce: bool = True,
+        comparison: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """把身份结论记进 manifest（与 TX/RX 分开：它不是字节，是一个**声明**）。
 
@@ -223,6 +239,7 @@ class ObserveSessionStore:
         with self._lock:
             self.manifest["identity"] = {
                 "state": state,
+                "comparison": dict(comparison or {}),
                 "source": source,
                 "detail": detail,
                 "fields": dict(fields or {}),
@@ -235,6 +252,8 @@ class ObserveSessionStore:
             "identity",
             state=state,
             source=source,
+            comparison=dict(comparison or {}),
+            project=(fields or {}).get("project"),
             build_id=(fields or {}).get("build_id"),
             dictionary=(archive or {}).get("origin") if archive else None,
         )
@@ -251,7 +270,9 @@ class ObserveSessionStore:
                 "kind": kind,
             }
             event.update(fields)
-            self._events.write(json.dumps(event, ensure_ascii=False) + "\n")
+            line = json.dumps(event, ensure_ascii=False) + "\n"
+            if self._events.write(line) != len(line):
+                raise OSError("会话事件未完整写入")
             self._events.flush()
             self.events = self._seq
             return event
@@ -273,6 +294,7 @@ class ObserveSessionStore:
         source: str,
         display: str,
         keys: list[str] | None = None,
+        quick: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """记录**实际写进串口的字节**（需求 §5.2）。
 
@@ -291,6 +313,8 @@ class ObserveSessionStore:
                 "display": display,
                 "length": len(payload),
             }
+            if quick is not None:
+                fields["quick"] = dict(quick)
             if keys:
                 fields["keys"] = list(keys)
             return self.note("tx", **fields)
@@ -301,7 +325,8 @@ class ObserveSessionStore:
             return self.raw_offset
         with self._lock:
             offset = self.raw_offset
-            self._raw.write(data)
+            if self._raw.write(data) != len(data):
+                raise OSError("原始证据未完整写入")
             self.raw_offset = offset + len(data)
             self.rx_bytes += len(data)
             self.rx_chunks += 1
@@ -339,6 +364,18 @@ class ObserveSessionStore:
         if self.closed:
             return
         self.closed = True
+        try:
+            self._finish_manifest(reason)
+        finally:
+            for handle in (self._raw, self._events, self._decoded, self._app_events):
+                if handle is None:
+                    continue
+                try:
+                    handle.close()
+                except OSError:
+                    pass
+
+    def _finish_manifest(self, reason: str) -> None:
         self.note(
             "disconnect",
             reason=reason,
@@ -362,13 +399,6 @@ class ObserveSessionStore:
             "app_events": self.app_events,
         }
         self._write_manifest()
-        for handle in (self._raw, self._events, self._decoded, self._app_events):
-            if handle is None:
-                continue
-            try:
-                handle.close()
-            except OSError:
-                pass
 
     # ----------------------------------------------------------------- helpers
     def _mono_us(self) -> int:

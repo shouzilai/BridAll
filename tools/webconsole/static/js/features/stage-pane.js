@@ -15,7 +15,7 @@
     const $ = dom;
     const app = state;
     const {
-      STEP_ORDER, STEP_STATUS_TEXT, describeRawRef, escapeHtml, formatDuration, frozenLiveTestSteps,
+      STEP_ORDER, STEP_STATUS_TEXT, describeRawRef, formatDuration, frozenLiveTestSteps,
       layoutTouched, liveDurationMs, liveTestStatusText, mergeEvidenceRefs, setPaused,
     } = models;
     const {
@@ -28,25 +28,37 @@
 /* -------------------------------------------------------------------- steps */
 function renderSteps(steps) {
   const list = $("steps");
-  list.textContent = "";
   const byName = new Map((steps || []).map((step) => [step.name, step]));
-  for (const name of STEP_ORDER) {
-    const step = byName.get(name) || { name, status: "pending" };
-    const item = document.createElement("li");
+  for (const [index, name] of STEP_ORDER.entries()) {
+    const step = byName.get(name) || { name, status: steps ? "pending" : "unknown" };
+    let item = list.children[index];
+    if (!item) {
+      item = document.createElement("li");
+      for (const field of ["name", "value", "detail"]) {
+        const part = document.createElement("div");
+        part.className = "step-" + field;
+        item.appendChild(part);
+      }
+      item.firstElementChild.textContent = name;
+      list.appendChild(item);
+    }
     item.dataset.status = step.status || "pending";
     const value =
-      step.status === "running" ? "进行中"
+      step.status === "unknown" ? "—"
+      : step.status === "running" ? "进行中"
       : step.status === "pass" ? "通过"
       : step.status === "fail" ? "失败"
       : "等待";
-    item.innerHTML = `
-      <div class="step-name">${escapeHtml(name)}</div>
-      <div class="step-value">${escapeHtml(value)}${
-        step.duration_ms !== null && step.duration_ms !== undefined
-          ? " · " + escapeHtml(formatDuration(step.duration_ms)) : ""
-      }</div>
-      <div class="step-detail">${escapeHtml(step.detail || "")}</div>`;
-    list.appendChild(item);
+    const result = step.duration_ms == null ? value : value + " · " + formatDuration(step.duration_ms);
+    const [, status, detail] = item.children;
+    if (status.textContent !== result) status.textContent = result;
+    // 轮询更新状态时，保留未变说明的阅读位置。
+    const text = String(step.detail || "");
+    if (detail.textContent !== text) {
+      detail.textContent = text;
+      detail.title = text;
+      detail.scrollTop = 0;
+    }
   }
 }
 

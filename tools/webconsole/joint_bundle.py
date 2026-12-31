@@ -5,18 +5,24 @@
 ⚠️ **不合并各路字节**：包里仍然是一目录一路。需求 §5 要求“重导入后仍可逐路核对来源与时间”，
    把几路拼成一个文件就再也分不出谁是谁了。
 
-⚠️ 这里只负责**造字节**（纯函数、不碰网络、不碰串口）：调用方负责响应头与文件名。
+导入使用独立目录，校验通过后才发布。
 """
 
 from __future__ import annotations
 
+import hashlib
 import io
+import shutil
+import tempfile
+import threading
 import json
 from pathlib import Path
 from typing import Any
 import zipfile
 
 try:  # 包内 import（`python -m webconsole.server`）
+    from .observe_store import IMPORT_RECORD_NAME, SESSION_ID_PATTERN
+    from .core_primitives import utc_now
     from .joint_session import (
         KIND_CLOSED,
         KIND_MEMBER_CLOSED,
@@ -26,6 +32,8 @@ try:  # 包内 import（`python -m webconsole.server`）
         read_joints,
     )
 except ImportError:  # 直接跑脚本 / 测试时的回退
+    from observe_store import IMPORT_RECORD_NAME, SESSION_ID_PATTERN
+    from core_primitives import utc_now
     from joint_session import (  # type: ignore[no-redef]
         KIND_CLOSED,
         KIND_MEMBER_CLOSED,
@@ -81,7 +89,7 @@ def _collect(sessions_dir: Path, session_id: str) -> list[tuple[Path, str]]:
     if not root.is_dir():
         raise BundleError(f"缺少会话目录：{session_id}")
     # 会话号来自清单；仍然挡一次路径穿越（恶意/损坏的清单不应能指到目录外）。
-    if Path(session_id).name != session_id:
+    if not SESSION_ID_PATTERN.fullmatch(session_id):
         raise BundleError(f"会话号不合法：{session_id}")
     picked: list[tuple[Path, str]] = []
     for name in SESSION_FILES:
@@ -120,12 +128,12 @@ def build_bundle(sessions_dir: Path, detail: dict[str, Any]) -> bytes:
     }
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
-        bundle.writestr(
-            MANIFEST_NAME,
-            json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"),
-        )
+        hashes = {}
         for path, arcname in picked:
-            bundle.write(path, arcname)
+            with path.open("rb") as source, bundle.open(arcname, "w") as dest:
+                hashes[arcname] = _copy_hash(source, dest)
+        manifest["sha256"] = hashes
+        bundle.writestr(MANIFEST_NAME, json.dumps(manifest, ensure_ascii=False).encode())
     return buffer.getvalue()
 
 
@@ -149,109 +157,180 @@ def _member_for_ledger(member: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def import_bundle(data: bytes, sessions_dir: Path, *, ledger: Any = None) -> ImportResult:
-    """把一整包拆回来：逐路证据各回自己的目录，清单**按原时刻**回放进账本。
+_publish_lock = threading.Lock()
 
-    - 证据已存在就**跳过**（不覆盖已有字节：那是权威证据，不能拿包里的旧副本盖上去）；
-    - 同一 `joint_id` 已在账本里就整包跳过（可重复导入）；
-    - 原来没有收口记录（中断）就**不补**收口记录 —— 中断状态就是靠“缺收口”表达的。
-    """
-    try:
-        bundle = zipfile.ZipFile(io.BytesIO(data))
-    except zipfile.BadZipFile as error:
-        raise BundleError(f"不是 zip 包：{error}") from error
-    with bundle:
-        try:
-            manifest = json.loads(bundle.read(MANIFEST_NAME).decode("utf-8"))
-        except KeyError as error:
-            raise BundleError(f"包里没有 {MANIFEST_NAME}") from error
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
-            raise BundleError(f"{MANIFEST_NAME} 读不懂：{error}") from error
-        if not isinstance(manifest, dict) or int(manifest.get("schema") or 0) != SCHEMA:
-            raise BundleError(f"包格式版本不认识：{manifest.get('schema') if isinstance(manifest, dict) else ''}")
-        detail = manifest.get("joint")
-        if not isinstance(detail, dict):
-            raise BundleError("清单里没有 joint")
-        joint_id = str(detail.get("joint_id") or "").strip()
-        if not joint_id:
-            raise BundleError("清单里没有联合号")
 
-        sessions_dir = Path(sessions_dir)
-        written: list[str] = []
-        skipped: list[str] = []
-        seen: set[str] = set()
-        for info in bundle.infolist():
-            name = info.filename
-            if name == MANIFEST_NAME or name.endswith("/"):
-                continue
-            parts = name.split("/")
-            if len(parts) != 3 or parts[0] != SESSIONS_PREFIX:
-                raise BundleError(f"包里有不认识的文件：{name}")
-            session_id, filename = parts[1], parts[2]
-            # 路径穿越（`..`、绝对路径、子目录）一律拒：包是外部来的。
-            if Path(session_id).name != session_id or Path(filename).name != filename:
-                raise BundleError(f"包里有不安全的路径：{name}")
-            if info.file_size > MAX_TOTAL_BYTES:
-                raise BundleError(f"包里的文件太大：{name}")
-            target_dir = sessions_dir / session_id
-            target = target_dir / filename
-            if target.exists():
-                if session_id not in skipped:
-                    skipped.append(session_id)
-                continue
-            target_dir.mkdir(parents=True, exist_ok=True)
-            with bundle.open(info) as source, target.open("wb") as handle:
-                while True:
-                    chunk = source.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    handle.write(chunk)
-            if session_id not in seen:
-                seen.add(session_id)
-                written.append(session_id)
+def _copy_hash(source, dest=None):
+    digest = hashlib.sha256()
+    while chunk := source.read(1024 * 1024):
+        digest.update(chunk)
+        if dest is not None:
+            dest.write(chunk)
+    return digest.hexdigest()
 
-        if ledger is None:
-            ledger = JointLedger(sessions_dir)
-        existing = {str(row.get("joint_id") or "") for row in read_joints(sessions_dir)}
-        if joint_id in existing:
-            return ImportResult(
-                joint_id=joint_id, imported=False, reason="already",
-                sessions=written, skipped=skipped,
-            )
 
-        members = [m for m in (detail.get("members") or []) if isinstance(m, dict)]
-        for index, member in enumerate(members):
-            row = _member_for_ledger(member)
-            if not row:
-                continue
-            at = str(row.get("opened_utc") or detail.get("opened_utc") or "").strip()
-            kind = KIND_OPENED if index == 0 else KIND_MEMBER_OPENED
-            ledger.note(kind, **({} if not at else {"utc": at}), joint_id=joint_id, member=row)
-            closed = str(member.get("closed_utc") or member.get("ended_utc") or "").strip()
-            if closed:
-                ledger.note(
-                    KIND_MEMBER_CLOSED,
-                    utc=closed,
-                    joint_id=joint_id,
-                    member=row,
-                    reason=str(member.get("reason") or ""),
-                    rx_bytes=member.get("rx_bytes"),
-                    tx_bytes=member.get("tx_bytes"),
-                )
-        closed_at = str(detail.get("closed_utc") or "").strip()
-        if closed_at:
-            ledger.note(
-                KIND_CLOSED,
-                utc=closed_at,
+def _stage_ledger(stage, detail):
+    ledger = JointLedger(stage)
+
+    def note(kind, **fields):
+        ledger.note(kind, **fields)
+        if ledger.last_error:
+            raise BundleError(ledger.last_error)
+
+    joint_id = detail["joint_id"]
+    members = [m for m in (detail.get("members") or []) if isinstance(m, dict)]
+    for index, member in enumerate(members):
+        row = _member_for_ledger(member)
+        if not row:
+            continue
+        at = detail.get("opened_utc") if index == 0 else row.get("opened_utc")
+        kind = KIND_OPENED if index == 0 else KIND_MEMBER_OPENED
+        note(kind, utc=at or "", joint_id=joint_id, member=row)
+        closed = str(member.get("closed_utc") or member.get("ended_utc") or "").strip()
+        if closed:
+            note(
+                KIND_MEMBER_CLOSED,
+                utc=closed,
                 joint_id=joint_id,
-                reason=str(detail.get("reason") or ""),
-                members=len(members),
+                member=row,
+                reason=str(member.get("reason") or ""),
+                rx_bytes=member.get("rx_bytes"),
+                tx_bytes=member.get("tx_bytes"),
             )
-        return ImportResult(
+    closed_at = str(detail.get("closed_utc") or "").strip()
+    if closed_at:
+        note(
+            KIND_CLOSED,
+            utc=closed_at,
             joint_id=joint_id,
-            imported=True,
-            interrupted=not closed_at,
+            reason=str(detail.get("reason") or ""),
             members=len(members),
-            sessions=written,
-            skipped=skipped,
         )
+    return ledger.path
+
+
+def _same_files(folder, files):
+    if {name for name in SESSION_FILES if (folder / name).exists()} != set(files):
+        return False
+    for name, digest in files.items():
+        with (folder / name).open("rb") as source:
+            if _copy_hash(source) != digest:
+                return False
+    return True
+
+
+def _publish(stage, root, local, detail, files):
+    # 只替换导入区的账本。采集中的本机账本始终只读。
+    staged = _stage_ledger(stage, detail)
+    jid = detail["joint_id"]
+    rows = read_joints(stage)
+    if len(rows) != 1 or len(rows[0]["members"]) != len(detail["members"]):
+        raise BundleError("无法还原联合清单")
+    row = rows[0]
+    existing = next((item for base in (local, root) if base is not None
+                     for item in read_joints(base) if item["joint_id"] == jid), None)
+    if existing and existing != row:
+        raise BundleError("联合号相同，清单不同")
+    pending = []
+    for sid, hashes in files.items():
+        if local is not None and (local / sid).exists():
+            if not existing or not _same_files(local / sid, hashes):
+                raise BundleError(f"与本机会话冲突：{sid}")
+        elif (root / sid).exists():
+            if not _same_files(root / sid, hashes):
+                raise BundleError(f"会话号相同，内容不同：{sid}")
+        else:
+            pending.append(sid)
+    if existing:
+        if pending:
+            raise BundleError("已有联合记录缺少成员，拒绝补写")
+        return ImportResult(joint_id=jid, imported=False, reason="already",
+                            sessions=[], skipped=list(files))
+
+    root.mkdir(parents=True, exist_ok=True)
+    target = root / staged.name
+    merged = stage / "merged.jsonl"
+    with merged.open("xb") as dest:
+        for source in (target, staged):
+            if source.exists():
+                with source.open("rb") as handle:
+                    shutil.copyfileobj(handle, dest)
+    moved = []
+    try:
+        for sid in pending:
+            (stage / sid).rename(root / sid)
+            moved.append(sid)
+        merged.replace(target)
+    except OSError:
+        for sid in reversed(moved):
+            (root / sid).rename(stage / sid)
+        raise
+    return ImportResult(joint_id=jid, imported=True, interrupted=not detail.get("closed_utc"),
+                        members=len(detail["members"]), sessions=moved,
+                        skipped=[sid for sid in files if sid not in moved])
+
+
+def import_bundle(data, imports_dir: Path, *, local_dir: Path | None = None) -> ImportResult:
+    """先校验整包，再发布到独立导入区。兼容无哈希的旧包并明确标记未核验。"""
+    root = Path(imports_dir)
+    source = io.BytesIO(data) if isinstance(data, bytes) else data
+    try:
+        source.seek(0)
+        digest = _copy_hash(source)
+        size = source.tell()
+        root.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(source) as bundle, tempfile.TemporaryDirectory(dir=root.parent) as temp:
+            stage = Path(temp)
+            entries = bundle.infolist()
+            names = {entry.filename for entry in entries}
+            if len(names) != len(entries) or MANIFEST_NAME not in names:
+                raise BundleError("清单缺失或包内文件重复")
+            if (bundle.getinfo(MANIFEST_NAME).file_size > 8 * 1024 * 1024 or
+                    sum(e.file_size for e in entries if e.filename != MANIFEST_NAME) > MAX_TOTAL_BYTES):
+                raise BundleError("联合包超过大小上限")
+            manifest = json.loads(bundle.read(MANIFEST_NAME))
+            if not isinstance(manifest, dict) or manifest.get("schema") != SCHEMA:
+                raise BundleError("包格式版本不认识")
+            detail = manifest.get("joint")
+            if not isinstance(detail, dict) or not isinstance(detail.get("joint_id"), str) or not detail["joint_id"].strip():
+                raise BundleError("缺少联合号")
+            if not isinstance(detail.get("members"), list):
+                raise BundleError("缺少成员清单")
+            ids = member_session_ids(detail)
+            if (not ids or len(ids) != len(detail["members"]) or len(set(s.casefold() for s in ids)) != len(ids)
+                    or any(not SESSION_ID_PATTERN.fullmatch(s) for s in ids)
+                    or any(not isinstance(m, dict) or m.get("session_id") not in ids for m in detail["members"])
+                    or manifest.get("sessions") != [
+                        {"session_id": sid, "path": f"{SESSIONS_PREFIX}/{sid}"} for sid in ids]):
+                raise BundleError("成员与会话清单不一致")
+            files = {sid: {} for sid in ids}
+            hashes = {}
+            for name in sorted(names - {MANIFEST_NAME}):
+                parts = name.split("/")
+                if (len(parts) != 3 or parts[0] != SESSIONS_PREFIX
+                        or parts[1] not in files or parts[2] not in SESSION_FILES):
+                    raise BundleError(f"未声明的文件：{name}")
+                _, sid, filename = parts
+                (stage / sid).mkdir(exist_ok=True)
+                with bundle.open(name) as src, (stage / sid / filename).open("xb") as dest:
+                    files[sid][filename] = hashes[name] = _copy_hash(src, dest)
+            if not all(files.values()):
+                raise BundleError("联合包缺少成员证据")
+            if "sha256" in manifest and manifest["sha256"] != hashes:
+                raise BundleError("联合包文件哈希不一致")
+            for sid, digests in files.items():
+                if "manifest.json" not in digests:
+                    raise BundleError(f"缺少成员清单：{sid}")
+                member = json.loads((stage / sid / "manifest.json").read_bytes())
+                if not isinstance(member, dict) or member.get("session_id", sid) != sid:
+                    raise BundleError(f"成员清单与会话号不符：{sid}")
+                record = dict(imported_utc=utc_now(), imported_from=detail["joint_id"],
+                              bundle_sha256=digest, bundle_bytes=size, verified="sha256" in manifest,
+                              declared={"files": [dict(name=n, sha256=h) for n, h in digests.items()]})
+                (stage / sid / IMPORT_RECORD_NAME).write_text(json.dumps(record), encoding="utf-8")
+            with _publish_lock:
+                return _publish(stage, root, local_dir, detail, files)
+    except zipfile.BadZipFile as error:
+        raise BundleError(f"不是 zip 包或内容损坏：{error}") from error
+    except (OSError, ValueError, TypeError, RuntimeError) as error:
+        raise BundleError(f"联合包导入失败：{error}") from error

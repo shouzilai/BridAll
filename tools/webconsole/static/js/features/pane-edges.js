@@ -4,11 +4,7 @@
  * 拖选不在 `mousedown` 里切 `user-select`（部分 Chromium 会因此取消原生选区），
  * 而是在选区变化时把越界端点夹回当前窗口。
  *
- * ⚠️ `edgeWheelTarget()` **四处共用**：四个日志窗口、全文搜索的结果列表、历史运行那一窗。
- *    各写一遍一定会漂（“窗口里的滚轮到顶会晃、结果列表里却把整页带跑”）。
- *    `el.dataset.edgeWheel` 是幂等标记：接两次也只挂一个监听。
- *
- * 实现与原组合根**逐字相同**，依赖由 `createPaneEdgesFeature()` 显式接收。
+ * 日志窗、全文搜索的结果列表和历史运行共用同一个边界判定。
  *
  * 装载顺序：sources → … → transport → 本文件 → app
  */
@@ -23,11 +19,11 @@
 /* ------------------------------------------------- 滚轮边界与选区范围 */
 /* 滚轮落到窗口边界时不要把滚动交给主页面（否则看着日志页面会突然跑掉），
  * 换成一次轻轻的上下晃动，说明“已经到头了”。 */
-let lastEdgeNudge = 0;
+const lastEdgeNudge = new WeakMap();
 function edgeNudge(el, up) {
   const now = Date.now();
-  if (now - lastEdgeNudge < 220) return;   // 触控板惯性会连发上百个事件
-  lastEdgeNudge = now;
+  if (now - (lastEdgeNudge.get(el) || 0) < 220) return;
+  lastEdgeNudge.set(el, now);
   const cls = up ? "edge-nudge-up" : "edge-nudge-down";
   el.classList.remove("edge-nudge-up", "edge-nudge-down");
   void el.offsetWidth;                     // 强制一次重排，让动画能重播
@@ -35,25 +31,26 @@ function edgeNudge(el, up) {
   setTimeout(() => el.classList.remove(cls), 200);
 }
 
-/* 滚轮在当前滚动位置上该不该被拦下？
- * 返回 1 = 已经到底（还在往下滚）、-1 = 已经到顶（还在往上滚）、null = 里面还能滚。
- * 故意做成纯函数：宿主回归能直接喂几个滚动位置把边界判定钉住。 */
-
-/* 让一个滚动容器“到边界就别把滚动链给主页面”（反倒轻轻晃一下说明到头了）。
- *
- * ⚠️ **四处共用这一处**：四个日志窗口、全文搜索的结果列表、历史运行那一窗。
- *    各写一遍一定会漂（“窗口里的滚轮到顶会晃、结果列表里却把整页带跑”）。
- *    `el.dataset.edgeWheel` 是幂等标记：接两次也只挂一个监听。
- */
+// cloneNode 会复制 data 属性但不会复制监听器。绑定状态只能跟随实际节点。
+const wheelTargets = new WeakSet();
 function edgeWheelTarget(el) {
-  if (!el || el.dataset.edgeWheel === "1") return el;
-  el.dataset.edgeWheel = "1";
+  if (!el || wheelTargets.has(el)) return el;
+  wheelTargets.add(el);
+  const pane = el.classList.contains("log-pane");
   el.addEventListener("wheel", (event) => {
-    if (event.ctrlKey) return;               // Ctrl+滚轮是浏览器缩放，不抢
-    const edge = wheelEdge(el, event.deltaY);
-    if (edge === null) return;                // 还能滚：交给浏览器原生滚动
-    event.preventDefault();                   // 到头了：滚轮不再链给主页面
-    edgeNudge(el, edge < 0);
+    if (event.ctrlKey || !event.deltaY || event.defaultPrevented) return;
+    // 从窗格委托到指针下的滚动区。正文、终端、菜单和多行输入保留原生滚动。
+    // 标题带、空态提示和窗内留白本身没有可滚动内容。
+    const scroller = pane
+      ? event.target.closest(".log-lines, .term-lines, .result-list, .pane-menu, textarea")
+      : el;
+    // 指针在窗头或留白处时，只有正文也已到边界才提示。
+    const body = scroller || el.querySelector(el.dataset.terminal === "1" ? ".term-lines" : ".log-lines");
+    const edge = wheelEdge(body || el, event.deltaY);
+    if (scroller && edge === null) return;
+    event.preventDefault();
+    if (edge === null) return;
+    edgeNudge(scroller || event.target.closest(".pane-head, .pane-empty, .pane-foot") || el, edge < 0);
   }, { passive: false });
   return el;
 }

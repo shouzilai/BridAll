@@ -288,10 +288,7 @@ def core_leakage_problems() -> list[str]:
     ⚠️ 用"声明 vs 实测"（而不是裸实测）：已经登记并写清理由的命中不算问题
     —— 那些是已发布的证据键名，改掉反而破坏兼容。
     """
-    problems = list(boundary_mod.token_hit_problems())
-    problems.extend(boundary_mod.scope_problems())
-    problems.extend(boundary_mod.orchestration_problems())
-    return problems
+    return boundary_mod.problems()
 
 
 # =================================================== 6. 开源边界

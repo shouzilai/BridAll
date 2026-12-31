@@ -15,7 +15,7 @@
  * 阈值（`SHED_*`）在 `js/model/` 里定义 —— `createShedState()` 在 `app` 字面量里就被调用了。
  * 只有“高频行”事件才排队：控制类事件（开始/结束/步骤/断言/崩溃）必须**立刻**生效。
  *
- * 实现与原组合根**逐字相同**，依赖由 `createLiveStreamFeature()` 显式接收。
+ * 依赖由 `createLiveStreamFeature()` 显式接收。
  *
  * 装载顺序：sources → … → transport → 本文件 → app
  */
@@ -48,6 +48,10 @@
 
 /*: 每一路在页面上留多少行（只为显示与计数；证据在 `raw.bin` 里，不靠它）。 */
 const INSTANCE_KEEP = 400;
+// 一条原始行和少量终端字节。超过这个量的批次不走提前刷新。
+const EARLY_BATCH_LIMIT = 4;
+let earlyTimer = null;
+let nextEarlyAt = 0;
 
 /* 每实例一份“这一路看到了什么”的有界缓冲（MULTIOBS-001 / M3b）。
  *
@@ -59,7 +63,13 @@ function noteInstanceLine(event) {
   if (!id) return;
   const buckets = app.instanceLines || (app.instanceLines = {});
   const rows = buckets[id] || (buckets[id] = []);
-  rows.push({ text: String(event.line || ""), ts: String(event.ts || "") });
+  if (event.continuation && rows.length) {
+    const last = rows[rows.length - 1];
+    last.text += String(event.line || "");
+    if (!last.ts) last.ts = event.ts || "";
+    return;
+  }
+  rows.push({ text: String(event.line || ""), ts: event.ts || "", lineNo: event.line_no });
   if (rows.length > INSTANCE_KEEP) rows.splice(0, rows.length - INSTANCE_KEEP);
 }
 
@@ -73,7 +83,7 @@ function handleEvent(event) {
     app.queue = pushed.queue;
     app.shed = pushed.shed;
     updateShedIndicator();
-    scheduleFlush();
+    scheduleFlush(event);
     return;
   }
   // 顺序要紧：先把攒着的高频事件写完再处理这一条 ——
@@ -82,20 +92,38 @@ function handleEvent(event) {
   applyEvent(event, null);
 }
 
-function scheduleFlush() {
-  if (app.flushTimer) return;   // 已经排过了：这一批会一起写（**合并**就是在这里发生的）
-  app.flushTimer = setTimeout(() => {
-    app.flushTimer = null;
-    flushRealtime();
-  }, Math.max(SHED_FLUSH_MIN_MS, Math.round(app.shed.delayMs)));
+function scheduleFlush(event) {
+  // 始终保留原批次的截止时间。突发时取消提前刷新，不延后原有批次。
+  if (!app.flushTimer) {
+    app.flushTimer = setTimeout(flushRealtime,
+      Math.max(SHED_FLUSH_MIN_MS, Math.round(app.shed.delayMs)));
+  }
+  if (app.queue.length > EARLY_BATCH_LIMIT || event?.kind !== "raw") return;
+  const now = nowMs();
+  const sparse = now >= nextEarlyAt;
+  nextEarlyAt = Math.max(nextEarlyAt, now + SHED_FLUSH_MIN_MS);
+  if (!sparse || app.shed.delayMs > SHED_FLUSH_MIN_MS || event.replay ||
+      event.origin !== "live" || earlyTimer !== null) return;
+  // 下一轮事件循环再看队列，允许同一回显带上少量先到的终端字节。
+  earlyTimer = setTimeout(() => {
+    earlyTimer = null;
+    if (app.queue.length <= EARLY_BATCH_LIMIT && app.queue.every(item =>
+      item === event || (item.kind === "term" && item.origin === "live" && !item.replay))) {
+      flushRealtime();
+    }
+  }, 0);
+}
+
+function cancelFlushTimers() {
+  if (earlyTimer !== null) clearTimeout(earlyTimer);
+  earlyTimer = null;
+  if (app.flushTimer) clearTimeout(app.flushTimer);
+  app.flushTimer = null;
 }
 
 /* 把队列里的事件一次性交给模型，再**一次**落 DOM。返回写了多少条。 */
 function flushRealtime() {
-  if (app.flushTimer) {
-    clearTimeout(app.flushTimer);
-    app.flushTimer = null;
-  }
+  cancelFlushTimers();
   const drained = shedDrain(app.queue, app.shed);
   app.queue = drained.queue;
   let shed = drained.shed;
@@ -133,7 +161,10 @@ function flushRealtime() {
   if (touchedByStore.size) updateButtons();
   // 指标按**批**节流：一批最多画一次（数据本身仍然完整地留在证据文件里）。
   for (const [mode, payload] of metrics) applyMetrics(payload, mode);
-  shed = shedAfterFlush(shed, items.length, nowMs() - startedAt);
+  const finishedAt = nowMs();
+  // 连续大块之间也可能短暂停顿，避免下一块的首行单独触发一次渲染。
+  if (items.length > EARLY_BATCH_LIMIT) nextEarlyAt = finishedAt + 4 * SHED_FLUSH_MIN_MS;
+  shed = shedAfterFlush(shed, items.length, finishedAt - startedAt);
   shed.metricsSkipped = shed.metricsSkipped + metricsSkipped;
   app.shed = shed;
   updateShedIndicator();
@@ -274,18 +305,20 @@ function applyEvent(event, touched) {
          ⚠️ 以前容器只靠每 2 s 从**有界缓冲**重推一遍（只留 400 行、推进用“看过多少条”记账）
             —— 到 400 行之后再也不推，屏幕上永远是最陈旧的那 400 行（用户 2026-11-18）。 */
       if (typeof pushInstanceLine === "function") {
-        pushInstanceLine(event.instance_id, "raw", event.line, { continuation: Boolean(event.continuation), defer });
+        pushInstanceLine(event.instance_id, "raw", event.line, {
+          continuation: Boolean(event.continuation), ts: event.ts, lineNo: event.line_no, defer,
+        });
       }
       // 终端视图只吃下一行的 `term`（实时字节块）：行事件再喂一次就会双喂（实测字符被打散）。
       break;
     case "term":
       // 终端视图的**实时字节块**（与 raw.bin 同源）：敲字符、退格、回车到了就画。
-      termFeedEvent(event);
+      termFeedEvent(event, store);
       break;
     case "decoded":
       add("decoded", feed(store, "decoded", event.line, event.ts, { defer, lineNo: event.line_no }));
       if (typeof pushInstanceLine === "function") {
-        pushInstanceLine(event.instance_id, "decoded", event.line, { defer });
+        pushInstanceLine(event.instance_id, "decoded", event.line, { ts: event.ts, lineNo: event.line_no, defer });
       }
       break;
     case "app_events":
@@ -326,7 +359,12 @@ function applyEvent(event, touched) {
     case "observe_state":
       // 实时观察的状态迁移：连接/断开/重连，以及“被其他模式占用/串口消失”。
       // 状态与计数器都由服务端给，页面不自己推算（“大约连上了”不是一种状态）。
-      if (event.observe) renderObserve(event.observe);
+      if (event.observe && (!app.observe?.instance_id ||
+          (app.connectingPort && app.connectingPort === event.observe.port) ||
+          app.observe.instance_id === (event.instance_id || event.observe.instance_id))) {
+        renderObserve({ ...event.observe, instance_id: event.instance_id || event.observe.instance_id,
+          instances: app.observe?.instances || [] });
+      }
       break;
     case "request_rejected":
       // Another tab (or an agent) tried to take the board and was refused. Say so
@@ -391,10 +429,8 @@ function connectStream() {
 function resetShed() {
   app.queue = [];
   app.shed = createShedState();
-  if (app.flushTimer) {
-    clearTimeout(app.flushTimer);
-    app.flushTimer = null;
-  }
+  cancelFlushTimers();
+  nextEarlyAt = 0;
   updateShedIndicator();
   return app.shed;
 }

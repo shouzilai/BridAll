@@ -1,3 +1,24 @@
 #!/bin/sh
 # 提交信息门禁（需求 §8.6 第 2 条）。安装一次即可：git config core.hooksPath .githooks
-exec python "$(git rev-parse --show-toplevel)/tools/check_commit_message.py" "$1"
+#
+# ⚠️ 不要直接写 `python`：Windows 上 Git 的 sh 会先撞到
+#    %LOCALAPPDATA%\Microsoft\WindowsApps\python.exe（应用商店占位符），
+#    它不执行任何代码 ⇒ 钩子非零退出 ⇒ **任何提交都失败**（实测 EXIT=49）。
+#    优先级：仓库自带 .venv → python3 → python（都要先验证能真跑起来）。
+ROOT=$(git rev-parse --show-toplevel)
+
+for venv in "$ROOT/.venv/Scripts/python.exe" "$ROOT/.venv/bin/python"; do
+    if [ -x "$venv" ] && "$venv" -c "pass" >/dev/null 2>&1; then
+        exec "$venv" "$ROOT/tools/check_commit_message.py" "$1"
+    fi
+done
+
+for candidate in python3 python; do
+    if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c "pass" >/dev/null 2>&1; then
+        exec "$candidate" "$ROOT/tools/check_commit_message.py" "$1"
+    fi
+done
+
+# 一个能跑的 python 都没有：说清楚原因，但**不要**因此挡住提交。
+echo "⚠️  找不到可用的 python，已跳过提交信息校验（装好 python 或 .venv 后自动恢复）" >&2
+exit 0

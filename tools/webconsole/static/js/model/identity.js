@@ -38,6 +38,10 @@
   /* 设备自报的**机器对机器**字段（只在详细档铺开）。 */
   const SAY_SELF_METADATA_FIELDS = ["schema", "protocols"];
 
+  function lastConnection(observe) {
+    return observe && !observe.holding && !observe.session && observe.last;
+  }
+
   function observeIdentitySay(observe, level) {
     if (!observe) return say(level, []);
     const identity = observe.identity || { state: "unknown", fields: {} };
@@ -48,12 +52,21 @@
       .map(([key, value]) => `${key}=${typeof value === "object" ? JSON.stringify(value) : value}`);
     const mine = show(rows.filter(([key]) => !SAY_SELF_METADATA_FIELDS.includes(key)));
     const meta = show(rows.filter(([key]) => SAY_SELF_METADATA_FIELDS.includes(key)));
-    const parts = [seg(`身份：${state}`)];
+    const parts = [seg(`${lastConnection(observe) ? "上次连接" : ""}身份：${state}`)];
+    if (identity.state === "ok" && identity.comparison?.reason) {
+      parts.push(seg(identity.comparison.reason));
+    }
     if (!rows.length) parts.push(seg("设备没有自报字段"));
     if (mine.length) parts.push(seg(`设备自报 ${mine.join(" ")}`, SAY_KEY_ITEM));
     if (meta.length) parts.push(seg(`握手元数据 ${meta.join(" ")}`, SAY_RAW));
     const archive = identity.archive || null;
-    if (archive && archive.path) {
+    if (observe.capabilities?.decode === false) {
+      parts.push(seg("解码不适用"));
+      return say(level, parts);
+    }
+    if (identity.archive_tried === false) {
+      if (identity.state === "ok") parts.push(seg("未查字典"));
+    } else if (archive && archive.path) {
       const hash = (archive.elf_sha256 || "").slice(0, 12);
       // 命中的是哪份字典（名字/来源与条数）是结论；那串 ELF 指纹是核对用的原始字段。
       parts.push(seg(
@@ -97,8 +110,12 @@
     let label = "身份未查询";
     let kind = "";
     if (identity.state === "ok") {
-      label = "身份已确认";
-      kind = "ok";
+      const status = identity.comparison?.status;
+      label = identity.source === "banner" ? "仅启动横幅"
+        : status === "matched" ? "项目与构建号一致"
+        : status === "conflict" ? "身份冲突"
+        : status === "incomplete" ? "身份信息不足" : "仅设备自报";
+      kind = status === "matched" ? "ok" : status === "conflict" ? "fail" : "warn";
     } else if (identity.state === "querying") {
       label = "身份查询中";
     } else if (identity.state === "timeout") {
@@ -108,10 +125,15 @@
       label = "设备不支持身份查询";
       kind = "warn";
     }
+    if (lastConnection(observe)) {
+      label = `上次连接 · ${label}`;
+      kind = "";
+    }
+    const noDecode = observe?.capabilities?.decode === false;
     let dictLabel = "";
     let dictKind = "";
-    if (identity.state === "ok") {
-      if (archive) {
+    if (!noDecode && identity.state === "ok" && identity.archive_tried !== false) {
+      if (archive?.path) {
         dictLabel = "字典已命中";
         dictKind = "ok";
       } else if (hasBuild) {
@@ -125,7 +147,9 @@
     const decode = (observe && observe.decode) || {};
     let decodeLabel = "";
     let decodeKind = "";
-    if (decode.ready) {
+    if (noDecode) {
+      decodeLabel = "解码不适用";
+    } else if (decode.ready) {
       decodeLabel = `解码 ${decode.lines} 行`;
       decodeKind = "ok";
     } else if (decode.reason) {

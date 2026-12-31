@@ -40,7 +40,7 @@
   /* 命令输入行（W6-1）：它长在解码窗最底端，上沿可拖。
    * 拖到最上（≤ CMD_H_MIN）就收成一个 ▲；点 ▲ 回到 CMD_H_DEFAULT。 */
   const CMD_H_MIN = 26;
-  const CMD_H_DEFAULT = 52;
+  const CMD_H_DEFAULT = 30;
   const CMD_H_MAX = 240;
 
   /* 指标趋势的**两个窗格**（用户 2026-10-06 提）：每窗一个指标。 */

@@ -23,6 +23,7 @@ import shutil
 import socket
 import sys
 import threading
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -72,7 +73,7 @@ try:  # imported as ``webconsole.server``
     from . import device_sniff
     from . import identity
     from . import sniff_service
-    from .device_registry import ACCESS_FREE, ACCESS_UNKNOWN
+    from .device_registry import ACCESS_UNKNOWN
     from .pipeline import (
         STEP_ORDER,
         EventBus,
@@ -115,7 +116,7 @@ except ImportError:  # executed as a plain script
     import device_sniff  # type: ignore[no-redef]
     import identity  # type: ignore[no-redef]
     import sniff_service  # type: ignore[no-redef]
-    from device_registry import ACCESS_FREE, ACCESS_UNKNOWN  # type: ignore[no-redef]
+    from device_registry import ACCESS_UNKNOWN  # type: ignore[no-redef]
     from pipeline import (  # type: ignore[no-redef]
         STEP_ORDER,
         EventBus,
@@ -337,6 +338,19 @@ def _drain_before_close(sock, wait_s: float = DRAIN_WAIT_S) -> None:
         pass
 
 
+def _run_options(body: dict, reset_default: bool) -> tuple[bool, dict]:
+    reset = body.get("reset", reset_default)
+    options = body.get("project_options", {})
+    errors = []
+    if not isinstance(reset, bool):
+        errors.append("reset 必须是布尔值")
+    if not isinstance(options, dict):
+        errors.append("project_options 必须是对象")
+    if errors:
+        raise RequestError("，".join(errors))
+    return reset, options
+
+
 class ConsoleHandler(BaseHTTPRequestHandler):
     server_version = "WorkbenchConsole/0.1"
     protocol_version = "HTTP/1.1"
@@ -511,6 +525,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
 
     # ----------------------------------------------------------------- routes
     def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+        if hasattr(self.observe, "set_request_view"):
+            self.observe.set_request_view(self.headers.get("X-Observe-Instance", ""))
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         query = urllib.parse.parse_qs(parsed.query)
@@ -560,7 +576,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 # "哪些用例能跑、为什么不能"。没连接 / 项目包没有协议 / 一条用例都没有
                 # 时也给块，但 `available=false` 且写明原因 —— 页面据此决定
                 # "选择受控用例"是可用还是禁用（需求 §8）。
-                payload["observe"]["live_test_catalog"] = self.server._live_test_catalog_block()
+                payload["observe"]["live_test_catalog"] = self.server._live_test_catalog_block(payload["observe"].get("instance_id", ""))
                 payload["server"]["sessions_dir"] = str(self.sessions_dir)
                 # 平台自述（R2d / DEC-010）：这是哪套组合、能力、适配器 ID、按哪个 schema
                 # 写的。⚠️ 只增字段：页面不认识就不读（向后兼容），而诊断包与会话 manifest
@@ -627,7 +643,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 if detail is None:
                     return self._send_error_json(404, f"没有这次联合观察：{segment[3]}")
                 try:
-                    body = joint_bundle.build_bundle(self.sessions_dir, detail)
+                    root = self.imports_dir if detail.get("origin") == "import" else self.sessions_dir
+                    body = joint_bundle.build_bundle(root, detail)
                 except joint_bundle.BundleError as error:
                     return self._send_error_json(409, str(error))
                 return self._send_bytes(
@@ -644,6 +661,13 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 return self._send_json({"joint": detail})
             if segment[:3] == ["api", "observe", "sessions"] and len(segment) == 3:
                 # 会话清单（切片 6）：只读目录里的 manifest，不碰串口。
+                if query.get("catalog") == ["1"]:
+                    return self._send_json({
+                        "catalog": session_review.history_catalog(self.sessions_dir, self.imports_dir)
+                    })
+                selected = query.get("id")
+                if selected is not None and (len(selected) > 20 or "include" in query):
+                    raise ValueError("按页读取最多 20 条，不能同时指定 include")
                 # 切片 8 起把**导入的包**也列进来（每行带 origin，界面必须能分辨）。
                 #
                 # `?include=<会话号>`（P4）：这一条**必须在清单里**（超越了默认条数也带着）。
@@ -653,8 +677,11 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                     "sessions": session_review.list_all_sessions(
                         self.sessions_dir,
                         self.imports_dir,
-                        active_session_id=self.observe.active_session_id(),
+                        active_session_ids=tuple(r["session_id"] for r in self.observe.instance_rows()
+                                                 if r["holding"] and r["session_id"])
+                        if hasattr(self.observe, "instance_rows") else (self.observe.active_session_id(),),
                         include=str(query.get("include", [""])[0]).strip() or None,
+                        selected=set(selected) if selected else None,
                     ),
                     "sessions_dir": str(self.sessions_dir),
                     "imports_dir": str(self.imports_dir),
@@ -769,6 +796,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return self._send_error_json(500, f"{type(error).__name__}: {error}")
 
     def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+        if hasattr(self.observe, "set_request_view"):
+            self.observe.set_request_view(self.headers.get("X-Observe-Instance", ""))
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         try:
@@ -826,7 +855,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 # 设备嗅探（ / D1）：整个平台里**唯一**能发身份查询的入口。
                 # ⚠️ 打开页面 / 刷新 / 切模式 / 选固件都走不到这里 —— 只有人点“设备嗅探”。
                 # 请求体一律读掉（HTTP/1.1 keep-alive 下不读会让下一个请求解析错位）。
-                self._read_json_body()
+                body = self._read_json_body()
                 executor = getattr(self.server, "sniff", None)
                 if executor is None:
                     return self._send_error_json(
@@ -837,7 +866,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 #    而页面只能显示“与服务的连接断了”（与真正原因毫无关系）。
                 #    真到了这一步：仍然是 202 + 结果，缺的那一轮写在 notes 里。
                 try:
-                    result = executor.sniff()
+                    result = executor.sniff(ports=body["ports"]) if "ports" in body else executor.sniff()
+                except ValueError as error:
+                    return self._send_error_json(400, str(error))
                 except sniff_service.SniffBusy as error:
                     # 并发的第二轮（需求 §12.2）：**确定性 409**。闸门就在 `sniff()` 的第一行
                     # ⇒ 走到了这里说明**一个字节都没发**、也没有多探一次口。
@@ -879,24 +910,20 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                     # 串口调制线复位默认开（A1 要完整启动横幅），走 SWD 探针的复位默认关
                     # （：附加会占住探针）。调用方没明说时就按这个默认，而不是
                     # 平台写死一个 True —— 那等于替用户决定去动一块板的复位。
-                    reset_default = self._reset_default(selection.firmware_id)
+                    reset, options = _run_options(body, self._reset_default(selection.firmware_id))
                     #  / D2：页面如果没有点名“哪个设备”，就按老路径跑（静态登记里
                     # 那一块板的口）；点名了就由服务端复核成 `RunTarget` 再交进去。
                     run_target = self.server._run_target(selection, body.get("device"))
                     result = self.pipeline.start(
                         selection.firmware_id,
-                        confirm_flash=bool(body.get("confirm_flash", False)),
+                        confirm_flash=body.get("confirm_flash") is True,
+                        allow_overwrite=body.get("allow_overwrite") is True,
                         suite=selection.suite,
                         target=selection.device_key,
                         run_target=run_target,
                         observe_seconds=body.get("observe_seconds"),
-                        reset=bool(
-                            body["reset"] if "reset" in body else reset_default
-                        ),
-                        project_options=(
-                            body.get("project_options")
-                            if isinstance(body.get("project_options"), dict) else {}
-                        ),
+                        reset=reset,
+                        project_options=options,
                         test_selections=list(prepared_tests),
                         test_inputs=test_inputs,
                         client=body.get("client") if isinstance(body.get("client"), dict) else None,
@@ -959,10 +986,16 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return self._send_error_json(400, "请求体是空的：这里要的是联合整包的 zip")
         if length > joint_bundle.MAX_TOTAL_BYTES:
             return self._send_error_json(413, "这一包超过单个包的上限")
-        body = self.rfile.read(length)
         try:
-            result = joint_bundle.import_bundle(body, self.sessions_dir)
-        except joint_bundle.BundleError as error:
+            with tempfile.TemporaryFile() as upload:
+                while length:
+                    chunk = self.rfile.read(min(length, 1024 * 1024))
+                    if not chunk:
+                        raise joint_bundle.BundleError("联合包未收完整")
+                    upload.write(chunk)
+                    length -= len(chunk)
+                result = joint_bundle.import_bundle(upload, self.imports_dir, local_dir=self.sessions_dir)
+        except (OSError, joint_bundle.BundleError) as error:
             return self._send_error_json(400, str(error))
         return self._send_json(dict(result), status=201)
 
@@ -1091,10 +1124,21 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 #    （`firmware_match`），页面只展示。
                 card, match = self.server._observe_combination(requested)
                 transparent = not match.usable
+                # 只冻结服务端的声明和本轮嗅探回答，连接后另取新回答核对。
+                reference = None
+                if match.usable:
+                    row = self.server._assembly_for(match.firmware_id)
+                    fields = card.observation.identity_fields or {}
+                    reference = expected_identity_facts(
+                        firmware_id=match.firmware_id, project=getattr(row, "project", None),
+                        plugins=getattr(row, "plugins", None),
+                    )
+                    reference.update(sniff_project=fields.get("project"), sniff_build_id=fields.get("build_id"))
                 self.observe.connect(
                     self.server._observe_device_key(requested, match.firmware_id),
                     firmware_id=(match.firmware_id or None),
                     transparent=transparent,
+                    identity_reference=reference,
                     # 需求 §6.10：本次连接的串口参数（波特率 / 数据位 / 校验位 / 停止位）。
                     # 不传 = 沿用上一次；非法值当场 400，不会“默默用默认值”。
                     serial=body.get("serial"),
@@ -1136,6 +1180,24 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return self._send_json(
                 {"observe": self.observe.focus(str(body.get("instance_id") or ""))}
             )
+        if path in ("/api/observe/send", "/api/observe/keys"):
+            # 重连沿用会话号，必须同时核对用户操作时的连接次数。
+            instance = body.get("instance_id")
+            expected_session = body.get("session_id")
+            opens = body.get("opens")
+            if (body.get("view_mode") != "live" or not isinstance(expected_session, str)
+                    or not expected_session or not isinstance(instance, str) or not instance.strip()
+                    or type(opens) is not int or opens < 1):
+                # 沿用多路未指名和未知实例的具体错误，绝不通过默认实例发送。
+                self.observe.resolve(instance)
+                raise ObserveError("请刷新实时观察，确认当前设备和连接后再发送", status=409)
+        if path == "/api/observe/send" and (body.get("mode") == "quick" or "command" in body):
+            if (body.keys() != {"mode", "command", "view_mode", "instance_id", "session_id", "opens"}
+                    or body["mode"] != "quick"):
+                raise ObserveError("快捷命令缺少有效的连接信息或参数", status=400)
+            _, session = self.observe.resolve(instance)
+            sent = session.send_quick(body["command"], expected_session, opens)
+            return self._send_json({"sent": sent}, status=202)
         if path == "/api/observe/send":
             # 一次发送：文本（正文 + 所选行结束符）或纯十六进制。
             # 非法输入会以 400 回来，并且**一个字节也不会发出去**。
@@ -1143,7 +1205,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 mode=str(body.get("mode") or "text"),
                 text=str(body.get("text") or ""),
                 line_ending=body.get("line_ending"),
-                instance_id=str(body.get("instance_id") or "") or None,
+                instance_id=instance, expected_session=expected_session, expected_opens=opens,
             )
             return self._send_json(
                 {"sent": sent, "observe": self.observe.snapshot()}, status=202
@@ -1153,7 +1215,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             # 页面只说"按了什么"—— 于是映射只有一份实现（需求 §4.2）。
             sent = self.observe.send_keys(
                 body.get("keys"), body.get("backspace"),
-                instance_id=str(body.get("instance_id") or "") or None,
+                instance_id=instance, expected_session=expected_session, expected_opens=opens,
             )
             return self._send_json(
                 {"sent": sent, "observe": self.observe.snapshot()}, status=202
@@ -1653,22 +1715,14 @@ class ConsoleServer(ThreadingHTTPServer):
         `observe.firmware_id`、解码能力与 `live_test_catalog` 都按它装配：
         唯一命中自动采用，零/多匹配必须有理由且**不许挑一个**。
         """
-        state = dict(self.sniff.state())
-        result = getattr(self.sniff, "last_result", None)
-        if result is None:
-            return state
-        rows = []
-        for card in result.cards:
+        def decorate(card):
             row = card.to_json()
-            row["firmwares"] = list(
-                self.web_catalog.compatible_firmwares(
-                    card, flasher_bound=self._flasher_bound_for_port(card.port)
-                )
-            )
+            row["firmwares"] = list(self.web_catalog.compatible_firmwares(
+                card, flasher_bound=self._flasher_bound_for_port(card.port)))
             row["match"] = self._match_for_card(card).to_json()
-            rows.append(row)
-        state["last"] = dict(result.to_json(), cards=rows)
-        return state
+            return row
+
+        return self.sniff.state(decorate_card=decorate)
 
     def _match_for_card(self, card: Any) -> Any:
         """一张设备卡片 ⇒ 身份驱动的运行组合（**服务端唯一判定**，需求 §9.1）。
@@ -1688,12 +1742,14 @@ class ConsoleServer(ThreadingHTTPServer):
         口对得上、口可用）；**固件不由页面给**，而是由这张卡片的实测身份唯一匹配。
         """
         executor = getattr(self, "sniff", None)
-        result = getattr(executor, "last_result", None) if executor is not None else None
+        result = executor.ready_result() if executor is not None else None
         card, refusal = sniff_service.requested_card(result, requested)
         if refusal:
             raise RequestError(refusal, status=409)
         if card is None:
             raise RequestError("没有点名设备：实时观察需要一张本次嗅探里的设备卡片", status=400)
+        if not card.available:
+            raise RequestError(card.available_reason or "通信口不可用", status=409)
         return card, self._match_for_card(card)
 
     def _assembly_for(self, firmware_id: str):
@@ -1782,6 +1838,12 @@ class ConsoleServer(ThreadingHTTPServer):
             # ⚠️ 这个标志住在**中心**上（`ObserveCenter.transparent`），会话快照里没有它。
             return {"firmware_id": "", "applicable": False,
                     "reason": TRANSPARENT_LIVE_TEST_REASON}
+        comparison = (snapshot.get("identity") or {}).get("comparison") or {}
+        if comparison and comparison["status"] != "matched":
+            return {"firmware_id": chosen, "applicable": False, "reason": comparison["reason"]}
+        actual = center.firmware_of(_instance) if _instance and hasattr(center, "firmware_of") else ""
+        if actual and (actual != chosen or (firmware_id and firmware_id != actual)):
+            return {"firmware_id": actual, "applicable": False, "reason": "固件与本次观察实例不一致"}
         row = self._assembly_for(chosen)
         if row is None:
             return {"firmware_id": chosen, "reason": f"没找到 {chosen or '当前'} 这一路的装配"}
@@ -1849,13 +1911,13 @@ class ConsoleServer(ThreadingHTTPServer):
         profile = getattr(row, "profile", None)
         return getattr(profile, "capabilities", None)
 
-    def _live_test_catalog_block(self) -> dict:
+    def _live_test_catalog_block(self, instance_id: str = "") -> dict:
         """`/api/state.observe.live_test_catalog`：这条会话上的用例目录（只读、纯计算）。
 
         ⚠️ 三种"没有"要分开说：没连设备 / 项目包没协议 / 一条用例都没登记。
         页面要的就是这三句话中的一句（需求 §8 第一条：不可用时给出原因）。
         """
-        context = self._live_test_context()
+        context = self._live_test_context(instance_id=instance_id)
         if context.get("reason"):
             # ⚠️ 连不上/没声明协议时也要**点名这一路是哪一份固件**（能点就点）：
             # D9 要的是"目录与 `observe.firmware_id` 同源"，只剩一句原因会让人
@@ -2014,7 +2076,7 @@ class ConsoleServer(ThreadingHTTPServer):
         不再依赖服务端此刻选着哪一份。
         """
         executor = getattr(self, "sniff", None)
-        result = getattr(executor, "last_result", None) if executor is not None else None
+        result = executor.ready_result() if executor is not None else None
         card, refusal = sniff_service.requested_card(result, requested)
         if refusal:
             raise RequestError(refusal, status=409)
@@ -2114,7 +2176,7 @@ class ConsoleServer(ThreadingHTTPServer):
         if not isinstance(requested, dict) or not requested:
             return None
         executor = getattr(self, "sniff", None)
-        result = getattr(executor, "last_result", None) if executor is not None else None
+        result = executor.ready_result() if executor is not None else None
         # “页面点的算不算数”只有一处判断（core 的三态返回）：
         # `(None, "")` = 没点名（走老路径）；`(None, 理由)` = 点名了但站不住；`(卡片, "")` = 通过。
         card, refusal = sniff_service.requested_card(result, requested)
@@ -2440,18 +2502,19 @@ def _held_observation(holder: dict) -> Callable[[str], device_sniff.PortObservat
             return None
         identity_block = snapshot.get("identity") or {}
         fields = dict(identity_block.get("fields") or {})
-        confirmed = str(identity_block.get("state") or "") == "ok" and bool(fields)
+        confirmed = (snapshot.get("state") == "connected"
+                     and identity_block.get("state") == "ok" and bool(fields))
         return device_sniff.PortObservation(
             port=str(port),
-            outcome=(device_sniff.PROBE_OK if confirmed else device_sniff.PROBE_NO_RESPONSE),
-            access=ACCESS_FREE,
-            identity_fields=fields,
+            outcome=(device_sniff.PROBE_OK if confirmed else device_sniff.PROBE_SKIPPED),
+            access=device_sniff.ACCESS_BUSY, held_by_observe=True,
+            identity_fields=fields if confirmed else {},
             reason=(
                 "平台已连接该通信口：复用当前实时观察会话身份，本轮未重复打开"
                 if confirmed else
-                "平台已连接该通信口：本轮未重复打开；当前会话尚未取得设备身份"
+                "平台持有该通信口，本轮未重复打开，未复用身份"
             ),
-            started_utc=str(snapshot.get("connected_utc") or ""),
+            started_utc=utc_now(),
             ended_utc=utc_now(),
         )
     return resolve
@@ -2686,11 +2749,12 @@ def build_live_assembly(
 
     import esp32_target  # noqa: PLC0415  (目标层：随仓库发布的参考适配)
     import stm32_target  # noqa: PLC0415
+    import telink_target  # noqa: PLC0415
 
     skipped: list[str] = []
     chains: list[Any] = []
     # ⚠️ 顺序固定（STM32 在前 = 主装配）：页面的默认选中项与启动横幅都读它。
-    for module in (stm32_target, esp32_target):
+    for module in (stm32_target, esp32_target, telink_target):
         try:
             chains.append(
                 module.web_chain(
@@ -2718,7 +2782,10 @@ def build_live_assembly(
     # 先建 registry：观察会话要拿它的 `active_run_port` 当闸门、拿 `emit` 当广播出口。
     runners = runner_registry.RunnerRegistry(
         tuple(
-            runner_registry.Runner(chain.firmware_id, pipe) for chain, pipe in rows
+            runner_registry.Runner(
+                chain.firmware_id, pipe,
+                requires_flash_confirmation=bool(chain.profile.pipeline_allowed),
+            ) for chain, pipe in rows
         ),
         primary=rows[0][0].firmware_id,
     )
@@ -2746,15 +2813,21 @@ def build_live_assembly(
             device_key=chain.facts.device_key,
             project_key=chain.facts.project_key,
             platform=chain.facts.platform,
-            # 这一路没有套件（只读观察）："可选但跑不了"比"一个套件都不列"更糟。
-            suites=(),
+            # 套件 = **目标自述 ∩ 项目包**（参考链两边都是空 ⇒ 空；实现了构建/烧录的那一路
+            # 才会真有东西）。公式必须与 `web_assembly` 的核对一致，否则它会当场报不一致。
+            suites=tuple(
+                name for name in (chain.profile.suites or ())
+                if name in (chain.project.suites or ())
+            ),
             pipeline=pipe,
             session=sessions[chain.firmware_id],
             plugins=chain.plugins,
             profile=chain.profile,
             project=chain.project,
-            pipeline_allowed=False,
-            requires_flash_confirmation=False,
+            # ⚠️ 这**不是** core 替目标做的决定：能不能被写，是那块板自己的声明
+            #    （`TargetProfile.pipeline_allowed`）；参考链是 False，本机这两条就不一样。
+            pipeline_allowed=bool(chain.profile.pipeline_allowed),
+            requires_flash_confirmation=bool(chain.profile.pipeline_allowed),
             token_domain="",
             capability_table=chain.profile.capabilities,
             notes=tuple(chain.facts.notes),
@@ -2786,17 +2859,28 @@ def build_live_assembly(
     #    嗅探的“怎么探占用 / 怎么发一句”从**它**拿，不从“某一条装配的插件”拿 ——
     #    通用口本来就不属于任何一条装配。
     common_transport = rows[0][0].transport
-    discovered = [
-        name for name, _description in bench_target.system_ports(common_transport)
-    ]
-    merged, note = bench_target.merge_candidates(declared, discovered)
-    listed = sniff_service.candidate_ports(merged)
-    if len(listed.ports) < len(merged):
-        note += f"；候选口超过上限 {len(listed.ports)} 个，后面的没列出来"
-    if not common_transport.ready:
-        note += "；⚠️ 这台机器上没有 pyserial：系统串口枚举不出来（先 pip install pyserial）"
+
+    def _live_candidates() -> sniff_service.Candidates:
+        """**每轮嗅探前**重新枚举（插拔之后不用重启服务）。
+
+        ⚠️ 以前这里是启动时算一次、把结果交给 `SniffExecutor` 固定住 —— 服务起来之后
+        再插的串口永远进不了候选清单（真机量到的：系统枚举得到 7 个口，页面只列出
+        启动那一刻的 3 个）。合并规则一字未改：台架点名的在前、系统枚举的在后，
+        去重保序；未适配、身份未知的口同样不许被藏掉。
+        """
+        discovered = [
+            name for name, _description in bench_target.system_ports(common_transport)
+        ]
+        merged, note = bench_target.merge_candidates(declared, discovered)
+        listed = sniff_service.candidate_ports(merged)
+        if len(listed.ports) < len(merged):
+            note += f"；候选口超过上限 {len(listed.ports)} 个，后面的没列出来"
+        if not common_transport.ready:
+            note += "；⚠️ 这台机器上没有 pyserial：系统串口枚举不出来（先 pip install pyserial）"
+        return sniff_service.Candidates(ports=listed.ports, note=note)
+
     assembled.sniff = sniff_service.SniffExecutor(
-        candidates=sniff_service.Candidates(ports=listed.ports, note=note),
+        candidates=_live_candidates,
         probes=_sniff_probes(assemblies),
         parsers=_sniff_parsers(assemblies),
         access=_sniff_access(assemblies, common_transport),

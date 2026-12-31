@@ -271,6 +271,13 @@ def test_flash_gate() -> None:
         check("拒烧的故障码是稳定的", flash is not None and flash.fault == "flash_refused")
         check("拒烧之后一个字节都没写（没调用工具）", executor.called("demo.flash") == 0)
         check("整份操作的结论是 refused", report.result == "refused", report.result)
+        for confirm, overwrite in ((True, False), (False, True), ("false", True), (True, 1)):
+            report = run(declaration, resolve, executor, device,
+                         confirm_flash=confirm, allow_overwrite=overwrite)
+            check(f"烧录必须有两项布尔真值 {confirm!r}/{overwrite!r}",
+                  report.step("flash").fault == "flash_refused"
+                  and executor.called("demo.flash") == 0
+                  and report.confirm == {"flash": confirm is True, "allow_overwrite": overwrite is True})
 
 
 # ============================================================ 5. 身份四态
@@ -310,6 +317,15 @@ def test_identity_four_states() -> None:
         verdict = contract_mod.judge_identity(None, {"project": "demo"})
         check("没声明要比什么 ⇒ 核验不了（不是通过）", verdict.status == "unsupported")
         expect_but_empty = contract_mod.IdentityExpectation(fields=())
+        required = contract_mod.IdentityExpectation(
+            fields=("project", "build_id"), values={"project": "demo"})
+        for fields in ({"project": "demo"}, {"build_id": "123"},
+                       {"project": "demo", "build_id": None}, {"project": "demo", "build_id": "  "}):
+            partial = contract_mod.judge_identity(required, fields)
+            check(f"身份字段不全不能通过 {fields}", partial.status == "skipped"
+                  and partial.fault == "identity_unavailable", partial.detail)
+        check("字段缺失时仍保留可核对的冲突",
+              contract_mod.judge_identity(required, {"project": "other"}).status == "fail")
 
         check("声明了但一条字段都没有 ⇒ 同样核验不了",
               contract_mod.judge_identity(expect_but_empty, {"project": "demo"}).status
@@ -369,7 +385,10 @@ def test_the_unverified_says_which_kind_of_unavailable() -> None:
         declaration, resolve, executor, device = rig(root, None)
         check("旧的「返回 Mapping 或 None」照样能跑（向后兼容）",
               run(declaration, resolve, executor, device,
-                  identity_probe=lambda: {"project": "demo"}).step("verify").status == "pass")
+                  identity_probe=lambda: {"project": "demo", "build_id": "0"}).step("verify").status == "pass")
+        check("旧接口只返回项目时也不能冒充完整核验",
+              run(declaration, resolve, executor, device,
+                  identity_probe=lambda: {"project": "demo"}).step("verify").status == "skipped")
 
 
 # ============================================================ 6. 熔断

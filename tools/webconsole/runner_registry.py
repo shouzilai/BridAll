@@ -10,8 +10,10 @@ import threading
 from typing import Any, Iterable
 
 try:
+    from .hwops_contract import missing_flash_consents
     from .pipeline import RequestError
 except ImportError:  # executed beside the other webconsole modules
+    from hwops_contract import missing_flash_consents
     from pipeline import RequestError  # type: ignore[no-redef]
 
 
@@ -55,7 +57,7 @@ class RunnerRegistry:
         if primary not in self._runners:
             raise RunnerRegistryError(f"primary runner {primary!r} 未登记")
         self.primary_id = primary
-        self._lock = threading.RLock()
+        self.lifecycle_lock = threading.RLock()
         stores = {str(row.store.runs_dir.resolve()) for row in self._runners.values()}
         buses = {id(row.event_bus) for row in self._runners.values()}
         if len(stores) != 1:
@@ -113,16 +115,21 @@ class RunnerRegistry:
         newest = max(snapshots, key=recency)
         return newest if recency(newest) else snapshots[0]
 
+    def requires_flash_confirmation(self, firmware_id: str) -> bool:
+        return self._flash_confirmation[firmware_id]
+
     def start(
-        self, firmware_id: str, *, confirm_flash: bool = False, **kwargs: Any
+        self, firmware_id: str, *, confirm_flash: bool = False, allow_overwrite: bool = False,
+        **kwargs: Any,
     ) -> dict[str, Any]:
-        with self._lock:
+        with self.lifecycle_lock:
             active = self._active()
             if active is not None:
                 run = active.active_run_port() or {}
                 raise RequestError(f"已有 run {run.get('run_id', '?')} 正在执行", status=409)
             runner = self.require(firmware_id)
-            if self._flash_confirmation[firmware_id] and not confirm_flash:
+            missing = missing_flash_consents(confirm_flash, allow_overwrite)
+            if self.requires_flash_confirmation(firmware_id) and missing:
                 # 例外：**声明跑在现有镜像上**的套件（`skip_flash`）根本不会烧录：
                 # 不要求“逐次确认覆盖 Flash”，否则存储验收永远拿不到一次零烧录的 run 记录。
                 # ⚠️ 用 `getattr`：注册处是**薄路由**，不许假设每个 runner 都有 `.project`
@@ -136,8 +143,15 @@ class RunnerRegistry:
                 )
                 if not skip_flash:
                     raise RequestError(
-                        "此固件会覆盖设备 Flash；必须逐次明确确认后才能启动", status=403
+                        "此固件会覆盖设备 Flash，请逐次确认。缺少有效授权：" + "、".join(missing),
+                        status=403,
                     )
+            # 持锁到 Pipeline 登记 running，观察中心在同一把锁下检查和连接。
+            # 只转发明确授予的权限，缺省值在编排层仍为 False。
+            if confirm_flash is True:
+                kwargs["confirm_flash"] = True
+            if allow_overwrite is True:
+                kwargs["allow_overwrite"] = True
             return runner.start(**kwargs)
 
     def recorded_digests(self, run_id: str) -> dict[str, str]:

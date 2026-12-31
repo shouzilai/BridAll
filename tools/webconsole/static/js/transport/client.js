@@ -12,8 +12,8 @@
 (function (global) {
   "use strict";
 
-  async function jsonGet(url) {
-    const response = await fetch(url, { cache: "no-store" });
+  async function jsonGet(url, headers = {}) {
+    const response = await fetch(url, { cache: "no-store", headers });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
       throw new Error(payload.error || `${url} -> HTTP ${response.status}`);
@@ -21,10 +21,10 @@
     return payload;
   }
 
-  async function jsonPost(url, body) {
+  async function jsonPost(url, body, headers = {}, signal) {
     const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
+      method: "POST", signal,
+      headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
     const payload = await response.json().catch(() => ({}));
@@ -44,13 +44,20 @@
 
   /* 区间/按行装载：把 `Response` 摊平成 `{ ok, status, buffer, header }`。
    * 需要头部（`Content-Range` / `X-Line-Base`）与字节原始长度，所以不在这里解码文本。 */
-  async function rangeGet(url, headers, signal) {
+  async function rangeGet(url, headers, signal, maxBytes = Infinity) {
     const response = await fetch(url, {
       cache: "no-store",
       headers,
       signal: signal || undefined,
     });
-    const buffer = response.ok ? new Uint8Array(await response.arrayBuffer()) : new Uint8Array(0);
+    // 只为取行坐标时，超长行在响应头处停止，绝不把整行读入浏览器。
+    let buffer = new Uint8Array(0);
+    if (response.ok && Number.isFinite(maxBytes) && (response.status !== 206
+        || !response.headers.has("Content-Length") || Number(response.headers.get("Content-Length")) > maxBytes)) {
+      await response.body?.cancel();
+    } else if (response.ok) {
+      buffer = new Uint8Array(await response.arrayBuffer());
+    }
     return {
       ok: response.ok,
       status: response.status,

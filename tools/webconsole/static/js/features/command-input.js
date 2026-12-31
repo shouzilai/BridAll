@@ -19,7 +19,61 @@
     const { dom, state, api, models, hooks } = deps;
     const $ = dom;
     const app = state;
-    const { postJson } = api;
+    // 每个输入窗口各自串行。只等待主机写入，不等待设备回显。
+    const waiting = [];
+    let active = false;
+    let quickView;
+    function currentRoute() {
+      if (!captureConnected()) return null;
+      const session = app.observe.session;
+      return { instance_id: instanceId(app.observe), session_id: session.session_id, opens: session.opens };
+    }
+    function matches(route) {
+      const current = currentRoute();
+      return current && current.instance_id === route.instance_id
+        && current.session_id === route.session_id && current.opens === route.opens;
+    }
+    function cancelWaiting(reason) {
+      for (const item of waiting.splice(0)) item.reject(Error(reason));
+    }
+    async function drain() {
+      if (active) return;
+      active = true;
+      try {
+        while (waiting.length) {
+          const item = waiting.shift();
+          try {
+            if (!matches(item.route)) throw Error("连接已变化，已取消发送");
+            const result = await api.postJson(item.url, item.body);
+            if (item.body.mode === "quick" && result.sent?.source !== "quick_command") {
+              throw Error("未收到有效写入记录，请核对设备");
+            }
+            item.resolve(result);
+          } catch (error) {
+            const count = matches(item.route) ? waiting.length : 0;
+            if (count) cancelWaiting("前一笔发送失败，已取消后续发送");
+            item.reject(count ? Error(error.message + "，已取消后续 " + count + " 条") : error);
+          }
+        }
+      } finally { active = false; }
+    }
+    function postJson(url, body) {
+      return new Promise((resolve, reject) => {
+        const route = currentRoute();
+        if (!route) return reject(Error("当前窗口未连接"));
+        if (waiting.length >= 32) return reject(Error("待发已满，本次未发送"));
+        waiting.push({ url, body, route, resolve, reject });
+        drain();
+      });
+    }
+    function refreshQuick() {
+      if (waiting.length && !matches(waiting[0].route)) cancelWaiting("连接已变化，已取消发送");
+      quickView?.refresh();
+    }
+    function disposeQuick() {
+      cancelWaiting("窗口已关闭");
+      quickView?.dispose();
+    }
     const {
       CAPTURE_PANES, captureClickDecision, captureStateText, capturingId, cmdHint, cmdRequest,
       enqueueTerminalKey, historyStep, keyDescriptor, parseHexText, shouldFlushTerminal,
@@ -51,8 +105,6 @@ function saveCmdHistory() {
 
 /* 十六进制本地预检：与服务端同一套规则（服务端仍是权威）。
  * ⚠️ 只说"行不行 + 为什么"：绝不修正、绝不部分发送。 */
-
-/* 输入框下面的提示：HEX 模式给出字节预览或错误；文本模式只说会发多少字节。 */
 
 /* ↑/↓ 翻历史：`cursor=null` 表示"还没翻"，再往下翻回到空白（与 shell 一致）。 */
 
@@ -95,6 +147,7 @@ function refreshCmdHint() {
   const text = $("observeCmdInput") ? $("observeCmdInput").value : "";
   const info = cmdHint(currentCmdMode(), text, currentLineEnding());
   hint.textContent = info.text;
+  hint.title = info.text;
   hint.dataset.kind = info.kind;
 }
 
@@ -125,22 +178,23 @@ function applyLineEndingDefault(observe) {
 }
 
 async function consoleSend() {
+  if (!captureConnected()) {
+    if (app.mode === "live" && app.observe?.state !== "connected") {
+      showMessage("没有连接设备：先选定设备并连接，再发字节", "warn", "observe");
+      refreshCmdHint();
+    }
+    return;
+  }
   const mode = currentCmdMode();
   const text = $("observeCmdInput") ? $("observeCmdInput").value : "";
   if (!text.trim()) {
     // 空回车 = **只把行结束符发下去**（与在窗口里直接敲回车同一个效果）。
     // 以前这里直接 `return`：用户按了回车，屏幕上什么都不会发生，也没有一句说明。
-    if (!captureConnected()) {
-      showMessage("没有连接设备：先选定设备并连接，再发字节", "warn", "observe");
-      refreshCmdHint();
-      return;
-    }
     try {
       const payload = await postJson("/api/observe/keys", {
         keys: [{ key: "Enter", ctrl: false, alt: false, shift: false, meta: false }],
         backspace: currentBackspace(),
-        // MULTIOBS-001 / M3：动作指名**哪一路**（服务端没给号时是空串 ⇒ 不带这个字段）。
-        instance_id: instanceId(app.observe),
+        instance_id: instanceId(app.observe), ...sendContext(),
       });
       if (payload.observe) renderObserve(payload.observe);
       const sent = payload.sent || {};
@@ -152,7 +206,7 @@ async function consoleSend() {
     return;
   }
   if (mode === "hex") {
-    const parsed = parseHexText(text);
+    const parsed = parseHexText(text, false);
     if (!parsed.ok) {
       // 本地就知道不合法：**一个字节也不发**，只说为什么。
       showMessage(`没有发送：${parsed.error}`, "fail", "observe");
@@ -163,7 +217,7 @@ async function consoleSend() {
   try {
     const payload = await postJson(
       "/api/observe/send",
-      { ...cmdRequest(mode, text, currentLineEnding()), instance_id: instanceId(app.observe) },
+      { ...cmdRequest(mode, text, currentLineEnding()), instance_id: instanceId(app.observe), ...sendContext() },
     );
     if (payload.observe) renderObserve(payload.observe);
     const sent = payload.sent || {};
@@ -176,6 +230,16 @@ async function consoleSend() {
 }
 
 function wireConsoleInput() {
+  quickView = models.quickCommands?.attach({
+    dock: $("cmdDock"), state: app, refreshQuick,
+    send: (command) => {
+      const route = currentRoute();
+      if (!route) throw Error("当前窗口未连接");
+      return postJson("/api/observe/send", {
+        mode: "quick", command, instance_id: route.instance_id, ...sendContext(),
+      });
+    },
+  });
   const input = $("observeCmdInput");
   if (input) {
     input.addEventListener("input", refreshCmdHint);
@@ -256,7 +320,18 @@ function terminalState() {
 /* 现在哪个窗口拿着键盘（一次只允许一个；不是两个直敲窗口的号就是空）。 */
 
 function captureConnected() {
-  return (app.observe || {}).state === "connected";
+  const grid = $("logGrid");
+  return app.mode === "live" && app.observe?.state === "connected"
+    && Boolean(app.observe.session?.session_id && instanceId(app.observe))
+    && Boolean(grid?.isConnected && !grid.hidden && !grid.closest("[hidden]"));
+}
+
+function sendContext() {
+  return {
+    view_mode: app.mode,
+    session_id: app.observe.session.session_id,
+    opens: app.observe.session.opens,
+  };
 }
 
 /* 把一个窗口的捕获状态画出来（窗口属性 + 正文边框 + 那一小条状态）。 */
@@ -342,6 +417,11 @@ function resetTerminal() {
 
 async function flushTerminal() {
   const state = terminalState();
+  if (!captureConnected() || !state.route || !matches(state.route)) {
+    state.dropped += state.queue.length;
+    state.queue.length = 0;
+    return;
+  }
   if (!shouldFlushTerminal(state)) return;
   const batch = takeTerminalBatch(state);
   state.inFlight = true;
@@ -349,7 +429,7 @@ async function flushTerminal() {
       const payload = await postJson("/api/observe/keys", {
         keys: batch,
         backspace: currentBackspace(),
-        instance_id: instanceId(app.observe),
+        instance_id: instanceId(app.observe), ...sendContext(),
       });
     if (payload.observe) renderObserve(payload.observe);
     const sent = payload.sent || {};
@@ -406,7 +486,7 @@ function wirePaneCapture() {
       if (hasSelection && capturingId() === paneId) releaseCapture();
     });
     host.addEventListener("keydown", (event) => {
-      if (capturingId() !== paneId) return;   // 没拿到键盘：一个键也不吞，页面快捷键照常
+      if (capturingId() !== paneId || !captureConnected()) return;
       if (event.key === "Escape") {
         // Esc = 放开键盘：Tab / 方向键都是要发给设备的字节，页面里需要一个不产生字节的"离开"入口。
         // （要往设备发 0x1B 的话用命令输入行的 HEX 格式，那是另一个入口。）
@@ -422,7 +502,13 @@ function wirePaneCapture() {
       event.preventDefault();
       event.stopPropagation();
       if (!terminalKeyIsSendable(descriptor)) return;
-      enqueueTerminalKey(terminalState(), descriptor);
+      const state = terminalState();
+      if (state.queue.length && !matches(state.route)) {
+        state.dropped += state.queue.length;
+        state.queue.length = 0;
+      }
+      if (!state.queue.length) state.route = currentRoute();
+      enqueueTerminalKey(state, descriptor);
       flushTerminal();
     });
     }
@@ -443,7 +529,7 @@ function wirePaneCapture() {
 
     return Object.freeze({
       applyBackspaceDefault, applyLineEndingDefault, currentBackspace, currentCmdMode,
-      refreshCmdHint, wireConsoleInput, captureConnected, isModifierKeyOnly, paneCaptureOwns,
+      refreshQuick, disposeQuick, refreshCmdHint, wireConsoleInput, captureConnected, isModifierKeyOnly, paneCaptureOwns,
       releaseCapture, renderCapture, resetTerminal, setCapture, terminalKeyIsSendable,
       wirePaneCapture,
     });
