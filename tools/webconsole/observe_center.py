@@ -43,10 +43,12 @@ from typing import Any, Iterable, Mapping
 
 try:  # 包内 import（`python -m webconsole.server`）
     from .observe import ObserveError, ObserveSession
+    from .observe_store import record_connection_failure
     from . import disk_guard
     from . import joint_session
 except ImportError:  # 直接跑脚本/测试时的回退
     from observe import ObserveError, ObserveSession  # type: ignore[no-redef]
+    from observe_store import record_connection_failure
     import disk_guard  # type: ignore[no-redef]
     import joint_session  # type: ignore[no-redef]
 
@@ -175,6 +177,7 @@ class ObserveCenter:
             "reason": str(reason or ""),
         })
         del self._rejects[:-8]
+        self._rejects[-1]["reason"] += record_connection_failure(self.sessions_dir, self._rejects[-1])
 
     def rejects(self) -> list[dict[str, Any]]:
         """最近几次**被拒绝的连接尝试**（最新的在后）。"""
@@ -804,7 +807,7 @@ class ObserveCenter:
             if self._instance_firmware.get(instance_id, "") != firmware_id:
                 continue
             snapshot = session.snapshot()
-            if not snapshot.get("holding"):
+            if snapshot.get("state") != "connected":
                 continue
             device = snapshot.get("device") or {}
             if str(device.get("key") or "").strip().lower() == wanted:

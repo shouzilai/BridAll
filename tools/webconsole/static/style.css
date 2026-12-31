@@ -806,6 +806,9 @@ body.dock-resizing * { cursor: row-resize !important; }
 #observeState[data-state="connecting"],
 #observeState[data-state="reconnecting"],
 #observeState[data-state="disconnecting"] { color: var(--warn); }
+#observeState[data-state="read_failed"],
+#observeState[data-state="release_failed"],
+#observeState[data-state="evidence_failed"],
 #observeState[data-state="port_missing"],
 #observeState[data-state="owned_elsewhere"],
 #observeState[data-state="open_failed"] { color: var(--fail); }

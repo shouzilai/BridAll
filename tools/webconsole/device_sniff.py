@@ -289,9 +289,13 @@ class PortObservation:
     #: 这个口上**上一次** run / 观察会话的最近活动（来自证据，不是猜的设备历史）。
     last_activity_utc: str | None = None
     last_activity_note: str = ""
+    # 占用仍是 busy。另记归属，区分本平台复用会话与其他进程占用。
+    held_by_observe: bool = False
 
     @property
     def identity_state(self) -> str:
+        if self.held_by_observe and self.outcome == PROBE_SKIPPED:
+            return IDENTITY_UNKNOWN
         return identity_state(self.outcome)
 
     def to_json(self) -> dict[str, Any]:
@@ -299,6 +303,7 @@ class PortObservation:
             "port": self.port,
             "outcome": self.outcome,
             "access": self.access,
+            "held_by_observe": self.held_by_observe,
             "identity_state": self.identity_state,
             "identity_fields": dict(self.identity_fields or {}),
             "probe_id": self.probe_id,
@@ -325,6 +330,9 @@ def availability(observation: PortObservation) -> tuple[bool, str]:
     真正"不可用"的是**资源层面**的三件事：被别人占着、口不在、打不开。
     """
     access = str(observation.access or ACCESS_UNKNOWN)
+    if observation.held_by_observe and access == ACCESS_BUSY:
+        # 允许选择原会话，设备操作仍须在执行时经过资源闸门。
+        return True, "嗅探时实时观察已占用，未重复打开"
     if observation.outcome == PROBE_PORT_BUSY or access == ACCESS_BUSY:
         return False, "端口被其他 owner 占用（不抢占、不关闭别人的 owner）"
     if observation.outcome == PROBE_PORT_ABSENT or access == ACCESS_ABSENT:

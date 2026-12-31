@@ -63,6 +63,7 @@ try:  # imported as a package (``webconsole.observe``)
         SESSION_DIR_NAME,
         ObserveSessionStore,
         new_session_id,
+        record_connection_failure,
     )
     from .platform_plugins import NO_PLUGINS, PlatformPlugins
     from . import platform_info
@@ -102,6 +103,7 @@ except ImportError:  # executed as a plain script
         SESSION_DIR_NAME,
         ObserveSessionStore,
         new_session_id,
+        record_connection_failure,
     )
     from platform_plugins import NO_PLUGINS, PlatformPlugins  # type: ignore[no-redef]
     import platform_info  # type: ignore[no-redef]
@@ -221,6 +223,8 @@ OBSERVE_DISCONNECTING = "disconnecting"
 OBSERVE_RECONNECTING = "reconnecting"
 OBSERVE_PORT_MISSING = "port_missing"
 OBSERVE_OWNED_ELSEWHERE = "owned_elsewhere"
+OBSERVE_READ_FAILED = "read_failed"
+OBSERVE_RELEASE_FAILED = "release_failed"
 OBSERVE_EVIDENCE_FAILED = "evidence_failed"
 OBSERVE_OPEN_FAILED = "open_failed"
 
@@ -264,6 +268,8 @@ STATE_LABELS = {
     OBSERVE_OWNED_ELSEWHERE: "被其他模式占用",
     OBSERVE_OPEN_FAILED: "打开失败",
     OBSERVE_EVIDENCE_FAILED: "证据中断",
+    OBSERVE_READ_FAILED: "读取失败",
+    OBSERVE_RELEASE_FAILED: "释放未确认",
 }
 
 # 这些状态表示"我方（正在）持有串口"，此时自动验证必须被拒绝。
@@ -272,6 +278,7 @@ HOLDING_STATES = frozenset(
         OBSERVE_CONNECTING,
         OBSERVE_CONNECTED,
         OBSERVE_DISCONNECTING,
+        OBSERVE_RELEASE_FAILED,
         OBSERVE_RECONNECTING,
     }
 )
@@ -616,6 +623,7 @@ class ObserveSession:
 
         self._opens = 0
         self._evidence_error = ""
+        self._interruption = ""
         #: 连接段（需求 §8 D1 v1）：每次打开串口一行，**失败也一行**（带原因）。
         #: 重连沿用同一会话号，所以“连接段”是会话里的分段，而不是另一份会话。
         self._segments: list[dict[str, Any]] = []
@@ -812,6 +820,8 @@ class ObserveSession:
                 spec = self._device or self._target
             if spec is None:
                 raise ObserveError("还没有连接过任何设备：请先选择设备并连接", status=409)
+            if self._state == OBSERVE_RELEASE_FAILED:
+                raise ObserveError("端口释放尚未确认，请先重试断开", status=409)
             self._detach_port("重连：只关闭并重新打开串口", keep_session=True)
             # 重连也会把串口关一下：那一批已经"没下文"了（如实收 ERROR，不装作还在跑）。
             self._converge_live_tests("disconnected", "重连：串口被关了一下，这一步没有结论")
@@ -1733,6 +1743,7 @@ class ObserveSession:
                 f"本机没有枚举到 {spec.port}（换板子/换线之后点重连）",
             )
 
+        port = None
         try:
             settings = {**SERIAL_DEFAULTS, **self._serial_overrides}
             self.baud = int(settings["baud"])
@@ -1753,7 +1764,7 @@ class ObserveSession:
             return self._fail(
                 spec,
                 OBSERVE_OPEN_FAILED,
-                f"{type(error).__name__}: {error}",
+                f"{type(error).__name__}: {error}", failed_port=port,
             )
 
         # 会话证据目录：**连不上就不建** —— 一个空目录会被读成"设备什么都没说"。
@@ -1785,11 +1796,10 @@ class ObserveSession:
                 )
             except Exception as error:
                 # 证据落不下去就不要继续装成"在观察"：先把口关掉，再报状态。
-                self._close_port(port)
                 return self._fail(
                     spec,
                     OBSERVE_OPEN_FAILED,
-                    f"无法创建会话目录：{type(error).__name__}: {error}",
+                    f"无法创建会话目录：{type(error).__name__}: {error}", failed_port=port,
                 )
 
         # ⚠️ 丢掉**连接前遗留**的字节：嗅探会对候选口发一次身份查询，设备可能在我们
@@ -1809,6 +1819,7 @@ class ObserveSession:
             self._line_buffer = bytearray()
             self._opens += 1
             self._evidence_error = ""
+            self._interruption = ""
             if not reuse_session:
                 # ⚠️ 计数器属于**会话**，不是属于本次打开：重连不清零。
                 # 否则页面上的 RX 与 raw.bin 会对不上（真机验收时看到 162 B vs 324 B），
@@ -1869,7 +1880,7 @@ class ObserveSession:
             )
         return self.snapshot()
 
-    def _fail(self, spec: Any, state: str, detail: str) -> dict[str, Any]:
+    def _fail(self, spec: Any, state: str, detail: str, *, failed_port: Any = None) -> dict[str, Any]:
         """把一次失败落成状态：页面显示它，而不是一个不解释的错误码。
 
         ⚠️ 失败也要**收尾会话**：一个会话目录只在它真的被观察期间存在。
@@ -1888,7 +1899,14 @@ class ObserveSession:
             "session_id": str(self._session_id or ""),
             "opens": int(self._opens),
         })
+        detail += record_connection_failure(self.sessions_dir, self._segments[-1])
         summary = self._close_store(f"连接失败：{detail}")
+        if failed_port is not None:
+            # open 可能在取得句柄之后失败，不能把尚未释放的实例从中心移除。
+            try:
+                self._close_port(failed_port, spec=spec)
+            except ObserveError:
+                return self.snapshot()
         with self._lock:
             self._target = spec
             self._device = None
@@ -1914,15 +1932,15 @@ class ObserveSession:
             port = self._port
         port_closed = self._stop_reader(port)
         # 落盘失败与重连交叠时，旧证据仍必须收口，不能复用。
-        if self._evidence_error:
+        if self._evidence_error or self._interruption:
             keep_session = False
-            reason = self._evidence_error
+            reason = self._evidence_error or self._interruption
+        if port is not None and not port_closed:
+            self._close_port(port)
         with self._lock:
             self._port = None
             if not keep_session:
                 self._device = None
-        if port is not None and not port_closed:
-            self._close_port(port)
         self._flush_lines()  # 没以换行结尾的尾巴也要显示出来（与 run 的 collector 一致）
         if keep_session:
             with self._lock:
@@ -2447,43 +2465,81 @@ class ObserveSession:
                 if self._port is not port or (stop is not None and stop.is_set()):
                     return
                 failure = self._evidence_error
-                state = OBSERVE_EVIDENCE_FAILED if failure else OBSERVE_PORT_MISSING
-                detail = failure or (
-                    f"读取时出错（{type(error).__name__}: {error}）；设备可能被拔掉了 "
-                    "—— 不会自动重连，插好后请手工点重连"
-                )
+                state = OBSERVE_EVIDENCE_FAILED if failure else OBSERVE_READ_FAILED
+                reason = failure or f"串口读取失败（{type(error).__name__}: {error}）"
+                self._interruption = reason
+                detail = f"{reason}，请检查设备后手动重连"
                 device = self._device
+                self._state = OBSERVE_DISCONNECTING
+                self._detail = reason
+                if stop is not None:
+                    stop.set()
+                self._stop = None
+                self._reader = None
+            self._record_fault(state, error)
+            self._converge_live_tests("disconnected", reason)
+            try:
+                self._close_port(port)
+            except ObserveError:
+                # 仍持有，保留实例和会话，由用户重试断开。
+                return
+            self._flush_lines()
+            summary = self._close_store(reason)
+            with self._lock:
                 self._state = state
                 self._detail = detail
                 self._port = None
                 self._device = None
                 self._closed_utc = utc_now()
-                self._stop = None
-                self._reader = None
-            self._close_port(port)
-            # 留证中断时先使受控用例收口，不把截断的尾行当成完整回应。
-            if failure:
-                self._converge_live_tests("disconnected", failure)
-            self._flush_lines()
-            if not failure:
-                self._converge_live_tests("disconnected", "串口消失：这一步没有结论")
-            summary = self._close_store(failure or f"串口消失（{type(error).__name__}）")
-            with self._lock:
                 self._remember_last_locked(state, detail, summary)
             if device is not None:
                 self.registry.set_owner(device.key, None)
-                self.registry.touch(device.key, failure or "实时观察断开（串口消失）")
+                self.registry.touch(device.key, reason)
             if self._on_interrupted and self._instance_id:
                 self._on_interrupted(self._instance_id, self._last or {}, detail)
             self._publish()
         finally:
             self._op_lock.release()
 
-    def _close_port(self, port: Any) -> None:
+    def _record_fault(self, kind: str, error: Exception) -> None:
+        with self._lock:
+            store = self._store
+            target = self._device or self._target
+            fields = {
+                "port": getattr(target, "port", ""), "opens": self._opens,
+                "error_type": type(error).__name__, "error": str(error),
+                "errno": getattr(error, "errno", None), "winerror": getattr(error, "winerror", None),
+            }
+        if store is not None:
+            try:
+                store.note(kind, **fields)
+                return
+            except Exception as storage_error:
+                self._note_rx_error(storage_error)
+        note = record_connection_failure(self.sessions_dir, {
+            "at": utc_now(), "kind": kind, "session_id": self._session_id, **fields,
+        })
+        if note:
+            with self._lock:
+                self._rx_error = note
+
+    def _close_port(self, port: Any, *, spec: Any = None) -> None:
         try:
             port.close()
-        except Exception:  # 已经关掉 / 句柄失效：不是错误
-            pass
+            if getattr(port, "is_open", False):
+                raise OSError("关闭后驱动仍报告串口打开")
+        except Exception as error:
+            with self._lock:
+                self._port = port
+                self._device = spec or self._device
+                self._state = OBSERVE_RELEASE_FAILED
+                self._detail = f"串口释放未确认（{type(error).__name__}: {error}），请重试断开"
+                device = self._device
+            if device is not None:
+                self.registry.set_owner(device.key, "observe")
+            self._record_fault(OBSERVE_RELEASE_FAILED, error)
+            self._publish()
+            raise ObserveError(self._detail, status=503) from error
 
     # ------------------------------------------------------------- publishing
     def _publish(self) -> None:

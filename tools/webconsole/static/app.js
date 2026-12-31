@@ -1053,10 +1053,11 @@ const liveTestPanel = createLiveTestPanelFeature({
   state: app,
   models: {
     identityDetailSay, identityHoverTitle, identitySummary, liveTestCaseMeta, liveTestStatusSay,
-    observeCounters, observeSelectionNote, observeStats, say, sayTitle, instanceId,
+    observeCounters, observeSelectionNote, observeStats, say, sayTitle, instanceId, shortTime,
   },
   hooks: {
     refreshState: (...args) => serverState.refreshState(...args), updateButtons: (...args) => serverState.updateButtons(...args), updateLogIndicators: (...args) => paneControls.updateLogIndicators(...args),
+    renderSniffCards: () => devices.renderCards(),
     /* 契约层域与阶段域装配在后 ⇒ 延迟取。 */
     flushHeldReplayLines: (...args) => sourceIsolation.flushHeldReplayLines(...args),
     syncLiveStores: (...args) => sourceIsolation.syncLiveStores(...args),
@@ -2317,7 +2318,7 @@ function boot() {
             serial: settings[index],
           });
           if (payload.observe) renderObserve(payload.observe);
-          if (payload.observe?.holding) done.push(String(device.port || ""));
+          if (payload.observe?.state === "connected" && payload.observe.port === device.port) done.push(String(device.port || ""));
           else failed.push(device.port + "（" + (payload.observe?.detail || "未连接") + "）");
         } catch (error) {
           failed.push(`${String(device.port || "")}（${error.message}）`);

@@ -501,7 +501,7 @@ function renderInstanceList(observe) {
     line.tabIndex = current ? 0 : -1;
     // 只知道页面保留的最近一段，不能把缓存长度说成整个会话的总行数。
     const mine = (app.instanceLines && app.instanceLines[row.id]) || [];
-    line.textContent = row.label;
+    line.textContent = row.stateCode === "release_failed" ? row.label + " · " + row.state : row.label;
     if (mine.length) {
       const count = document.createElement("span");
       count.className = "observe-instance-count";

@@ -20,7 +20,7 @@
     const app = state;
     const {
       identityDetailSay, identityHoverTitle, identitySummary, liveTestCaseMeta, liveTestStatusSay,
-      observeCounters, observeSelectionNote, observeStats, say, sayTitle, instanceId,
+      observeCounters, observeSelectionNote, observeStats, say, sayTitle, instanceId, shortTime,
     } = models;
     const {
       applyStagePaneDefault, flushHeldReplayLines, refreshSessions, refreshState, renderStepCards,
@@ -255,17 +255,24 @@ function renderObserve(observe) {
   const previousState = previous ? previous.state : null;
   app.observe = observe;
   app.observeSeen = true;
+  if (previousState !== observe.state || previous?.instance_id !== observe.instance_id) {
+    hooks.renderSniffCards();
+  }
   hooks.syncLiveStores(observe);
   // 状态一到就把"存着的那批实时行"按会话号判一遍（）。
   flushHeldReplayLines();
   if ($("observeState")) {
-    const where = observe.device ? ` · ${observe.device.port}` : "";
+    const port = observe.device?.port || (observe.state !== "idle" && observe.port);
+    const where = port ? ` · ${port}` : "";
     $("observeState").textContent = `${observe.state_label}${where}`;
     $("observeState").dataset.state = observe.state;
     // 屏幕上只留结论；服务端那句“已打开 COM<n> @ 115200；打开时未写 dtr/rts，设备没有被复位”
     // （`observe.detail`）挂在悬停上 —— 它原本是连接成功时那条消息的正文（用户口径 2026-10-12
     // 不再常驻），但事实本身没删：没复位、没写调制线，想核的时候 hover 就能看到。
-    $("observeState").title = [`${observe.state_label}${where}`, observe.detail]
+    const activity = observe.state === "connected" && observe.session
+      ? ["本次打开后", "最近发送 " + shortTime(observe.session.last_tx_utc),
+         "最近接收 " + shortTime(observe.session.last_rx_utc)].join(" · ") : "";
+    $("observeState").title = [`${observe.state_label}${where}`, observe.detail, activity]
       .filter(Boolean).join("\n");
   }
   // D8：控制区**紧凑** —— 状态行只留波特率/时长/io 事件（端口与状态在左边那一行），

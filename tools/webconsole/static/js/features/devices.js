@@ -102,7 +102,14 @@ function renderSniffCards() {
     const selected = selectedKeys.has(key);
     const unusable = !card.available;
     const state = card.identity_state || "unknown";
-    const stateLabel = live && state === "confirmed"
+    // 单路状态事件先于完整清单抵达。当前实例以新状态为准，其他路仍按清单。
+    const current = app.observe;
+    const owner = current?.holding && current.port === card.port ? current
+      : (current?.instances || []).find(r => r.instance_id !== current.instance_id
+        && r.holding && r.port === card.port);
+    const reused = card.observation?.held_by_observe;
+    const stateLabel = reused ? (state === "confirmed" ? "嗅探时复用会话身份" : "嗅探时未重复查询")
+      : live && state === "confirmed"
       ? "嗅探已回应"
       : SNIFF_IDENTITY_LABEL[state] || "身份未知";
     // 两种模式都只常驻端口、自报名称和异常，完整结果放在悬停与读屏信息中。
@@ -111,6 +118,7 @@ function renderSniffCards() {
     let compact = "?";
     if (state === "confirmed") compact = name ? "" : "已回应";
     if (state === "unqueryable") compact = "不可查";
+    if (owner) compact = owner.state === "connected" ? "在用" : owner.state_label;
     if (unusable) compact = "不可用";
     if (state === "conflict") compact = unusable ? "冲突 · 不可用" : "冲突";
     const activity = card.last_activity_utc
@@ -131,6 +139,7 @@ function renderSniffCards() {
     label.title = [
       `#${Number(card.num) || 0} ${String(card.port || "")}`.trim(),
       [name, stateLabel].filter(Boolean).join(" · "),
+      owner ? (owner.state === "connected" ? "实时观察占用，交给其他工具前请先断开" : owner.detail) : "",
       card.hardware_version ? `硬件 ${card.hardware_version}` : "",
       card.software_version ? `版本 ${card.software_version}` : "",
       activity,
@@ -147,7 +156,7 @@ function renderSniffCards() {
       </span>
       <span class="sniff-state">${escapeHtml(compact)}</span>`;
     label.querySelector("input").setAttribute("aria-label",
-      [card.port, name, stateLabel, card.software_version, unusable ? why : ""].filter(Boolean).join(" · "));
+      [card.port, name, stateLabel, owner?.state_label, card.software_version, unusable ? why : ""].filter(Boolean).join(" · "));
     host.appendChild(label);
   }
   /* 还没轮到的口：占位卡（不可选、不进选择）。正在问的那一个写“正在问…”，

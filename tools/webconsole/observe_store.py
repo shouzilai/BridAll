@@ -88,6 +88,21 @@ def artifact_path(sessions_dir: Path, session_id: str, name: str) -> Path:
     return target
 
 
+_failure_lock = threading.Lock()
+
+
+def record_connection_failure(root: Path, row: dict[str, Any]) -> str:
+    """没有可用会话目录时也能追溯打开或资源闸门失败，绝不建一个空会话。"""
+    try:
+        with _failure_lock:
+            root.mkdir(parents=True, exist_ok=True)
+            with (root / "connection_failures.jsonl").open("a", encoding="utf8") as stream:
+                stream.write(json.dumps({"schema": 1, **row}, ensure_ascii=False) + "\n")
+    except OSError as error:
+        return f"（连接失败记录未保存：{error}）"
+    return ""
+
+
 class ObserveSessionStore:
     """把一个实时观察会话写进它自己的目录。"""
 

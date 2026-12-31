@@ -82,12 +82,12 @@ async function refreshState() {
     // 需求 §12.3：进度只读服务端那份快照（本函数每 2 s 跑一遍，**不发**任何动作）。
     // ⚠️ 它同时负责把**逐口已经问完的卡片**画出来（`sniff.partial`）—— 于是不再单独
     //    调一次 `renderSniffCards()`（那会把同一批卡片每 2 s 重建两遍）。
-    renderSniffProgress();
     // 采集窗口的生效区间（）：输入框的 min/max 跟着 core 走。
     app.observeLimits = state.observe_limits || {};
     renderRunCatalog(state.web_catalog, Boolean(app.webCatalog));
     app.platformAssemblies = (state.platform && state.platform.assemblies) || [];
     renderObserve(state.observe);
+    renderSniffProgress();   // 端口占用与本次快照同步，不能继承上一次嗅探的占用状态。
     // ：这一路不解码时把解码窗默认收成标签。
     // ⚠️ 放在**这里**（每次状态刷新必经，且在 catalog 更新之后）而不是 `renderDecodeWhy()` 里：
     //    那个函数只画“解码窗底那一行说明”，它在这条路径上不一定被调到 —— 我第一版放在那里，
@@ -254,7 +254,7 @@ function updateButtons() {
     connect.disabled = !live || allConnected || app.running || !card || !portOk;
     connect.title = app.running
       ? "自动验证正在占用串口：等它结束或先取消"
-      : allConnected ? "所选设备均已连接"
+      : allConnected ? "所选端口已由实时观察持有，交给其他工具前请先断开"
         : !card ? "先在设备卡片里选一个通信口（没检测过就点一次「嗅探」）"
           : !portOk
             ? `${card.port} 现在不能连接：${card.available_reason || "这个口不可用"}`
@@ -269,8 +269,9 @@ function updateButtons() {
   }
   const again = $("observeReconnect");
   if (again) {
-    again.disabled = !live || app.running || !(observe.target || observe.device);
-    again.title = app.running
+    const pendingRelease = observe.state === "release_failed";
+    again.disabled = !live || app.running || pendingRelease || !(observe.target || observe.device);
+    again.title = pendingRelease ? "请先重试断开" : app.running
       ? "自动验证正在占用串口：等它结束"
       : "关闭并重新打开串口：不复位、不清设备数据；成功后自动查询身份";
   }

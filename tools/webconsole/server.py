@@ -73,7 +73,7 @@ try:  # imported as ``webconsole.server``
     from . import device_sniff
     from . import identity
     from . import sniff_service
-    from .device_registry import ACCESS_FREE, ACCESS_UNKNOWN
+    from .device_registry import ACCESS_UNKNOWN
     from .pipeline import (
         STEP_ORDER,
         EventBus,
@@ -116,7 +116,7 @@ except ImportError:  # executed as a plain script
     import device_sniff  # type: ignore[no-redef]
     import identity  # type: ignore[no-redef]
     import sniff_service  # type: ignore[no-redef]
-    from device_registry import ACCESS_FREE, ACCESS_UNKNOWN  # type: ignore[no-redef]
+    from device_registry import ACCESS_UNKNOWN  # type: ignore[no-redef]
     from pipeline import (  # type: ignore[no-redef]
         STEP_ORDER,
         EventBus,
@@ -2502,18 +2502,19 @@ def _held_observation(holder: dict) -> Callable[[str], device_sniff.PortObservat
             return None
         identity_block = snapshot.get("identity") or {}
         fields = dict(identity_block.get("fields") or {})
-        confirmed = str(identity_block.get("state") or "") == "ok" and bool(fields)
+        confirmed = (snapshot.get("state") == "connected"
+                     and identity_block.get("state") == "ok" and bool(fields))
         return device_sniff.PortObservation(
             port=str(port),
-            outcome=(device_sniff.PROBE_OK if confirmed else device_sniff.PROBE_NO_RESPONSE),
-            access=ACCESS_FREE,
-            identity_fields=fields,
+            outcome=(device_sniff.PROBE_OK if confirmed else device_sniff.PROBE_SKIPPED),
+            access=device_sniff.ACCESS_BUSY, held_by_observe=True,
+            identity_fields=fields if confirmed else {},
             reason=(
                 "平台已连接该通信口：复用当前实时观察会话身份，本轮未重复打开"
                 if confirmed else
-                "平台已连接该通信口：本轮未重复打开；当前会话尚未取得设备身份"
+                "平台持有该通信口，本轮未重复打开，未复用身份"
             ),
-            started_utc=str(snapshot.get("connected_utc") or ""),
+            started_utc=utc_now(),
             ended_utc=utc_now(),
         )
     return resolve

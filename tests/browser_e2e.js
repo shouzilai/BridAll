@@ -1230,6 +1230,10 @@ async function runDesktop(browser) {
     check('连接之后状态显示已连接', false, JSON.stringify(await diagnostics(page)));
     throw error;
   }
+  const activeCard = page.locator('#sniffCards .sniff-card').filter({hasText:'在用'}).first();
+  await activeCard.waitFor({timeout:8000});
+  check('端口在用与最后收发分开显示', (await activeCard.getAttribute('title')).includes('断开')
+    && /最近发送.*最近接收/.test(await page.getAttribute('#observeState','title')));
   const baud = await page.inputValue('#serialBaud');
   check('串口参数行显示 115200', baud === '115200', baud);
   const serialState = await page.evaluate(() => {
@@ -1338,6 +1342,8 @@ async function runDesktop(browser) {
     null, { timeout: 30000 },
   );
   check('断开之后不再是已连接', true);
+  await activeCard.waitFor({state:'hidden',timeout:8000});
+  check('断开后旧嗅探卡片不残留在用标记', !await activeCard.count());
   await page.click('#observeReconnect');
   await waitForText(page, 'observeState', '已连接', 40000);
   check('重连之后又是已连接', true);

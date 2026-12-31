@@ -246,6 +246,88 @@ def live_route(observe):
             "session_id": observe["session"]["session_id"], "opens": observe["session"]["opens"]}
 
 
+def check_serial_fault_recovery() -> None:
+    """模拟长时间持有后的静默、驱动读失败、释放失败与显式恢复。"""
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        bench_setup.install_from(root=root, environ={})
+        fake = FakeTransport({}, enumerated=(PORT_GENERIC,))
+        assembly = console_server.build_live_assembly(
+            root / "runs", sessions_dir=root / "ses", imports_dir=root / "imp",
+            transport=fake.as_transport(), sniff_dir=root / "sniff",
+        )
+        running = Running(assembly)
+        def post(action, body):
+            return running.call("POST", "/api/observe/" + action, body)
+        def sniff():
+            return running.call("POST", "/api/sniff", {})[1]["sniff"]["cards"][0]
+        try:
+            card = sniff()
+            connect = {"device": {"port": card["port"], "scan_seq": card["scan_seq"]}}
+            obs = post("connect", connect)[1]["observe"]
+            iid = obs["instance_id"]
+            route = {"instance_id": iid}
+            session = assembly.observe.resolve(iid)[1]
+            handle = fake.handles[PORT_GENERIC]
+            path = root / "ses" / obs["session"]["session_id"]
+            count = len(fake.exchanges)
+            held = sniff()
+            record = held["observation"]
+            check("已持有的静默口不报空闲、未探不报无响应",
+                  record["access"] == "busy" and record["held_by_observe"] and record["outcome"] == "skipped"
+                  and held["available"] and not record["tx_hex"] and len(fake.exchanges) == count)
+            handle.feed(bytes([0, 255, 0]))
+            check("二进制到达不导致主动重开或额外发包",
+                  wait_for(lambda: (path / "raw.bin").stat().st_size == 3)
+                  and not handle.writes and handle.opened == 1)
+            error = PermissionError(13, "GetOverlappedResult failed", None, 5)
+            with patch.object(handle, "read", side_effect=error):
+                check("读取异常后释放，关闭会话并保留原始错误",
+                      wait_for(lambda: session.snapshot()["state"] != "connected" and (path / "manifest.json").exists()
+                               and session.snapshot()["last"] is not None)
+                      and session.snapshot()["state"] == "read_failed" and handle.closed == 1
+                      and not assembly.observe.held_ports())
+            events = [json.loads(l) for l in (path / "io_events.jsonl").read_text("utf8").splitlines()]
+            manifest = json.loads((path / "manifest.json").read_text("utf8"))
+            check("磁盘证据能区分驱动读取异常与实际拔线",
+                  "GetOverlappedResult" in str(manifest.get("end_reason"))
+                  and any(e["kind"] == "read_failed" and e["error_type"] == "PermissionError"
+                          and e.get("winerror") == getattr(error, "winerror", None)
+                          and e["opens"] == 1 and e["port"] == PORT_GENERIC for e in events))
+            recovered = post("reconnect", route)[1]["observe"]
+            check("手工恢复开启独立会话", recovered["session"]["session_id"] != obs["session"]["session_id"])
+            current = fake.handles[PORT_GENERIC]
+            with patch.object(current, "close", side_effect=OSError("close failed")):
+                status, _ = post("disconnect", route)
+                check("关闭失败保留所有权和自动验证互斥", status == 503 and session.snapshot()["holding"]
+                      and session.snapshot()["state"] == "release_failed"
+                      and assembly.observe.port_conflict(PORT_GENERIC))
+                check("未确认释放不发送也不重开", post("send", {**live_route(recovered), "text": "x"})[0] == 409
+                      and post("reconnect", route)[0] == 409 and fake.handles[PORT_GENERIC] is current)
+            check("重试断开后才释放", post("disconnect", route)[0] == 200
+                  and current.closed == 1 and not assembly.observe.port_conflict(PORT_GENERIC))
+            status, reply = post("reconnect", route)
+            handle = fake.handles[PORT_GENERIC]
+            handle.is_open = True
+            with patch.object(handle, "read", side_effect=PermissionError("read error")):
+                check("读取与关闭连续失败时仍保留句柄", status == 202
+                      and wait_for(lambda: session.snapshot()["state"] == "release_failed")
+                      and assembly.observe.port_conflict(PORT_GENERIC))
+            handle.is_open = False
+            check("显式重试后结束故障会话", post("disconnect", route)[0] == 200
+                  and not assembly.observe.held_ports())
+            with patch.object(RespondingPort, "open", side_effect=PermissionError("cannot open")):
+                failed = post("reconnect", route)[1]["observe"]
+            ledger = root / "ses" / "connection_failures.jsonl"
+            check("未能打开也能按端口追溯失败，不创建成功会话",
+                  failed["state"] == "open_failed" and not failed["session"]
+                  and ledger.exists() and "cannot open" in ledger.read_text("utf8"))
+        finally:
+            assembly.observe.disconnect_all()
+            running.close()
+
+
 def check_live_without_bench() -> None:
     """**零配置路径**（没有 `bench.local.json`、没有任何 Adapter）：系统枚举到的口就能用（需求 §6.10/§6.11）。"""
     print("\n[2] 零配置：只靠系统串口枚举也能选、连、收发")
@@ -3887,6 +3969,7 @@ def main() -> int:
     check_live_identity_continuity()
     check_flash_consent()
     check_live_without_bench()
+    check_serial_fault_recovery()
     check_partial_utf8()
     check_interactive_idle()
     check_live_lifecycle()
